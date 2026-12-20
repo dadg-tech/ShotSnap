@@ -71,13 +71,17 @@ struct ArticleBounds {
               box.maxX <= quote.maxX + 2 else { return }
 
         if nodes[child].role == "AXStaticText" {
-            // A title, inline icon or side-by-side thumbnail is not a
-            // reliable cutoff. Require a full-width media row below text.
             guard box.height >= 32, let next = nextSibling(child),
                   ["AXLink", "AXGroup", "AXImage", "AXVideo"].contains(next.role),
-                  let media = next.frame, aligned(media, quote), media.height >= 32,
+                  let media = next.frame, media.height >= 32,
                   media.minY >= box.minY + 12, media.minY + 32 <= quote.maxY,
                   media.minY < box.maxY - 2, point.y < media.minY else { return }
+            // Portrait media can have equal gutters. Check the portion inside
+            // the quote because Safari may inflate the enclosing link's height.
+            let centered = abs(media.midX - quote.midX) <= 4 &&
+                media.width >= max(128, quote.width * 0.5) && media.width <= quote.width &&
+                media.intersection(quote).height >= 96
+            guard aligned(media, quote) || centered else { return }
             nodes[child].frame = CGRect(x: box.minX, y: box.minY, width: box.width,
                                         height: media.minY - box.minY)
         } else if ["AXLink", "AXGroup"].contains(nodes[child].role),

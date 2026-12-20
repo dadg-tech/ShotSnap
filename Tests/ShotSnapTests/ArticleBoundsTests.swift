@@ -182,6 +182,43 @@ extension ArticleBoundsTests {
         }
     }
 
+    func testQuoteTextStopsAtCenteredPortraitMedia() {
+        let text = CGRect(x: 2219, y: 309, width: 478, height: 159)
+        let quote = CGRect(x: 2206, y: 243, width: 518, height: 693)
+        let point = CGPoint(x: 2300, y: 330)
+        for role in ["AXLink", "AXImage", "AXVideo", "AXGroup"] {
+            var nodes: [ElementPath.Node] = [
+                .init(role: "AXStaticText", frame: text),
+                .init(role: "AXLink", frame: quote, children: 9),
+                .init(role: "AXGroup", frame: CGRect(x: 2206, y: 243, width: 518, height: 2561)),
+                .init(role: "AXGroup", frame: CGRect(x: 2142, y: 157, width: 598, height: 823),
+                      subrole: "AXDocumentArticle"),
+                .init(role: "AXWebArea", frame: viewport)
+            ]
+            let media = CGRect(x: 2273, y: 424, width: 384, height: role == "AXLink" ? 2379 : 511)
+            ArticleBounds.normalize(&nodes, point: point) { _ in .init(role: role, frame: media) }
+            var path = ElementPath(nodes: nodes, point: point, bounds: viewport).choosingSmart()
+            path.move(by: -1)
+            XCTAssertEqual(path.selected, quote)
+            path.move(by: -1)
+            XCTAssertEqual(path.selected, CGRect(x: 2219, y: 309, width: 478, height: 115), role)
+        }
+    }
+
+    func testQuoteTextIgnoresSmallOrOffCenterMedia() {
+        let text = CGRect(x: 2219, y: 159, width: 485, height: 179)
+        for frame in [CGRect(x: 2435, y: 274, width: 60, height: 60),
+                      CGRect(x: 2365, y: 274, width: 200, height: 200),
+                      CGRect(x: 2273, y: 274, width: 384, height: 40),
+                      CGRect(x: 2207, y: 274, width: 384, height: 374)] {
+            var nodes = linkedQuote(y: 1, leaf: [.init(role: "AXStaticText", frame: text)])
+            ArticleBounds.normalize(&nodes, point: CGPoint(x: 2300, y: 200)) { _ in
+                .init(role: "AXImage", frame: frame)
+            }
+            XCTAssertEqual(nodes[0].frame, text)
+        }
+    }
+
     func testQuoteTextPreservedWhenNextElementIsUncertain() {
         let text = CGRect(x: 2219, y: 159, width: 485, height: 179)
         let box = CGRect(x: 2207, y: 274, width: 516, height: 374)
