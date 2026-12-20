@@ -11,7 +11,8 @@ CONTENTS="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
 RESOURCES_DIR="${CONTENTS}/Resources"
 
-RAW_VERSION="${SHOTSNAP_VERSION:-$(git describe --tags --abbrev=0 2>/dev/null || echo "1.0.0")}"
+# An earlier release tag can trail the version under development.
+RAW_VERSION="${SHOTSNAP_VERSION:-$(git describe --tags --exact-match --match 'v[0-9]*' 2>/dev/null || echo "1.2.1")}"
 APP_VERSION="${RAW_VERSION#v}"
 BUILD_NUMBER="${SHOTSNAP_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo "1")}"
 
