@@ -72,6 +72,7 @@ struct StyleConfig: Sendable {
     var showPreview: Bool
     var interceptShortcut: Bool
     var autoTrimMargins: Bool
+    var stripPostUI: Bool
     var pasteTargetBundleID: String
     var pasteTargetName: String
 }
@@ -91,6 +92,7 @@ final class ConfigStore {
         static let showPreview = "shotsnap.showPreview"
         static let interceptShortcut = "shotsnap.interceptShortcut"
         static let autoTrimMargins = "shotsnap.autoTrimMargins"
+        static let stripPostUI = "shotsnap.stripPostUI"
         static let pasteTargetBundleID = "shotsnap.pasteTargetBundleID"
         static let pasteTargetName = "shotsnap.pasteTargetName"
     }
@@ -161,6 +163,14 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Key.autoTrimMargins) }
     }
 
+    var stripPostUI: Bool {
+        get {
+            if defaults.object(forKey: Key.stripPostUI) == nil { return true }
+            return defaults.bool(forKey: Key.stripPostUI)
+        }
+        set { defaults.set(newValue, forKey: Key.stripPostUI) }
+    }
+
     var pasteTargetName: String {
         get { defaults.string(forKey: Key.pasteTargetName) ?? "" }
         set { defaults.set(newValue, forKey: Key.pasteTargetName) }
@@ -177,6 +187,7 @@ final class ConfigStore {
             showPreview: showPreview,
             interceptShortcut: interceptShortcut,
             autoTrimMargins: autoTrimMargins,
+            stripPostUI: stripPostUI,
             pasteTargetBundleID: pasteTargetBundleID,
             pasteTargetName: pasteTargetName
         )

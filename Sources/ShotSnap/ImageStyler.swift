@@ -22,9 +22,12 @@ enum ImageStyler {
     ) -> StyledResult? {
         autoreleasepool {
             let scale = max(1.0, scaleFactor)
-            let workingImage = config.autoTrimMargins
+            var workingImage = config.autoTrimMargins
                 ? autoTrimUniformMargins(image: image, scaleFactor: scale)
                 : image
+            if config.stripPostUI {
+                workingImage = PostCleaner.stripBottomUI(from: workingImage, scaleFactor: scale)
+            }
             let imgW = CGFloat(workingImage.width)
             let imgH = CGFloat(workingImage.height)
             if imgW < 1 || imgH < 1 { return nil }
@@ -242,6 +245,7 @@ enum ImageStyler {
                 showPreview: false,
                 interceptShortcut: false,
                 autoTrimMargins: false,
+                stripPostUI: false,
                 pasteTargetBundleID: "",
                 pasteTargetName: ""
             )
@@ -286,6 +290,7 @@ enum ImageStyler {
             showPreview: false,
             interceptShortcut: false,
             autoTrimMargins: false,
+            stripPostUI: false,
             pasteTargetBundleID: "",
             pasteTargetName: ""
         )

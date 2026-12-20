@@ -348,6 +348,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(toggleAutoTrim)
         ))
         menu.addItem(toggleItem(
+            title: "Strip Post UI (Likes/RT)",
+            isOn: config.stripPostUI,
+            action: #selector(toggleStripPostUI)
+        ))
+        menu.addItem(toggleItem(
             title: "Auto-Paste (⌘V)",
             isOn: config.autoPaste,
             action: #selector(toggleAutoPaste)
@@ -465,6 +470,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleAutoTrim() {
         config.autoTrimMargins.toggle()
+    }
+
+    @objc private func toggleStripPostUI() {
+        config.stripPostUI.toggle()
     }
 
     @objc private func toggleAutoPaste() {
