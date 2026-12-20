@@ -304,7 +304,15 @@ final class ClipRecorder {
         self.stream = stream
         self.output = output
         do {
-            try await stream.startCapture()
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                stream.startCapture { @Sendable error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else {
+                        continuation.resume()
+                    }
+                }
+            }
             var initialFrames = output.initialFrame.makeAsyncIterator()
             let hasInitialFrame = await initialFrames.next() != nil
             try Task.checkCancellation()
@@ -320,7 +328,9 @@ final class ClipRecorder {
         self.stream = nil
         self.output = nil
         let end = ProcessInfo.processInfo.systemUptime
-        try? await stream.stopCapture()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            stream.stopCapture { @Sendable _ in continuation.resume() }
+        }
         try? stream.removeStreamOutput(output, type: .screen)
         return try await output.finish(at: end, cancelled: cancelled)
     }
