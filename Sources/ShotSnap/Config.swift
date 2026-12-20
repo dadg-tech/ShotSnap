@@ -120,7 +120,7 @@ enum ClipFormat: String, CaseIterable, Sendable {
 
     var toggled: Self { self == .gif ? .mp4 : .gif }
     var fileExtension: String { rawValue }
-    var framesPerSecond: Int32 { self == .mp4 ? 24 : 12 }
+    var framesPerSecond: Int32 { self == .mp4 ? 24 : 18 }
 }
 
 enum HotkeyPreset: String, CaseIterable, Sendable {

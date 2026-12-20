@@ -199,6 +199,27 @@ final class RecordingHUD {
         framePanel = panel
     }
 
+    func showEncoding(format: ClipFormat) {
+        timer?.invalidate()
+        timer = nil
+        framePanel?.orderOut(nil)
+        framePanel?.contentView = nil
+        framePanel = nil
+        guard let glass = panel?.contentView else { return }
+        glass.subviews.forEach { $0.removeFromSuperview() }
+
+        let spinner = NSProgressIndicator(frame: CGRect(x: 55, y: 14, width: 16, height: 16))
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        glass.addSubview(spinner)
+        spinner.startAnimation(nil)
+
+        let label = NSTextField(labelWithString: "Encoding \(format.rawValue.uppercased())…")
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.frame = CGRect(x: 80, y: 13, width: 160, height: 18)
+        glass.addSubview(label)
+    }
+
     func dismiss() {
         timer?.invalidate()
         timer = nil

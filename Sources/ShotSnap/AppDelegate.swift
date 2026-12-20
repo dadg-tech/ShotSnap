@@ -37,7 +37,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var recordingOnlyTap = false
     private var lastCaptureTarget: CaptureTarget?
     private var lastStyleConfig: StyleConfig?
-    private var unsavedClipURL: URL?
+    private var temporaryClipExports: [URL] = []
+    private var clipExport: Task<Void, Never>?
     private let pins = PinnedWindowManager()
     private let editor = QuickEditorController()
     private let previewFiles = TemporaryPreviewFileStore()
@@ -332,10 +333,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 resetRecording()
             } else {
                 stopAfterStartup = true
+                recordingHUD.showEncoding(format: snapshot.clipFormat)
             }
             return
         }
-        recordingHUD.dismiss()
+        if cancelled { recordingHUD.dismiss() }
+        else if !stopAfterStartup { recordingHUD.showEncoding(format: snapshot.clipFormat) }
         hotkey.setRecording(false)
         self.recorder = nil
         recordingTimeout?.cancel()
@@ -387,11 +390,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             config.addRecentFilePath(url.path)
         }
         let expectedChangeCount = Self.copyClipURL(url)
-        if let previous = unsavedClipURL {
-            try? FileManager.default.removeItem(at: previous)
-        }
-        unsavedClipURL = savedURL == nil ? url : nil
-        let label = savedURL == nil ? "Clip Copied" : "Clip Saved & Copied"
+        for oldURL in temporaryClipExports { try? FileManager.default.removeItem(at: oldURL) }
+        temporaryClipExports = savedURL == nil ? [url] : []
+        recordingHUD.dismiss()
         let targetID = snapshot.pasteTargetBundleID
         if snapshot.autoPaste && AXIsProcessTrusted() {
             if targetID.isEmpty {
@@ -401,13 +402,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         guard snapshot.showPreview else { return }
+        showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: nil)
+    }
+
+    private func showClipPreview(_ clip: RecordedClip, at url: URL, saved: Bool, config snapshot: StyleConfig,
+                                 trim: ClosedRange<TimeInterval>?) {
+        let session = clip.session
+        let label = saved ? "Clip Saved & Copied" : "Clip Copied"
         let status = String(format: "%@ • %.1f s (%@)", label, clip.duration, clip.format.rawValue.uppercased())
         toast.show(
             pngData: clip.pngData, width: clip.pixelWidth, height: clip.pixelHeight,
-            statusText: status, currentTheme: snapshot.theme, cleanEnabled: false,
+            statusText: status, currentTheme: snapshot.theme, cleanEnabled: snapshot.stripPostUI,
             sendLabel: config.pasteTargetName.isEmpty ? "Paste" : "Send → \(config.pasteTargetName)",
-            hasSavedFile: true, clipURL: url,
+            hasSavedFile: true, clipURL: url, clipFormat: clip.format, fileSizeBytes: clip.fileSizeBytes,
+            clipTrim: session.map { PreviewToast.Trim(sourceDuration: $0.duration, range: trim ?? 0...$0.duration) },
             actions: PreviewToast.Actions(
+                onSelectTheme: { [weak self] theme in
+                    guard let session, theme != snapshot.theme else { return }
+                    var next = snapshot
+                    next.theme = theme
+                    self?.reexportClip(session, config: next, trim: trim)
+                },
+                onToggleClean: { [weak self] in
+                    guard let session else { return }
+                    var next = snapshot
+                    next.stripPostUI.toggle()
+                    next.autoTrimMargins = next.stripPostUI
+                    self?.reexportClip(session, config: next, trim: trim)
+                },
                 onSend: { [weak self] in
                     guard let self else { return }
                     let expectedChangeCount = Self.copyClipURL(url)
@@ -425,9 +447,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 onOpenPreview: { [weak self] in
                     if NSWorkspace.shared.open(url) { self?.toast.dismiss() }
                 },
-                onDismiss: { [weak self] in self?.toast.dismiss() }
+                onToggleClipFormat: session.map { session in
+                    { [weak self] in
+                        var next = snapshot
+                        next.clipFormat = snapshot.clipFormat.toggled
+                        self?.reexportClip(session, config: next, trim: trim)
+                    }
+                },
+                onTrim: { [weak self] range in
+                    guard let session else { return }
+                    self?.reexportClip(session, config: snapshot, trim: range)
+                },
+                onDismiss: { [weak self] in
+                    self?.clipExport?.cancel()
+                    self?.clipExport = nil
+                }
             )
         )
+    }
+
+    private func reexportClip(_ session: ClipSession, config snapshot: StyleConfig, trim: ClosedRange<TimeInterval>?) {
+        guard clipExport == nil else { return }
+        let outputURL = session.exportURL(format: snapshot.clipFormat)
+        toast.setClipEncoding(snapshot.clipFormat)
+        clipExport = Task(priority: .userInitiated) { [weak self] in
+            var savedURL: URL?
+            var published = false
+            defer {
+                if !published || savedURL != nil { try? FileManager.default.removeItem(at: outputURL) }
+                if !published, let savedURL { try? FileManager.default.removeItem(at: savedURL) }
+                if !Task.isCancelled { self?.clipExport = nil }
+            }
+            do {
+                let clip = try await ClipEncoder.encode(session: session, config: snapshot, to: outputURL, trim: trim)
+                try Task.checkCancellation()
+                if snapshot.saveToDisk {
+                    savedURL = await Task.detached(priority: .userInitiated) {
+                        ScreenshotSaver.saveClip(from: outputURL)
+                    }.value
+                    guard savedURL != nil else { throw ClipError.encodingFailed }
+                }
+                try Task.checkCancellation()
+                guard let self else { return }
+                if let savedURL {
+                    self.config.addRecentFilePath(savedURL.path)
+                } else {
+                    self.temporaryClipExports.append(outputURL)
+                }
+                let url = savedURL ?? outputURL
+                Self.copyClipURL(url)
+                published = true
+                self.showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: trim)
+            } catch {
+                if !Task.isCancelled { self?.toast.setClipEncoding(nil, error: true) }
+            }
+        }
     }
 
     @discardableResult
@@ -764,6 +838,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sendLabel: sendLabel,
             hasSavedFile: hasSavedFile,
             clipFormat: config.clipFormat,
+            fileSizeBytes: hasSavedFile ? Int64(styled.data.count) : nil,
             actions: PreviewToast.Actions(
                 onSelectTheme: { [weak self] newTheme in
                     guard let self else { return }
@@ -954,7 +1029,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.isOCRActive = false
                     self.pendingVisionRerender = nil
                     self.renderGeneration += 1
-                    self.toast.dismiss()
                     if let pending {
                         self.enqueueColdDiskCleanupIfNeeded(pending)
                     }

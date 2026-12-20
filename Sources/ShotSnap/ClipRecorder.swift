@@ -1,4 +1,5 @@
 import AVFoundation
+import Compression
 import CoreGraphics
 import CoreMedia
 import CoreVideo
@@ -14,7 +15,9 @@ struct RecordedClip: Sendable {
     let duration: TimeInterval
     let pixelWidth: Int
     let pixelHeight: Int
+    let fileSizeBytes: Int64
     let pngData: Data
+    let session: ClipSession?
 }
 
 enum ClipError: Error {
@@ -29,7 +32,8 @@ enum ClipEncoder {
         switch format {
         case .gif:
             let times = frames.indices.map { Double($0) / Double(fps) }
-            try writeGIF(to: url, frameTimes: times, duration: Double(frames.count) / Double(fps)) { frames[$0] }
+            try DeltaGIFEncoder.encode(to: url, width: first.width, height: first.height,
+                                       frameTimes: times, duration: Double(frames.count) / Double(fps)) { frames[$0] }
         case .mp4:
             let encoder = try MP4ClipWriter(url: url, width: first.width, height: first.height, fps: fps)
             do {
@@ -45,48 +49,82 @@ enum ClipEncoder {
         }
     }
 
-    static func writeGIF(to url: URL, frameTimes: [Double], duration: TimeInterval,
-                         frame: (Int) throws -> CGImage) throws {
-        let budget = max(2, Int((min(duration, ClipRecorder.limit) * 100).rounded()))
-        var remaining = budget
-        var delays: [Int] = []
-        for index in frameTimes.indices {
-            guard remaining >= 2 else { break }
-            let end = index + 1 < frameTimes.count ? frameTimes[index + 1] : duration
-            let nominal = Int((min(end, ClipRecorder.limit) * 100).rounded())
-                - Int((min(frameTimes[index], ClipRecorder.limit) * 100).rounded())
-            var delay = min(remaining, max(2, nominal))
-            if remaining - delay == 1 { delay += 1 }
-            delays.append(delay)
-            remaining -= delay
+    static func encode(session: ClipSession, config: StyleConfig, to url: URL,
+                       trim: ClosedRange<TimeInterval>? = nil) async throws -> RecordedClip {
+        try Task.checkCancellation()
+        let range = trim ?? 0...session.duration
+        let duration = range.upperBound - range.lowerBound
+        let sourceTimes = session.frameTimes
+        guard range.lowerBound >= 0, range.upperBound <= session.duration, duration > 0,
+              let startIndex = sourceTimes.lastIndex(where: { $0 <= range.lowerBound }) else {
+            throw ClipError.noFrames
         }
-
-        guard !delays.isEmpty,
-              let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.gif.identifier as CFString,
-                                                                delays.count, nil) else { throw ClipError.encodingFailed }
-        CGImageDestinationSetProperties(destination, [
-            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
-        ] as CFDictionary)
-        for (index, delay) in delays.enumerated() {
-            try autoreleasepool {
-                let image = try frame(index)
-                CGImageDestinationAddImage(destination, image, [
-                    kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFUnclampedDelayTime: Double(delay) / 100]
-                ] as CFDictionary)
+        let first = try session.frame(at: 0)
+        let start = startIndex == 0 ? first : try session.frame(at: startIndex)
+        guard let compositor = ClipFrameCompositor(firstFrame: first, scaleFactor: session.scaleFactor, config: config),
+              let poster = compositor.renderFrame(start), let png = pngData(for: poster) else {
+            throw ClipError.encodingFailed
+        }
+        func styledFrame(_ index: Int) throws -> CGImage {
+            if index == startIndex { return poster }
+            return try autoreleasepool {
+                guard let image = try compositor.renderFrame(session.frame(at: index)) else {
+                    throw ClipError.encodingFailed
+                }
+                return image
             }
         }
-        guard CGImageDestinationFinalize(destination) else { throw ClipError.encodingFailed }
-
-        // ImageIO can label a GIF with loop and frame-control extensions as GIF87a.
-        // Those extensions require GIF89a. The block data already uses that format.
-        let file = try FileHandle(forUpdating: url)
-        defer { try? file.close() }
-        let signature = try file.read(upToCount: 6)
-        if signature == Data("GIF87a".utf8) {
-            try file.seek(toOffset: 0)
-            try file.write(contentsOf: Data("GIF89a".utf8))
-        } else if signature != Data("GIF89a".utf8) {
-            throw ClipError.encodingFailed
+        var indices = [startIndex]
+        var times: [Double] = [0]
+        if config.clipFormat == .gif && session.baseConfig.clipFormat == .mp4 {
+            let fps = Double(ClipFormat.gif.framesPerSecond)
+            var index = startIndex
+            for tick in 1..<max(1, Int(ceil(duration * fps))) {
+                let time = Double(tick) / fps
+                let sourceTime = range.lowerBound + time
+                guard sourceTime < range.upperBound else { break }
+                while index + 1 < sourceTimes.count, sourceTimes[index + 1] <= sourceTime {
+                    index += 1
+                }
+                if index != indices.last {
+                    indices.append(index)
+                    times.append(time)
+                }
+            }
+        } else {
+            for index in (startIndex + 1)..<sourceTimes.count {
+                guard sourceTimes[index] < range.upperBound else { break }
+                indices.append(index)
+                times.append(sourceTimes[index] - range.lowerBound)
+            }
+        }
+        do {
+            switch config.clipFormat {
+            case .gif:
+                try DeltaGIFEncoder.encode(to: url, width: poster.width, height: poster.height,
+                                           frameTimes: times, duration: duration) { try styledFrame(indices[$0]) }
+            case .mp4:
+                let writer = try MP4ClipWriter(url: url, width: poster.width, height: poster.height,
+                                               fps: ClipFormat.mp4.framesPerSecond)
+                do {
+                    for (index, seconds) in zip(indices, times) {
+                        try Task.checkCancellation()
+                        let time = CMTime(seconds: seconds, preferredTimescale: 60_000)
+                        try await writer.appendWhenReady(styledFrame(index), at: time)
+                    }
+                    try await writer.finish(at: CMTime(seconds: duration, preferredTimescale: 60_000))
+                } catch {
+                    writer.cancel()
+                    throw error
+                }
+            }
+            let size = try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber
+            return RecordedClip(url: url, format: config.clipFormat, duration: duration,
+                                pixelWidth: poster.width, pixelHeight: poster.height,
+                                fileSizeBytes: size?.int64Value ?? 0, pngData: png, session: session)
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
         }
     }
 
@@ -126,7 +164,7 @@ final class MP4ClipWriter {
                 AVVideoAverageBitRateKey: max(500_000, width * height * 4)
             ]
         ])
-        input.expectsMediaDataInRealTime = true
+        input.expectsMediaDataInRealTime = false
         adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
             kCVPixelBufferWidthKey as String: width,
@@ -258,7 +296,7 @@ final class ClipRecorder {
         }
         let output = ClipStreamOutput(
             directory: directory, config: config, scale: scale, cropWindowContent: cropWindowContent,
-            colorSpace: CGColorSpace(name: settings.colorSpaceName) ?? CGColorSpaceCreateDeviceRGB(),
+            colorSpaceName: settings.colorSpaceName,
             onFailure: onFailure
         )
         let stream = SCStream(filter: filter, configuration: settings, delegate: output)
@@ -296,32 +334,24 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
     private let config: StyleConfig
     private let scale: CGFloat
     private let cropWindowContent: Bool
-    private let colorSpace: CGColorSpace
+    private let colorSpaceName: CFString
     private let onFailure: @Sendable (Error) -> Void
-    private let url: URL
-    private let spool: URL
-    private var compositor: ClipFrameCompositor?
-    private var poster: Data?
-    private var mp4: MP4ClipWriter?
-    private var pendingFirstMP4Frame: CGImage?
-    private var gifTimes: [Double] = []
+    private let spool: RawClipSpool
     private var firstPTS: CMTime?
     private var firstUptime: TimeInterval = 0
     private var lastTime: CMTime = .invalid
     private var hasFailed = false
     private var closed = false
 
-    init(directory: URL, config: StyleConfig, scale: CGFloat, cropWindowContent: Bool, colorSpace: CGColorSpace,
+    init(directory: URL, config: StyleConfig, scale: CGFloat, cropWindowContent: Bool, colorSpaceName: CFString,
          onFailure: @escaping @Sendable (Error) -> Void) {
         (initialFrame, initialFrameContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.config = config
         self.scale = scale
         self.cropWindowContent = cropWindowContent
-        self.colorSpace = colorSpace
+        self.colorSpaceName = colorSpaceName
         self.onFailure = onFailure
-        url = directory.appendingPathComponent("ShotSnap-Clip-\(UUID().uuidString)")
-            .appendingPathExtension(config.clipFormat.fileExtension)
-        spool = url.appendingPathExtension("frames")
+        spool = RawClipSpool(directory: directory.appendingPathComponent("\(UUID().uuidString).frames"))
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -357,46 +387,15 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
 
         autoreleasepool {
             do {
-                if let pendingFirstMP4Frame {
-                    guard try mp4?.append(pendingFirstMP4Frame, at: .zero) == true else { return }
-                    self.pendingFirstMP4Frame = nil
+                guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else {
+                    throw ClipError.encodingFailed
                 }
-                let styled = try MP4ClipWriter.withBitmap(buffer, flags: .readOnly, colorSpace: colorSpace) { context in
-                    guard let raw = context.makeImage(),
-                          let activeImage = activeRect == bounds ? raw : raw.cropping(to: activeRect) else {
-                        throw ClipError.encodingFailed
-                    }
-                    if compositor == nil {
-                        compositor = ClipFrameCompositor(firstFrame: activeImage, scaleFactor: scale, config: config)
-                    }
-                    guard let styled = compositor?.renderFrame(activeImage) else { throw ClipError.encodingFailed }
-                    return styled
-                }
-                if poster == nil {
-                    guard let png = ClipEncoder.pngData(for: styled) else { throw ClipError.encodingFailed }
-                    poster = png
-                }
-                switch config.clipFormat {
-                case .mp4:
-                    if mp4 == nil {
-                        mp4 = try MP4ClipWriter(url: url, width: styled.width, height: styled.height,
-                                                fps: config.clipFormat.framesPerSecond)
-                    }
-                    if try mp4?.append(styled, at: lastTime.isValid ? time : .zero) != true {
-                        guard !lastTime.isValid else { return }
-                        pendingFirstMP4Frame = styled
-                    }
-                case .gif:
-                    if gifTimes.isEmpty {
-                        try FileManager.default.createDirectory(at: spool, withIntermediateDirectories: false)
-                    }
-                    // Spool compressed frames so recording memory doesn't grow with clip length.
-                    guard let png = gifTimes.isEmpty ? poster : ClipEncoder.pngData(for: styled) else {
-                        throw ClipError.encodingFailed
-                    }
-                    try png.write(to: gifFrameURL(gifTimes.count))
-                    gifTimes.append(time.seconds)
-                }
+                defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+                guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw ClipError.encodingFailed }
+                let stride = CVPixelBufferGetBytesPerRow(buffer)
+                let origin = base.advanced(by: Int(activeRect.minY) * stride + Int(activeRect.minX) * 4)
+                try spool.append(bgra: origin, bytesPerRow: stride, width: Int(activeRect.width),
+                                 height: Int(activeRect.height), time: time.seconds)
                 if !lastTime.isValid {
                     initialFrameContinuation.yield(())
                     initialFrameContinuation.finish()
@@ -411,79 +410,169 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
     }
 
     func finish(at end: TimeInterval, cancelled: Bool) async throws -> RecordedClip? {
-        try await withCheckedThrowingContinuation { continuation in
+        let session: ClipSession? = try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                self.finishOnQueue(at: end, cancelled: cancelled, continuation: continuation)
-            }
-        }
-    }
-
-    private func finishOnQueue(
-        at end: TimeInterval, cancelled: Bool, continuation: CheckedContinuation<RecordedClip?, Error>
-    ) {
-        dispatchPrecondition(condition: .onQueue(queue))
-        closed = true
-        defer {
-            compositor = nil
-            poster = nil
-            mp4 = nil
-            pendingFirstMP4Frame = nil
-            gifTimes.removeAll()
-            try? FileManager.default.removeItem(at: spool)
-        }
-        if cancelled || hasFailed || !lastTime.isValid {
-            mp4?.cancel()
-            try? FileManager.default.removeItem(at: url)
-            if cancelled {
-                continuation.resume(returning: nil)
-            } else {
-                continuation.resume(throwing: hasFailed ? ClipError.encodingFailed : ClipError.noFrames)
-            }
-            return
-        }
-        guard let compositor, let poster else {
-            continuation.resume(throwing: ClipError.noFrames)
-            return
-        }
-        let frameDuration = 1 / Double(config.clipFormat.framesPerSecond)
-        let duration = min(ClipRecorder.limit, max(end - firstUptime, lastTime.seconds + frameDuration))
-        let result = RecordedClip(url: url, format: config.clipFormat, duration: duration,
-                                  pixelWidth: compositor.pixelWidth, pixelHeight: compositor.pixelHeight, pngData: poster)
-        if let mp4 {
-            Task { [mp4 = MP4Finisher(writer: mp4), pendingFirstMP4Frame] in
-                do {
-                    if let pendingFirstMP4Frame {
-                        try await mp4.writer.appendWhenReady(pendingFirstMP4Frame, at: .zero)
+                self.closed = true
+                defer { self.spool.releaseBuffers() }
+                if cancelled || self.hasFailed || !self.lastTime.isValid {
+                    self.spool.cleanup()
+                    if cancelled {
+                        continuation.resume(returning: nil)
+                    } else {
+                        continuation.resume(throwing: self.hasFailed ? ClipError.encodingFailed : ClipError.noFrames)
                     }
-                    try await mp4.writer.finish(at: CMTime(seconds: duration, preferredTimescale: 60_000))
-                    continuation.resume(returning: result)
-                } catch {
-                    mp4.writer.cancel()
-                    try? FileManager.default.removeItem(at: result.url)
-                    continuation.resume(throwing: error)
+                    return
                 }
-            }
-        } else {
-            do {
-                try ClipEncoder.writeGIF(to: url, frameTimes: gifTimes, duration: duration) { index in
-                    guard let source = CGImageSourceCreateWithURL(gifFrameURL(index) as CFURL, nil),
-                          let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { throw ClipError.encodingFailed }
-                    return image
-                }
-                continuation.resume(returning: result)
-            } catch {
-                try? FileManager.default.removeItem(at: url)
-                continuation.resume(throwing: error)
+                let frameDuration = 1 / Double(self.config.clipFormat.framesPerSecond)
+                let duration = min(ClipRecorder.limit,
+                                   max(end - self.firstUptime, self.lastTime.seconds + frameDuration))
+                continuation.resume(returning: self.spool.session(duration: duration, scaleFactor: self.scale,
+                                                                 config: self.config, colorSpaceName: self.colorSpaceName))
             }
         }
-    }
-
-    private func gifFrameURL(_ index: Int) -> URL {
-        spool.appendingPathComponent("\(index).png")
+        guard let session else { return nil }
+        return try await ClipEncoder.encode(session: session, config: config,
+                                            to: session.exportURL(format: config.clipFormat))
     }
 }
 
-// Ownership transfers to the finalization task after the stream output is removed.
-private struct MP4Finisher: @unchecked Sendable {
-    let writer: MP4ClipWriter
+final class ClipSession: Sendable {
+    let spoolDirectory: URL
+    let frameTimes: [Double]
+    let duration: TimeInterval
+    let scaleFactor: CGFloat
+    let baseConfig: StyleConfig
+    private let colorSpace: CGColorSpace
+
+    init(spoolDirectory: URL, frameTimes: [Double], duration: TimeInterval,
+         scaleFactor: CGFloat, baseConfig: StyleConfig, colorSpaceName: CFString) {
+        self.spoolDirectory = spoolDirectory
+        self.frameTimes = frameTimes
+        self.duration = duration
+        self.scaleFactor = scaleFactor
+        self.baseConfig = baseConfig
+        colorSpace = CGColorSpace(name: colorSpaceName) ?? CGColorSpaceCreateDeviceRGB()
+    }
+
+    deinit { try? FileManager.default.removeItem(at: spoolDirectory) }
+
+    func exportURL(format: ClipFormat) -> URL {
+        spoolDirectory.deletingLastPathComponent().appendingPathComponent("ShotSnap-Clip-\(UUID().uuidString)")
+            .appendingPathExtension(format.fileExtension)
+    }
+
+    func frame(at index: Int) throws -> CGImage {
+        guard frameTimes.indices.contains(index) else { throw ClipError.noFrames }
+        let file = try Data(contentsOf: RawClipSpool.frameURL(in: spoolDirectory, index: index))
+        guard file.count > 8 else { throw ClipError.encodingFailed }
+        let (width, height) = file.withUnsafeBytes {
+            (Int($0.loadUnaligned(as: UInt32.self).littleEndian),
+             Int($0.loadUnaligned(fromByteOffset: 4, as: UInt32.self).littleEndian))
+        }
+        let (pixels, overflow) = width.multipliedReportingOverflow(by: height)
+        guard width > 0, height > 0, !overflow, pixels <= Int.max / 4 else { throw ClipError.encodingFailed }
+        let length = pixels * 4
+        let bgra: Data
+        if file.count - 8 == length {
+            bgra = Data(file.dropFirst(8))
+        } else {
+            var decoded = Data(count: length)
+            let size = decoded.withUnsafeMutableBytes { destination in
+                file.withUnsafeBytes { source in
+                    compression_decode_buffer(destination.bindMemory(to: UInt8.self).baseAddress!, length,
+                                              source.bindMemory(to: UInt8.self).baseAddress! + 8, file.count - 8,
+                                              nil, COMPRESSION_LZ4)
+                }
+            }
+            guard size == length else { throw ClipError.encodingFailed }
+            bgra = decoded
+        }
+        guard let provider = CGDataProvider(data: bgra as CFData),
+              let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+                                  bytesPerRow: width * 4,
+                                  space: colorSpace,
+                                  bitmapInfo: [.byteOrder32Little, CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)],
+                                  provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) else {
+            throw ClipError.encodingFailed
+        }
+        return image
+    }
+}
+
+// Mutable writer used only on the sample queue. Each file has two little-endian
+// UInt32 dimensions followed by an LZ4 block or, if compression didn't shrink it, raw BGRA.
+final class RawClipSpool {
+    private let directory: URL
+    private var frameTimes: [Double] = []
+    private var previousWidth = 0, previousHeight = 0
+    private var previous = Data()
+    private var raw = Data()
+    private var compressed = Data()
+    private let scratch = UnsafeMutableRawPointer.allocate(
+        byteCount: compression_encode_scratch_buffer_size(COMPRESSION_LZ4), alignment: 64
+    )
+
+    init(directory: URL) { self.directory = directory }
+
+    deinit { scratch.deallocate() }
+
+    func append(bgra: UnsafeRawPointer, bytesPerRow: Int, width: Int, height: Int, time: Double) throws {
+        let rowSize = width * 4
+        let length = rowSize * height
+        if raw.count != length { raw = Data(count: length) }
+        raw.withUnsafeMutableBytes { destination in
+            guard let base = destination.baseAddress else { return }
+            if rowSize == bytesPerRow {
+                memcpy(base, bgra, length)
+            } else {
+                for y in 0..<height {
+                    memcpy(base + y * rowSize, bgra + y * bytesPerRow, rowSize)
+                }
+            }
+        }
+        guard width != previousWidth || height != previousHeight || raw != previous else { return }
+        if frameTimes.isEmpty {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+
+        if compressed.count != length + 8 { compressed = Data(count: length + 8) }
+        let encodedSize = compressed.withUnsafeMutableBytes { destination in
+            destination.storeBytes(of: UInt32(width).littleEndian, as: UInt32.self)
+            destination.storeBytes(of: UInt32(height).littleEndian, toByteOffset: 4, as: UInt32.self)
+            return raw.withUnsafeBytes { source in
+                let output = destination.bindMemory(to: UInt8.self).baseAddress! + 8
+                let input = source.bindMemory(to: UInt8.self).baseAddress!
+                let size = compression_encode_buffer(output, length, input, length, scratch, COMPRESSION_LZ4)
+                if size == 0 || size >= length {
+                    memcpy(output, input, length)
+                    return length
+                }
+                return size
+            }
+        }
+        try compressed.prefix(encodedSize + 8).write(to: Self.frameURL(in: directory, index: frameTimes.count))
+        frameTimes.append(time)
+        previousWidth = width
+        previousHeight = height
+        swap(&previous, &raw)
+    }
+
+    func session(duration: TimeInterval, scaleFactor: CGFloat, config: StyleConfig, colorSpaceName: CFString) -> ClipSession {
+        ClipSession(spoolDirectory: directory, frameTimes: frameTimes, duration: duration, scaleFactor: scaleFactor,
+                    baseConfig: config, colorSpaceName: colorSpaceName)
+    }
+
+    func releaseBuffers() {
+        raw = Data()
+        previous = Data()
+        compressed = Data()
+    }
+
+    func cleanup() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    fileprivate static func frameURL(in directory: URL, index: Int) -> URL {
+        directory.appendingPathComponent("\(index).bgra")
+    }
 }

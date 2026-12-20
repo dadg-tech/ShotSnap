@@ -264,7 +264,8 @@ final class CoreTests: XCTestCase {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).gif")
         defer { try? FileManager.default.removeItem(at: url) }
         let image = try makeImage(width: 32, height: 32)
-        try ClipEncoder.writeGIF(to: url, frameTimes: [0, 14.90, 14.99], duration: 15) { _ in image }
+        try DeltaGIFEncoder.encode(to: url, width: 32, height: 32,
+                                   frameTimes: [0, 14.90, 14.99], duration: 15) { _ in image }
         let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
         let totalCentiseconds = try (0..<CGImageSourceGetCount(source)).reduce(0) { total, index in
             let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
@@ -273,8 +274,188 @@ final class CoreTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(delay, 0.02)
             return total + Int((delay * 100).rounded())
         }
-        XCTAssertEqual(CGImageSourceGetCount(source), 2)
+        XCTAssertEqual(CGImageSourceGetCount(source), 1)
         XCTAssertEqual(totalCentiseconds, 1500)
+    }
+
+    func testDeltaGIFDecodesAcrossLZWDictionaryResets() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let width = 512, height = 512
+        let context = try makeContext(width: width, height: height)
+        let data = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt32.self)
+        var random: UInt32 = 1
+        for index in 0..<(width * height) {
+            random = 1_664_525 &* random &+ 1_013_904_223
+            data[index] = (random >> 31 == 0) ? 0xff000000 : 0xffffffff
+        }
+        let image = try XCTUnwrap(context.makeImage())
+        try DeltaGIFEncoder.encode(to: url, width: width, height: height, frameTimes: [0], duration: 0.1) { _ in image }
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        XCTAssertEqual(try pixels(in: bounds, of: decoded), try pixels(in: bounds, of: image))
+    }
+
+    func testDeltaGIFPreservesMovingCardAt18FPS() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let delta = directory.appendingPathComponent("delta.gif")
+        let full = directory.appendingPathComponent("full.gif")
+        let width = 600, height = 500
+        let frames = try (0..<20).map { index in
+            try makeImage(width: width, height: height) { context in
+                context.setFillColor(red: 0.10, green: 0.17, blue: 0.27, alpha: 1)
+                context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                context.setFillColor(gray: 1, alpha: 1)
+                context.fill(CGRect(x: 22, y: 24, width: 556, height: 452))
+                drawLine("ShotSnap", at: CGPoint(x: 54, y: 423), in: context)
+                drawLine("A sample post with a moving clip", at: CGPoint(x: 54, y: 375), in: context)
+                drawLine("3 replies     19 likes", at: CGPoint(x: 54, y: 63), in: context, fontSize: 16)
+                context.setFillColor(red: 0.90, green: 0.93, blue: 0.96, alpha: 1)
+                context.fill(CGRect(x: 54, y: 108, width: 492, height: 229))
+                context.setFillColor(red: 0.15, green: 0.44, blue: 0.85, alpha: 1)
+                context.fill(CGRect(x: 64 + 12 * index, y: 146, width: 160, height: 120))
+            }
+        }
+        let fps = Double(ClipFormat.gif.framesPerSecond)
+        XCTAssertEqual(fps, 18)
+        let clock = ContinuousClock()
+        let deltaStart = clock.now
+        try DeltaGIFEncoder.encode(to: delta, width: width, height: height,
+                                   frameTimes: frames.indices.map { Double($0) / fps },
+                                   duration: Double(frames.count) / fps) { frames[$0] }
+        let deltaTime = deltaStart.duration(to: clock.now)
+        let fullStart = clock.now
+        let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(full as CFURL, UTType.gif.identifier as CFString,
+                                                                  frames.count, nil))
+        CGImageDestinationSetProperties(writer, [
+            kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
+        ] as CFDictionary)
+        for (index, frame) in frames.enumerated() {
+            let start = (Double(index) * 100 / fps).rounded()
+            let end = (Double(index + 1) * 100 / fps).rounded()
+            CGImageDestinationAddImage(writer, frame, [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFUnclampedDelayTime: (end - start) / 100]
+            ] as CFDictionary)
+        }
+        XCTAssertTrue(CGImageDestinationFinalize(writer))
+        let fullTime = fullStart.duration(to: clock.now)
+
+        let deltaData = try Data(contentsOf: delta)
+        let fullData = try Data(contentsOf: full)
+        let fullSource = try XCTUnwrap(CGImageSourceCreateWithURL(full as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(fullSource), frames.count)
+        print("GIF fixture: delta \(deltaData.count) bytes in \(deltaTime); ImageIO \(fullData.count) bytes in \(fullTime)")
+        XCTAssertEqual(String(decoding: deltaData.prefix(6), as: UTF8.self), "GIF89a")
+        XCTAssertLessThan(deltaData.count, 24_000)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(delta as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(source), frames.count)
+        var centiseconds = 0
+        for (index, original) in frames.enumerated() {
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
+            let info = properties?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
+            let delay = try XCTUnwrap(info?[kCGImagePropertyGIFUnclampedDelayTime as String] as? Double)
+            centiseconds += Int((delay * 100).rounded())
+            let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, index, nil))
+            XCTAssertEqual(decoded.width, width)
+            XCTAssertEqual(decoded.height, height)
+            let moved = CGRect(x: 70 + 12 * index, y: 265, width: 1, height: 1)
+            let vacated = CGRect(x: 66, y: 265, width: 1, height: 1)
+            for region in [moved, vacated] {
+                XCTAssertEqual(try pixels(in: region, of: decoded), try pixels(in: region, of: original))
+            }
+            let staticText = CGRect(x: 50, y: 55, width: 200, height: 40)
+            let firstDecoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+            XCTAssertEqual(try pixels(in: staticText, of: decoded), try pixels(in: staticText, of: firstDecoded))
+        }
+        XCTAssertEqual(centiseconds, 111)
+    }
+
+    @MainActor
+    func testClipSessionSpoolRoundTripAndThemeAndFormatReexport() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let spoolDirectory = directory.appendingPathComponent("frames")
+        let spool = RawClipSpool(directory: spoolDirectory)
+        let width = 128, height = 96, stride = width * 4 + 16
+        var bgra = Data(repeating: 0, count: stride * height)
+        for (index, time) in [0.0, 0.08, 0.16].enumerated() {
+            if index == 2 { bgra[2] = 255 }
+            try bgra.withUnsafeBytes {
+                try spool.append(bgra: XCTUnwrap($0.baseAddress), bytesPerRow: stride,
+                                 width: width, height: height, time: time)
+            }
+        }
+        var style = styleConfig
+        style.padding = .compact
+        style.clipFormat = .gif
+        style.theme = .ocean
+        style.autoTrimMargins = false
+        style.stripPostUI = false
+        let session = spool.session(duration: 0.3, scaleFactor: 1, config: style, colorSpaceName: CGColorSpace.sRGB)
+        XCTAssertEqual(session.frameTimes, [0, 0.16])
+        let payload = try Data(contentsOf: spoolDirectory.appendingPathComponent("1.bgra"))
+        XCTAssertLessThan(payload.count, width * height * 4)
+        let changed = try session.frame(at: 1)
+        XCTAssertEqual(Array(try pixels(in: CGRect(x: 0, y: 0, width: 1, height: 1), of: changed)), [255, 0, 0, 255])
+
+        let gif = try await ClipEncoder.encode(session: session, config: style, to: session.exportURL(format: .gif))
+        XCTAssertEqual(gif.format, .gif)
+        XCTAssertGreaterThan(gif.fileSizeBytes, 0)
+        style.theme = .sunset
+        let themed = try await ClipEncoder.encode(session: session, config: style, to: session.exportURL(format: .gif))
+        XCTAssertNotEqual(gif.pngData, themed.pngData)
+        style.clipFormat = .mp4
+        let video = try await ClipEncoder.encode(session: session, config: style, to: session.exportURL(format: .mp4))
+        let asset = AVURLAsset(url: video.url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        XCTAssertEqual(tracks.count, 1)
+        XCTAssertEqual(video.fileSizeBytes, Int64(try Data(contentsOf: video.url).count))
+    }
+
+    @MainActor
+    func testClipTrimKeepsTheFrameAlreadyVisibleAtStartAndExcludesTheEnd() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let spool = RawClipSpool(directory: directory.appendingPathComponent("frames"))
+        let width = 64, height = 48
+        let colors: [UInt32] = [0xffff0000, 0xff00ff00, 0xff0000ff, 0xff000000]
+        let times = [0.0, 0.2, 0.4, 0.6]
+        for (color, time) in zip(colors, times) {
+            try Array(repeating: color, count: width * height).withUnsafeBytes {
+                try spool.append(bgra: XCTUnwrap($0.baseAddress), bytesPerRow: width * 4,
+                                 width: width, height: height, time: time)
+            }
+        }
+        var style = styleConfig
+        style.stripPostUI = false
+        style.autoTrimMargins = false
+        style.clipFormat = .mp4
+        let session = spool.session(duration: 0.8, scaleFactor: 1, config: style, colorSpaceName: CGColorSpace.sRGB)
+        style.clipFormat = .gif
+        let gif = try await ClipEncoder.encode(session: session, config: style, to: session.exportURL(format: .gif),
+                                               trim: 0.25...0.6)
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(gif.url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(source), 2)
+        var delay = 0.0
+        let center = CGRect(x: gif.pixelWidth / 2, y: gif.pixelHeight / 2, width: 1, height: 1)
+        for (index, expected) in [[0, 255, 0, 255], [0, 0, 255, 255]].enumerated() {
+            let frame = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, index, nil))
+            XCTAssertEqual(try pixels(in: center, of: frame).map(Int.init), expected)
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
+            let info = properties?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
+            delay += try XCTUnwrap(info?[kCGImagePropertyGIFUnclampedDelayTime as String] as? Double)
+        }
+        XCTAssertEqual(delay, 0.35, accuracy: 0.001)
+        style.clipFormat = .mp4
+        let video = try await ClipEncoder.encode(session: session, config: style, to: session.exportURL(format: .mp4),
+                                                 trim: 0.26...0.38)
+        let duration = try await AVURLAsset(url: video.url).load(.duration)
+        XCTAssertEqual(duration.seconds, 0.12, accuracy: 0.03)
     }
 
     @MainActor

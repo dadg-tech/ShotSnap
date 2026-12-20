@@ -637,7 +637,7 @@ struct ClipFrameCompositor {
         guard let image else { return nil }
         context.draw(backdrop, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
         ImageStyler.drawContent(context, image: image, innerRect: innerRect, innerR: cornerRadius,
-                                lineWidth: 1, theme: theme, interpolation: .low)
+                                lineWidth: 1, theme: theme, interpolation: .high)
         return context.makeImage()
     }
 
