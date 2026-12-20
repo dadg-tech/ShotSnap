@@ -335,11 +335,16 @@ private final class OverlayView: NSView {
             controller.cancel()
             return
         }
+        let snappedLocal = CaptureEngine.snapRectToPixels(
+            local,
+            scale: scaleFactor,
+            bounds: CGRect(origin: .zero, size: screenFrame.size)
+        )
         let globalAppKit = NSRect(
-            x: screenFrame.origin.x + local.origin.x,
-            y: screenFrame.origin.y + local.origin.y,
-            width: local.width,
-            height: local.height
+            x: screenFrame.origin.x + snappedLocal.origin.x,
+            y: screenFrame.origin.y + snappedLocal.origin.y,
+            width: snappedLocal.width,
+            height: snappedLocal.height
         )
         let quartz = CaptureEngine.appKitToQuartz(globalAppKit)
         controller.complete(
@@ -397,8 +402,13 @@ private final class OverlayView: NSView {
             ctx.setLineWidth(1.0)
             ctx.stroke(currentRect.insetBy(dx: 0.5, dy: 0.5))
 
-            let pxW = Int(round(currentRect.width * scaleFactor))
-            let pxH = Int(round(currentRect.height * scaleFactor))
+            let snapped = CaptureEngine.snapRectToPixels(
+                currentRect,
+                scale: scaleFactor,
+                bounds: CGRect(origin: .zero, size: screenFrame.size)
+            )
+            let pxW = Int(round(snapped.width * scaleFactor))
+            let pxH = Int(round(snapped.height * scaleFactor))
             drawBadge(text: "\(pxW) × \(pxH)", anchor: currentRect, in: ctx)
         } else {
             ctx.fill(dirtyRect)

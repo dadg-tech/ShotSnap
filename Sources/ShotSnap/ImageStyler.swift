@@ -6,6 +6,7 @@ import Darwin
 
 enum ImageStyler {
     private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+    private static let displayP3Space = CGColorSpace(name: CGColorSpace.displayP3) ?? srgbSpace
 
     struct StyledResult: Sendable {
         let data: Data
@@ -42,9 +43,9 @@ enum ImageStyler {
             if config.theme.isTransparent {
                 // Leave just enough transparent room so the drop shadow never clips.
                 let minShadowPad = ceil(shadowBlur * 1.6)
-                pad = max(minShadowPad, CGFloat(config.padding.rawValue) * scale)
+                pad = max(minShadowPad, ceil(CGFloat(config.padding.rawValue) * scale))
             } else {
-                pad = CGFloat(config.padding.rawValue) * scale
+                pad = ceil(CGFloat(config.padding.rawValue) * scale)
             }
 
             let minOutW = imgW + pad * 2
@@ -60,9 +61,10 @@ enum ImageStyler {
                     outW = Int(ceil(minOutW))
                     outH = Int(ceil(minOutW / targetRatio))
                 }
+                // Snap origin to whole pixels so the screenshot blits 1:1 without half-pixel blur.
                 innerOrigin = CGPoint(
-                    x: (CGFloat(outW) - imgW) * 0.5,
-                    y: (CGFloat(outH) - imgH) * 0.5
+                    x: floor((CGFloat(outW) - imgW) * 0.5),
+                    y: floor((CGFloat(outH) - imgH) * 0.5)
                 )
             } else {
                 outW = Int(ceil(minOutW))
@@ -72,6 +74,12 @@ enum ImageStyler {
             let bytesPerRow = outW * 4
             let isJPEG = config.exportFormat == .jpeg
             let alphaInfo: CGImageAlphaInfo = isJPEG ? .noneSkipLast : .premultipliedLast
+            let outputSpace: CGColorSpace = {
+                if let cs = workingImage.colorSpace, cs.model == .rgb, cs.isWideGamutRGB {
+                    return displayP3Space
+                }
+                return srgbSpace
+            }()
 
             // Allocate a single bitmap backing buffer via CoreGraphics.
             guard let ctx = CGContext(
@@ -80,7 +88,7 @@ enum ImageStyler {
                 height: outH,
                 bitsPerComponent: 8,
                 bytesPerRow: bytesPerRow,
-                space: srgbSpace,
+                space: outputSpace,
                 bitmapInfo: alphaInfo.rawValue
             ) else {
                 return nil
@@ -168,10 +176,11 @@ enum ImageStyler {
                 ctx.restoreGState()
             }
 
-            // 3. Clipped screenshot content.
+            // 3. Clipped screenshot content (1:1 integer-aligned, zero resampling).
             ctx.saveGState()
             ctx.addPath(innerPath)
             ctx.clip()
+            ctx.interpolationQuality = .none
             ctx.draw(workingImage, in: innerRect)
             ctx.restoreGState()
 
@@ -218,7 +227,7 @@ enum ImageStyler {
                 kCGImagePropertyDPIHeight: dpi
             ]
             if isJPEG {
-                properties[kCGImageDestinationLossyCompressionQuality] = 0.86
+                properties[kCGImageDestinationLossyCompressionQuality] = 0.92
             }
 
             CGImageDestinationAddImage(destination, outputCGImage, properties as CFDictionary)

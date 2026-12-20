@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import ServiceManagement
+import UniformTypeIdentifiers
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -16,6 +17,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Retained ONLY while the interactive preview pill is visible; cleared immediately on dismiss.
     private var lastShot: CapturedShot?
     private var lastStyledPNG: Data?
+    private var lastStyledType: UTType = .png
     private var lastStyledSize: (width: Int, height: Int) = (0, 0)
     private var lastSavedURL: URL?
     private var lastCleanEnabled: Bool = true
@@ -243,7 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 await MainActor.run {
                     let pb = NSPasteboard.general
                     pb.clearContents()
-                    pb.setData(styled.pngData, forType: .png)
+                    pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))
                 }
 
                 var statusText = savedURL != nil
@@ -269,6 +271,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         guard let self else { return }
                         self.lastShot = shot
                         self.lastStyledPNG = styled.pngData
+                        self.lastStyledType = styled.mimeType
                         self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
                         self.lastSavedURL = savedURL
                         self.lastCleanEnabled = snapshot.stripPostUI
@@ -324,7 +327,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self, let data = self.lastStyledPNG else { return }
                     let pb = NSPasteboard.general
                     pb.clearContents()
-                    pb.setData(data, forType: .png)
+                    pb.setData(data, forType: NSPasteboard.PasteboardType(self.lastStyledType.identifier))
                     if self.config.playSound { SoundEffects.playTick() }
                     let targetID = self.config.pasteTargetBundleID
                     Task { @MainActor in
@@ -339,7 +342,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self, let data = self.lastStyledPNG else { return }
                     let pb = NSPasteboard.general
                     pb.clearContents()
-                    pb.setData(data, forType: .png)
+                    pb.setData(data, forType: NSPasteboard.PasteboardType(self.lastStyledType.identifier))
                     if self.config.playSound { SoundEffects.playTick() }
                 },
                 onRevealInFinder: { [weak self] in
@@ -352,8 +355,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if let saved = self.lastSavedURL {
                         targetURL = saved
                     } else if let data = self.lastStyledPNG {
+                        let ext = self.lastStyledType == .jpeg ? "jpg" : "png"
                         let tmp = FileManager.default.temporaryDirectory
-                            .appendingPathComponent("ShotSnap Preview.png")
+                            .appendingPathComponent("ShotSnap Preview.\(ext)")
                         try? data.write(to: tmp, options: .atomic)
                         targetURL = tmp
                     } else {
@@ -428,6 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self, self.lastShot != nil || self.lastSavedURL != nil else { return }
                     self.lastShot = nil
                     self.lastStyledPNG = nil
+                    self.lastStyledType = .png
                     self.lastStyledSize = (0, 0)
                     self.lastSavedURL = nil
                     self.renderGeneration += 1
@@ -471,11 +476,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await MainActor.run { [weak self] in
                 guard let self, self.renderGeneration == gen, self.lastShot != nil else { return }
                 self.lastStyledPNG = styled.pngData
+                self.lastStyledType = styled.mimeType
                 self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
                 self.lastSavedURL = updatedURL
                 let pb = NSPasteboard.general
                 pb.clearContents()
-                pb.setData(styled.pngData, forType: .png)
+                pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))
                 let label = self.lastCleanEnabled ? "Cleaned & Copied" : "Raw & Copied"
                 self.presentPreviewToast(
                     styled: styled,

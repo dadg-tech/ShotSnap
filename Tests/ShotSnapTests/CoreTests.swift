@@ -42,6 +42,61 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    func testSnapRectToPixelsAlignsFractionalCoordinatesOutward() {
+        let bounds1x = CGRect(x: 0, y: 0, width: 3440, height: 1440)
+        let snapped1x = CaptureEngine.snapRectToPixels(
+            CGRect(x: 193.57421875, y: 271.90625, width: 1501.82421875, height: 956.515625),
+            scale: 1,
+            bounds: bounds1x
+        )
+        XCTAssertEqual(snapped1x, CGRect(x: 193, y: 271, width: 1503, height: 958))
+
+        let bounds2x = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let snapped2x = CaptureEngine.snapRectToPixels(
+            CGRect(x: 100.3, y: 200.7, width: 300.2, height: 400.6),
+            scale: 2,
+            bounds: bounds2x
+        )
+        XCTAssertEqual(snapped2x, CGRect(x: 100.0, y: 200.5, width: 300.5, height: 401.0))
+        XCTAssertEqual(snapped2x.minX * 2, (snapped2x.minX * 2).rounded())
+        XCTAssertEqual(snapped2x.width * 2, (snapped2x.width * 2).rounded())
+
+        let clamped = CaptureEngine.snapRectToPixels(
+            CGRect(x: -0.4, y: -0.2, width: 3441.2, height: 1440.9),
+            scale: 1,
+            bounds: bounds1x
+        )
+        XCTAssertEqual(clamped, bounds1x)
+    }
+
+    func testStyleAndEncodePreservesCrispOnePixelLinesWhenCenteredWithOddDelta() throws {
+        // 120x91 into 1:1 produces a 120x120 canvas (vertical delta = 29, odd).
+        // Without integer-aligned innerOrigin, 1px horizontal lines smear across two rows.
+        let image = try makeImage(width: 120, height: 91) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(CGRect(x: 10, y: 45, width: 100, height: 1))
+        }
+        var config = styleConfig
+        config.aspectRatio = .square
+        let result = try XCTUnwrap(ImageStyler.styleAndEncode(image: image, scaleFactor: 1, config: config))
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+        let decoded = try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        XCTAssertEqual(decoded.width, 120)
+        XCTAssertEqual(decoded.height, 120)
+
+        let context = try makeContext(width: decoded.width, height: decoded.height)
+        context.draw(decoded, in: CGRect(x: 0, y: 0, width: decoded.width, height: decoded.height))
+        let data = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt8.self))
+        // Count rows at x=60 with dark luminance (< 200). Must be exactly 1 crisp row.
+        var darkRows = 0
+        for y in 0..<decoded.height {
+            if data[y * context.bytesPerRow + 60 * 4] < 200 {
+                darkRows += 1
+            }
+        }
+        XCTAssertEqual(darkRows, 1)
+    }
+
     func testStyleAndEncodeExpandsCanvasToRequestedAspectRatio() throws {
         let image = try makeImage(width: 120, height: 90)
         let cases: [(AspectRatioPreset, Int, Int)] = [

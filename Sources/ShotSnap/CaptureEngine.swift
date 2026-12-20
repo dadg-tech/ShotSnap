@@ -62,6 +62,32 @@ enum CaptureEngine {
         )
     }
 
+    /// Snaps a point-space rect outward to exact physical pixel boundaries so
+    /// ScreenCaptureKit performs a 1:1 pixel copy without subpixel resampling.
+    static func snapRectToPixels(_ rect: CGRect, scale: CGFloat, bounds: CGRect? = nil) -> CGRect {
+        let s = max(1.0, scale)
+        var minX = floor(rect.minX * s) / s
+        var minY = floor(rect.minY * s) / s
+        var maxX = ceil(rect.maxX * s) / s
+        var maxY = ceil(rect.maxY * s) / s
+        if let bounds {
+            let bMinX = ceil(bounds.minX * s) / s
+            let bMinY = ceil(bounds.minY * s) / s
+            let bMaxX = floor(bounds.maxX * s) / s
+            let bMaxY = floor(bounds.maxY * s) / s
+            minX = max(minX, bMinX)
+            minY = max(minY, bMinY)
+            maxX = min(maxX, bMaxX)
+            maxY = min(maxY, bMaxY)
+        }
+        guard maxX > minX, maxY > minY else { return rect }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    private static func colorSpaceName(for displayID: CGDirectDisplayID) -> CFString {
+        CGDisplayCopyColorSpace(displayID).isWideGamutRGB ? CGColorSpace.displayP3 : CGColorSpace.sRGB
+    }
+
     static func capture(target: CaptureTarget, includeCursor: Bool) async throws -> CapturedShot {
         let myPID = ProcessInfo.processInfo.processIdentifier
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -92,22 +118,29 @@ enum CaptureEngine {
                 excludingApplications: excludedApps,
                 exceptingWindows: []
             )
+            let pixelScale = filter.pointPixelScale > 0
+                ? CGFloat(filter.pointPixelScale)
+                : max(1.0, scaleFactor)
+            let displayBounds = CGRect(origin: .zero, size: display.frame.size)
+            let snappedRect = snapRectToPixels(localRect, scale: pixelScale, bounds: displayBounds)
 
             let cfg = SCStreamConfiguration()
-            cfg.sourceRect = localRect
-            cfg.width = max(1, Int(ceil(localRect.width * scaleFactor)))
-            cfg.height = max(1, Int(ceil(localRect.height * scaleFactor)))
+            cfg.sourceRect = snappedRect
+            cfg.width = max(1, Int(round(snappedRect.width * pixelScale)))
+            cfg.height = max(1, Int(round(snappedRect.height * pixelScale)))
+            cfg.captureResolution = .best
+            cfg.scalesToFit = false
             cfg.showsCursor = includeCursor
             cfg.capturesAudio = false
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
-            cfg.colorSpaceName = CGColorSpace.sRGB
+            cfg.colorSpaceName = colorSpaceName(for: display.displayID)
             cfg.ignoreShadowsSingleWindow = true
 
             let cgImage = try await SCScreenshotManager.captureImage(
                 contentFilter: filter,
                 configuration: cfg
             )
-            return CapturedShot(image: cgImage, scaleFactor: scaleFactor)
+            return CapturedShot(image: cgImage, scaleFactor: pixelScale)
 
         case let .window(windowID, scaleFactor):
             guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
@@ -115,20 +148,32 @@ enum CaptureEngine {
             }
 
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
+            let pixelScale = filter.pointPixelScale > 0
+                ? CGFloat(filter.pointPixelScale)
+                : max(1.0, scaleFactor)
+            let contentSize = filter.contentRect.width > 0 && filter.contentRect.height > 0
+                ? filter.contentRect.size
+                : scWindow.frame.size
+            let windowDisplay = content.displays.max(by: { a, b in
+                a.frame.intersection(scWindow.frame).area < b.frame.intersection(scWindow.frame).area
+            })
+
             let cfg = SCStreamConfiguration()
-            cfg.width = max(1, Int(ceil(scWindow.frame.width * scaleFactor)))
-            cfg.height = max(1, Int(ceil(scWindow.frame.height * scaleFactor)))
+            cfg.width = max(1, Int(round(contentSize.width * pixelScale)))
+            cfg.height = max(1, Int(round(contentSize.height * pixelScale)))
+            cfg.captureResolution = .best
+            cfg.scalesToFit = false
             cfg.showsCursor = includeCursor
             cfg.capturesAudio = false
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
-            cfg.colorSpaceName = CGColorSpace.sRGB
+            cfg.colorSpaceName = windowDisplay.map { colorSpaceName(for: $0.displayID) } ?? CGColorSpace.sRGB
             cfg.ignoreShadowsSingleWindow = true
 
             let cgImage = try await SCScreenshotManager.captureImage(
                 contentFilter: filter,
                 configuration: cfg
             )
-            return CapturedShot(image: cgImage, scaleFactor: scaleFactor)
+            return CapturedShot(image: cgImage, scaleFactor: pixelScale)
         }
     }
 }
