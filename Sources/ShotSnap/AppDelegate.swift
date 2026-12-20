@@ -78,6 +78,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupCallbacks() {
         hotkey.configure(preset: config.hotkeyPreset)
 
+        hotkey.onElementCapture = { [weak self] in
+            Task { @MainActor in self?.beginElementCapture() }
+        }
+        hotkey.onElementStep = { [weak self] step in
+            Task { @MainActor in self?.overlay.stepElement(by: step) }
+        }
         hotkey.onTriggerCapture = { [weak self] in
             Task { @MainActor [weak self] in
                 self?.beginCapture()
@@ -90,17 +96,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         hotkey.onToggleWindowMode = { [weak self] in
             Task { @MainActor [weak self] in
+                self?.hotkey.setCaptureMode(.standard)
                 self?.overlay.toggleWindowMode()
             }
         }
 
         overlay.onSelect = { [weak self] target in
             guard let self else { return }
-            self.hotkey.isCaptureActive = false
+            self.endCaptureKeys()
             self.performCapture(target: target)
         }
         overlay.onCancel = { [weak self] in
-            self?.hotkey.isCaptureActive = false
+            self?.endCaptureKeys()
         }
     }
 
@@ -149,7 +156,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionPollTimer = nil
     }
 
+    @objc private func beginElementCapture() {
+        guard AXIsProcessTrusted() else {
+            openAccessibilitySettings()
+            return
+        }
+        startCapture(element: true)
+    }
+
     @objc private func beginCapture() {
+        startCapture(element: false)
+    }
+
+    private func startCapture(element: Bool) {
         renderGeneration += 1
         guard !isCapturing, !overlay.isActive else { return }
         guard CGPreflightScreenCaptureAccess() else {
@@ -161,8 +180,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Warm Vision lazily while the user drags so post cleaning feels instant with 0 idle RAM.
             Task.detached(priority: .utility) { PostCleaner.warmUp() }
         }
-        hotkey.isCaptureActive = true
-        overlay.begin()
+        // Menu-only users still need navigation and Escape during the selection.
+        if element && !hotkey.isRunning { hotkey.start() }
+        hotkey.setCaptureMode(element ? .element : .standard)
+        overlay.begin(element: element)
+    }
+
+    private func endCaptureKeys() {
+        hotkey.setCaptureMode(.idle)
+        if !config.interceptShortcut { hotkey.stop() }
     }
 
     private func performCapture(target: CaptureTarget) {
@@ -608,6 +634,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         captureItem.target = self
         menu.addItem(captureItem)
+        let elementItem = NSMenuItem(
+            title: "Capture Element", action: #selector(beginElementCapture),
+            keyEquivalent: config.interceptShortcut ? "2" : ""
+        )
+        elementItem.keyEquivalentModifierMask = [.command, .option, .shift]
+        elementItem.target = self
+        menu.addItem(elementItem)
 
         if config.lastRegionRect != nil {
             let repeatItem = NSMenuItem(

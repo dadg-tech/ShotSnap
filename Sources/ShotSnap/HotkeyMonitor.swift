@@ -6,6 +6,9 @@ import Foundation
 /// Ultra-low-overhead global key monitor using a single session CGEventTap.
 /// Non-matching keystrokes exit in ~nanoseconds with zero allocations.
 final class HotkeyMonitor: @unchecked Sendable {
+    var onElementCapture: (@Sendable () -> Void)?
+    var onElementStep: (@Sendable (Int) -> Void)?
+    enum CaptureMode { case idle, standard, element }
     var onTriggerCapture: (@Sendable () -> Void)?
     var onCancelCapture: (@Sendable () -> Void)?
     var onToggleWindowMode: (@Sendable () -> Void)?
@@ -17,7 +20,7 @@ final class HotkeyMonitor: @unchecked Sendable {
 
     // The event tap takes a consistent snapshot under the lock.
     private var _isEnabled: Bool = true
-    private var _isCaptureActive: Bool = false
+    private var captureMode: CaptureMode = .idle
     private var _targetKeyCode: Int = kVK_ANSI_2
     private var _targetFlags: CGEventFlags = [.maskCommand, .maskShift]
     private let lock = os_unfair_lock_t.allocate(capacity: 1)
@@ -45,17 +48,10 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
     }
 
-    var isCaptureActive: Bool {
-        get {
-            os_unfair_lock_lock(lock)
-            defer { os_unfair_lock_unlock(lock) }
-            return _isCaptureActive
-        }
-        set {
-            os_unfair_lock_lock(lock)
-            _isCaptureActive = newValue
-            os_unfair_lock_unlock(lock)
-        }
+    func setCaptureMode(_ mode: CaptureMode) {
+        os_unfair_lock_lock(lock)
+        captureMode = mode
+        os_unfair_lock_unlock(lock)
     }
 
     var isRunning: Bool { eventTap != nil }
@@ -138,13 +134,17 @@ final class HotkeyMonitor: @unchecked Sendable {
         let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
 
         os_unfair_lock_lock(lock)
-        let active = _isCaptureActive
+        let mode = captureMode
         let enabled = _isEnabled
         let targetCode = _targetKeyCode
         let targetFlags = _targetFlags
         os_unfair_lock_unlock(lock)
 
-        if active {
+        if mode != .idle {
+            if mode == .element && (keyCode == kVK_UpArrow || keyCode == kVK_DownArrow) {
+                onElementStep?(keyCode == kVK_UpArrow ? 1 : -1)
+                return nil
+            }
             if keyCode == kVK_Escape {
                 onCancelCapture?()
                 return nil
@@ -156,11 +156,15 @@ final class HotkeyMonitor: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
+        let flags = event.flags.intersection(Self.shortcutModifierMask)
+        if enabled, keyCode == kVK_ANSI_2, flags == [.maskCommand, .maskAlternate, .maskShift] {
+            onElementCapture?()
+            return nil
+        }
         guard enabled, keyCode == targetCode else {
             return Unmanaged.passUnretained(event)
         }
 
-        let flags = event.flags.intersection(Self.shortcutModifierMask)
         if flags == targetFlags {
             onTriggerCapture?()
             return nil

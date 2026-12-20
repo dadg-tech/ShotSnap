@@ -58,10 +58,19 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.shotsnap.app.pli
 | Action | Result |
 | --- | --- |
 | **`⌘⇧2`** *(default)* | Styled capture (`⌥⇧4`, `⌃⇧4`, `⌘⇧4` override, or Off in menu) |
+| **`⌘⌥⇧2`** | Capture Element • hover and click a highlighted item |
+| **`↑` / `↓` in Element** | Expand to parent / return to child |
+| **`Space` in Element** | Switch to manual region selection |
 | **`Space` / `Esc`** | Toggle region ↔ window snap / Cancel |
 | **Click / drag thumbnail** | Open in **Preview.app** / Drag PNG directly into chat |
 | **Hover pill** | Pause 5 s auto-dismiss; switch 6 themes or **Clean / Raw** live |
 | **`OCR` / `Pin` / `Edit` / `Finder`** | Copy EN/RU text / Float on top / Pixelate & arrows / Reveal file |
+
+**Capture Element** also runs from the menu bar. Grant Accessibility and Screen Recording.
+ShotSnap uses the app's accessibility tree, so available blocks vary by site and browser.
+Only the highlighted rectangle on the current display is captured, including any overlapping windows.
+There is no scrolling. If no block appears, use Space to drag a region or right-click to cancel.
+Your usual cleanup, save, and auto-paste settings apply.
 
 **Automation:** `open "shotsnap://capture?theme=ocean&ratio=16:9&clean=1"`
 

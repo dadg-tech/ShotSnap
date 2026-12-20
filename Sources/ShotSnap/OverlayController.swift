@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 
 private struct WindowCandidate {
+    let pid: pid_t
     let windowID: CGWindowID
     let quartzFrame: CGRect
     let appKitFrame: CGRect
@@ -21,9 +22,15 @@ final class OverlayController {
     private(set) var isActive: Bool = false
     private(set) var isWindowMode: Bool = false
 
-    func begin() {
+    private let picker = ElementPicker()
+    private var trackingTask: Task<Void, Never>?
+    private var path = ElementPath()
+    fileprivate private(set) var elementMode = false
+
+    func begin(element: Bool = false) {
         guard !isActive else { return }
         isActive = true
+        elementMode = element
         isWindowMode = false
         windows = Self.snapshotWindows()
 
@@ -39,10 +46,67 @@ final class OverlayController {
         panels = created
         moveHint(to: hintView(at: NSEvent.mouseLocation))
         NSCursor.crosshair.push()
+        if element {
+            trackingTask = Task { [weak self] in
+                var lastPoint: CGPoint?
+                while !Task.isCancelled, let self, self.elementMode {
+                    let point = NSEvent.mouseLocation
+                    if point != lastPoint {
+                        lastPoint = point
+                        await self.trackElement(at: point)
+                    }
+                    try? await Task.sleep(for: .milliseconds(32))
+                }
+            }
+        }
+    }
+
+    private func trackElement(at point: CGPoint) async {
+        let view = hintView(at: point)
+        moveHint(to: view)
+        let location = CaptureEngine.appKitToQuartz(CGRect(origin: point, size: .zero)).origin
+        if let selected = path.selected, !selected.contains(location) {
+            showElement(ElementPath())
+        }
+        guard let candidate = windowCandidate(atGlobalAppKitPoint: point),
+              let screen = panels.first(where: { $0.frame.contains(point) }) else { return }
+        let bounds = candidate.quartzFrame.intersection(CaptureEngine.appKitToQuartz(screen.frame))
+        let result = await picker.pick(pid: candidate.pid, point: location, bounds: bounds)
+        guard !Task.isCancelled, elementMode, NSEvent.mouseLocation == point else { return }
+        // Keep the chosen ancestor when the pointer shifts within the same leaf.
+        if result.frames != path.frames { showElement(result) }
+    }
+
+    func stepElement(by step: Int) {
+        guard elementMode else { return }
+        var next = path
+        next.move(by: step)
+        showElement(next)
+    }
+
+    private func showElement(_ selection: ElementPath) {
+        path = selection
+        let rect = selection.selected.map { CaptureEngine.quartzToAppKit($0) }
+        for panel in panels { panel.overlayView.highlight(rect) }
+    }
+
+    private func stopPicking() {
+        trackingTask?.cancel()
+        trackingTask = nil
+        elementMode = false
+        path = ElementPath()
     }
 
     func toggleWindowMode() {
         guard isActive else { return }
+        if elementMode {
+            stopPicking()
+            for panel in panels {
+                panel.overlayView.setWindowMode(false, cursorGlobal: NSEvent.mouseLocation)
+                panel.overlayView.needsDisplay = true
+            }
+            return
+        }
         isWindowMode.toggle()
         let mouse = NSEvent.mouseLocation
         for panel in panels {
@@ -118,6 +182,7 @@ final class OverlayController {
     }
 
     private func teardown() {
+        stopPicking()
         isActive = false
         isWindowMode = false
         hintView = nil
@@ -154,7 +219,7 @@ final class OverlayController {
             }
             let appKitRect = CaptureEngine.quartzToAppKit(quartzRect)
             result.append(WindowCandidate(
-                windowID: windowID,
+                pid: pid, windowID: windowID,
                 quartzFrame: quartzRect,
                 appKitFrame: appKitRect
             ))
@@ -205,6 +270,7 @@ private final class OverlayView: NSView {
         }
     }
 
+    private var pressedElement: CGRect?
     private var dragStart: NSPoint?
     private var currentRect: NSRect = .null
     private var hoveredWindow: WindowCandidate?
@@ -227,6 +293,10 @@ private final class OverlayView: NSView {
     ]
     private static let regionHint = NSAttributedString(
         string: "Drag a post  •  Space: Window  •  Esc: Cancel", attributes: hintAttributes
+    )
+    private static let elementHint = NSAttributedString(
+        string: "Click element  •  ↑ Parent  ↓ Child  •  Space: Region  •  Right-click: Cancel",
+        attributes: hintAttributes
     )
     private static let windowHint = NSAttributedString(
         string: "Click a window  •  Space: Region  •  Esc: Cancel", attributes: hintAttributes
@@ -293,7 +363,20 @@ private final class OverlayView: NSView {
         }
     }
 
+    func highlight(_ global: CGRect?) {
+        let old = currentRect
+        currentRect = global?.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
+            .intersection(bounds) ?? .null
+        invalidate(old: old, new: currentRect)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        if controller.elementMode {
+            guard currentRect.contains(event.locationInWindow) else { return }
+            pressedElement = currentRect
+            dragStart = event.locationInWindow
+            return
+        }
         dragStart = event.locationInWindow
         guard !windowMode, let pt = dragStart else { return }
         controller.moveHint(to: nil)
@@ -303,7 +386,7 @@ private final class OverlayView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !windowMode, let start = dragStart else { return }
+        guard !controller.elementMode, !windowMode, let start = dragStart else { return }
         let old = currentRect
         let cur = event.locationInWindow
         currentRect = NSRect(
@@ -318,6 +401,10 @@ private final class OverlayView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard let start = dragStart else { return }
         dragStart = nil
+        if controller.elementMode {
+            defer { pressedElement = nil }
+            guard currentRect == pressedElement, currentRect.contains(event.locationInWindow) else { return }
+        }
         if windowMode {
             let global = convertPointToGlobal(start)
             if let candidate = controller.windowCandidate(atGlobalAppKitPoint: global) {
@@ -330,6 +417,7 @@ private final class OverlayView: NSView {
             }
             return
         }
+
         let local = currentRect.standardized
         if local.width < 4 || local.height < 4 {
             controller.cancel()
@@ -398,6 +486,11 @@ private final class OverlayView: NSView {
             ctx.addRect(currentRect)
             ctx.fillPath(using: .evenOdd)
 
+            if controller.elementMode {
+                ctx.setFillColor(Self.windowHighlightFill)
+                ctx.fill(currentRect)
+                drawHint(in: ctx)
+            }
             ctx.setStrokeColor(Self.strokeColor)
             ctx.setLineWidth(1.0)
             ctx.stroke(currentRect.insetBy(dx: 0.5, dy: 0.5))
@@ -417,7 +510,8 @@ private final class OverlayView: NSView {
     }
 
     private var hintText: NSAttributedString {
-        windowMode ? Self.windowHint : Self.regionHint
+        if controller.elementMode { return Self.elementHint }
+        return windowMode ? Self.windowHint : Self.regionHint
     }
 
     private func hintRect() -> NSRect {
