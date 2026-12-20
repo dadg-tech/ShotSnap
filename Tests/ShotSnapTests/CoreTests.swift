@@ -550,15 +550,21 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(ShotSnapURLHandler.handle(url: wrongScheme, config: store))
         XCTAssertTrue(store.stripPostUI)
 
-        let malformedHostString = "shotsnap://%ZZ?clean=0&theme=light"
-        let malformedHost = try XCTUnwrap(
-            URL(string: malformedHostString) ?? NSURL(string: malformedHostString).map { $0 as URL }
-        )
-        XCTAssertFalse(ShotSnapURLHandler.handle(url: malformedHost, config: store))
+        let invalidUTF8Host = try XCTUnwrap(URL(string: "shotsnap://%FF?clean=0&theme=light"))
+        XCTAssertFalse(ShotSnapURLHandler.handle(url: invalidUTF8Host, config: store))
         XCTAssertEqual(store.theme, .ocean)
         XCTAssertEqual(store.aspectRatio, .auto)
         XCTAssertTrue(store.stripPostUI)
         XCTAssertTrue(store.autoTrimMargins)
+
+        if let malformedHost = URL(string: "shotsnap://%ZZ?clean=0&theme=light")
+            ?? NSURL(string: "shotsnap://%ZZ?clean=0&theme=light").map({ $0 as URL }) {
+            XCTAssertFalse(ShotSnapURLHandler.handle(url: malformedHost, config: store))
+            XCTAssertEqual(store.theme, .ocean)
+            XCTAssertEqual(store.aspectRatio, .auto)
+            XCTAssertTrue(store.stripPostUI)
+            XCTAssertTrue(store.autoTrimMargins)
+        }
 
         let invalidPath = try XCTUnwrap(URL(string: "shotsnap:///invalid?clean=0"))
         XCTAssertFalse(ShotSnapURLHandler.handle(url: invalidPath, config: store))

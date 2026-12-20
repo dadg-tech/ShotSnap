@@ -35,6 +35,7 @@ final class TemporaryPreviewFileStore {
         let directoryURL: URL
         var openedByPID: pid_t?
         var openedAt: Date?
+        var observedWindow: Bool = false
         var onOpened: (@MainActor (Bool) -> Void)?
     }
 
@@ -172,17 +173,19 @@ final class TemporaryPreviewFileStore {
         let now = Date()
         let windowInfos = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] ?? []
         var shouldRemove: [URL] = []
-        for entry in entries.values {
-            guard let pid = entry.openedByPID else { continue }
-            if let openedAt = entry.openedAt, now.timeIntervalSince(openedAt) < 3 {
-                continue
-            }
+        for fileURL in Array(entries.keys) {
+            guard var entry = entries[fileURL], let pid = entry.openedByPID else { continue }
             let filename = entry.fileURL.lastPathComponent
             var sawTitledWindow = false
+            var sawNormalWindow = false
             var matchedTitle = false
             for info in windowInfos {
                 guard let ownerPID = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
                       ownerPID == pid else { continue }
+                let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? -1
+                if layer == 0 {
+                    sawNormalWindow = true
+                }
                 guard let title = info[kCGWindowName as String] as? String else { continue }
                 sawTitledWindow = true
                 if title.contains(filename) {
@@ -190,8 +193,16 @@ final class TemporaryPreviewFileStore {
                     break
                 }
             }
-            if sawTitledWindow && !matchedTitle {
-                shouldRemove.append(entry.fileURL)
+            if matchedTitle {
+                if !entry.observedWindow {
+                    entry.observedWindow = true
+                    entries[fileURL] = entry
+                }
+            } else if entry.observedWindow {
+                shouldRemove.append(fileURL)
+            } else if let openedAt = entry.openedAt, now.timeIntervalSince(openedAt) >= 3,
+                      sawTitledWindow || !sawNormalWindow {
+                shouldRemove.append(fileURL)
             }
         }
         for url in shouldRemove {
