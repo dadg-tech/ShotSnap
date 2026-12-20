@@ -20,20 +20,44 @@ enum PostCleaner {
         "insights", "see more", "поделиться", "комментировать", "нравится"
     ]
 
-    private static let warmUpLock = OSAllocatedUnfairLock()
-    // Access only while holding warmUpLock.
-    nonisolated(unsafe) private static var didWarmUp = false
+    private enum WarmUpState {
+        case cold
+        case warming([@Sendable () -> Void])
+        case ready
+    }
+
+    private static let warmUpLock = OSAllocatedUnfairLock(initialState: WarmUpState.cold)
+    private static let captureLog = Logger(subsystem: "tech.dadg.ShotSnap", category: "capture")
+
+    static var isWarm: Bool {
+        warmUpLock.withLock { state in
+            if case .ready = state { return true }
+            return false
+        }
+    }
 
     /// Starts one background OCR request without blocking the selection overlay.
-    static func warmUp() {
-        let shouldWarmUp = warmUpLock.withLock {
-            guard !didWarmUp else { return false }
-            didWarmUp = true
-            return true
+    static func warmUp(onReady: (@Sendable () -> Void)? = nil) {
+        let (shouldWarmUp, readyCallback) = warmUpLock.withLock { state in
+            switch state {
+            case .ready:
+                return (false, onReady)
+            case .warming(var callbacks):
+                if let onReady {
+                    callbacks.append(onReady)
+                    state = .warming(callbacks)
+                }
+                return (false, nil)
+            case .cold:
+                state = .warming(onReady.map { [$0] } ?? [])
+                return (true, nil)
+            }
         }
+        readyCallback?()
         guard shouldWarmUp else { return }
 
         DispatchQueue.global(qos: .userInitiated).async {
+            let start = DispatchTime.now().uptimeNanoseconds
             autoreleasepool {
                 guard let context = CGContext(
                     data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
@@ -49,6 +73,15 @@ enum PostCleaner {
                 request.usesLanguageCorrection = false
                 try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
             }
+            let durationMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+            captureLog.debug("visionWarmupMs=\(durationMs, privacy: .public)")
+
+            let callbacks = warmUpLock.withLock { state -> [@Sendable () -> Void] in
+                guard case let .warming(callbacks) = state else { return [] }
+                state = .ready
+                return callbacks
+            }
+            for callback in callbacks { callback() }
         }
     }
 
