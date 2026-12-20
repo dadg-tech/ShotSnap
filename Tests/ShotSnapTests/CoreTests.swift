@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import CoreGraphics
 import CoreText
@@ -396,6 +397,35 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(try pixels(in: staticText, of: decoded), try pixels(in: staticText, of: firstDecoded))
         }
         XCTAssertEqual(centiseconds, 111)
+    }
+
+    @MainActor
+    func testClipReplacementWithdrawsOriginalAndPreservesUnrelatedClipboardWrites() {
+        let pasteboard = NSPasteboard(name: .init("ShotSnapTests-\(UUID().uuidString)"))
+        defer { pasteboard.releaseGlobally() }
+        var clipboard = ClipClipboard(pasteboard: pasteboard)
+        let original = URL(fileURLWithPath: "/tmp/original.gif")
+        let edited = URL(fileURLWithPath: "/tmp/edited.gif")
+
+        let originalGeneration = clipboard.copy(original)
+        let replacementGeneration = clipboard.beginReplacement(of: original)
+        XCTAssertNotEqual(replacementGeneration, originalGeneration)
+        XCTAssertNil(pasteboard.string(forType: .fileURL))
+        XCTAssertTrue(clipboard.copyReplacement(edited, ifUnchangedSince: replacementGeneration))
+        XCTAssertEqual(pasteboard.string(forType: .fileURL).flatMap(URL.init(string:)), edited)
+
+        let nextGeneration = clipboard.beginReplacement(of: edited)
+        pasteboard.clearContents()
+        pasteboard.setString("user copy during encoding", forType: .string)
+        XCTAssertFalse(clipboard.copyReplacement(original, ifUnchangedSince: nextGeneration))
+        XCTAssertEqual(pasteboard.string(forType: .string), "user copy during encoding")
+
+        clipboard.copy(original)
+        pasteboard.clearContents()
+        pasteboard.setString("user copy before encoding", forType: .string)
+        let unrelatedGeneration = clipboard.beginReplacement(of: original)
+        XCTAssertFalse(clipboard.copyReplacement(edited, ifUnchangedSince: unrelatedGeneration))
+        XCTAssertEqual(pasteboard.string(forType: .string), "user copy before encoding")
     }
 
     func testPhotoClipUsesCurrentDeliveryPreferencesAndKeepsPhotoAppearance() {

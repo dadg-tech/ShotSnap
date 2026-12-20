@@ -23,6 +23,38 @@ enum SoundEffects {
     }
 }
 
+@MainActor
+struct ClipClipboard {
+    let pasteboard: NSPasteboard
+    private var lastWrite: (url: URL, changeCount: Int)?
+
+    init(pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
+    }
+
+    @discardableResult
+    mutating func copy(_ url: URL) -> Int {
+        pasteboard.clearContents()
+        let wroteFile = pasteboard.writeObjects([url as NSURL])
+        let changeCount = pasteboard.changeCount
+        lastWrite = wroteFile ? (url, changeCount) : nil
+        return changeCount
+    }
+
+    mutating func beginReplacement(of url: URL) -> Int? {
+        guard let lastWrite, lastWrite.url == url, lastWrite.changeCount == pasteboard.changeCount else { return nil }
+        let changeCount = pasteboard.clearContents()
+        self.lastWrite = nil
+        return changeCount
+    }
+
+    mutating func copyReplacement(_ url: URL, ifUnchangedSince changeCount: Int?) -> Bool {
+        guard let changeCount, pasteboard.changeCount == changeCount else { return false }
+        copy(url)
+        return lastWrite != nil
+    }
+}
+
 /// Writes unsaved preview images into a private per-file temp directory (0700 dir, 0600 file)
 /// and removes them once the viewer app terminates or the app exits.
 @MainActor
