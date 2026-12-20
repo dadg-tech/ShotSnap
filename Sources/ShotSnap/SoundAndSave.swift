@@ -23,6 +23,38 @@ enum SoundEffects {
     }
 }
 
+@MainActor
+struct ClipClipboard {
+    let pasteboard: NSPasteboard
+    private var lastWrite: (url: URL, changeCount: Int)?
+
+    init(pasteboard: NSPasteboard) {
+        self.pasteboard = pasteboard
+    }
+
+    @discardableResult
+    mutating func copy(_ url: URL) -> Int {
+        pasteboard.clearContents()
+        let wroteFile = pasteboard.writeObjects([url as NSURL])
+        let changeCount = pasteboard.changeCount
+        lastWrite = wroteFile ? (url, changeCount) : nil
+        return changeCount
+    }
+
+    mutating func beginReplacement(of url: URL) -> Int? {
+        guard let lastWrite, lastWrite.url == url, lastWrite.changeCount == pasteboard.changeCount else { return nil }
+        let changeCount = pasteboard.clearContents()
+        self.lastWrite = nil
+        return changeCount
+    }
+
+    mutating func copyReplacement(_ url: URL, ifUnchangedSince changeCount: Int?) -> Bool {
+        guard let changeCount, pasteboard.changeCount == changeCount else { return false }
+        copy(url)
+        return lastWrite != nil
+    }
+}
+
 /// Writes unsaved preview images into a private per-file temp directory (0700 dir, 0600 file)
 /// and removes them once the viewer app terminates or the app exits.
 @MainActor
@@ -299,9 +331,24 @@ enum ScreenshotSaver {
         directory: URL,
         date: Date
     ) -> URL? {
+        publish(overwriting: existingURL, fileExtension: fileExtension, directory: directory, date: date) {
+            try pngData.write(to: $0, options: .atomic)
+        }
+    }
+
+    static func saveClip(from source: URL) -> URL? {
+        publish(fileExtension: source.pathExtension, directory: saveDirectory(), date: Date(), prefix: "Clip") {
+            try FileManager.default.copyItem(at: source, to: $0)
+        }
+    }
+
+    private static func publish(
+        overwriting existingURL: URL? = nil, fileExtension: String, directory: URL, date: Date,
+        prefix: String = "Screenshot", write: (URL) throws -> Void
+    ) -> URL? {
         do {
             if let existingURL, existingURL.pathExtension.caseInsensitiveCompare(fileExtension) == .orderedSame {
-                try pngData.write(to: existingURL, options: .atomic)
+                try write(existingURL)
                 return existingURL
             }
 
@@ -316,13 +363,13 @@ enum ScreenshotSaver {
                 let formatter = DateFormatter()
                 formatter.locale = Locale(identifier: "en_US_POSIX")
                 formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-                basename = "Screenshot \(formatter.string(from: date))"
+                basename = "\(prefix) \(formatter.string(from: date))"
             }
 
             // Publish the complete file without replacing a concurrent macOS or ShotSnap capture.
             let temporary = directory.appendingPathComponent(".shotsnap-\(UUID().uuidString)")
             defer { try? fileManager.removeItem(at: temporary) }
-            try pngData.write(to: temporary)
+            try write(temporary)
 
             var index = 1
             while true {

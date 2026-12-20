@@ -10,16 +10,24 @@ import UniformTypeIdentifiers
 /// Tears down its panel and all image buffers completely on dismiss (zero idle RAM).
 @MainActor
 final class PreviewToast {
-    struct Actions {
-        var onSelectTheme: (BackgroundTheme) -> Void
-        var onToggleClean: () -> Void
+    struct Trim {
+        let sourceDuration: TimeInterval
+        let range: ClosedRange<TimeInterval>
+    }
+
+    @MainActor struct Actions {
+        var onSelectTheme: (BackgroundTheme) -> Void = { _ in }
+        var onToggleClean: () -> Void = {}
         var onSend: () -> Void
         var onCopy: () -> Void
         var onRevealInFinder: () -> Void
         var onOpenPreview: () -> Void
-        var onOCR: (@escaping @MainActor (Bool) -> Void) -> Void
-        var onPin: () -> Void
-        var onEdit: () -> Void
+        var onOCR: (@escaping @MainActor (Bool) -> Void) -> Void = { $0(false) }
+        var onPin: () -> Void = {}
+        var onEdit: () -> Void = {}
+        var onLive: (() -> Void)?
+        var onToggleClipFormat: (() -> Void)?
+        var onTrim: (ClosedRange<TimeInterval>) -> Void = { _ in }
         var onDismiss: () -> Void
     }
 
@@ -29,9 +37,12 @@ final class PreviewToast {
     private var onCleanup: (() -> Void)?
     private var isHovering = false
     private var isShowingOCRFeedback = false
+    private var isEncodingClip = false
+    private var isTrimmingClip = false
     private let autoDismissDelay: TimeInterval = 5.0
 
     func show(
+        displayID: CGDirectDisplayID?,
         pngData: Data,
         width: Int,
         height: Int,
@@ -40,9 +51,15 @@ final class PreviewToast {
         cleanEnabled: Bool,
         sendLabel: String,
         hasSavedFile: Bool = false,
+        clipURL: URL? = nil,
+        clipFormat: ClipFormat = .gif,
+        fileSizeBytes: Int64? = nil,
+        clipTrim: Trim? = nil,
         actions: Actions
     ) {
-        if let existingPanel = panel, let existingView = contentView {
+        if let existingPanel = panel, let existingView = contentView,
+           (existingView.clipURL == nil) == (clipURL == nil) {
+            existingView.refreshWallpaper(displayID: displayID)
             existingView.update(
                 pngData: pngData,
                 width: width,
@@ -51,8 +68,15 @@ final class PreviewToast {
                 currentTheme: currentTheme,
                 cleanEnabled: cleanEnabled,
                 sendLabel: sendLabel,
-                hasSavedFile: hasSavedFile
+                hasSavedFile: hasSavedFile,
+                clipURL: clipURL,
+                fileSizeBytes: fileSizeBytes,
+                clipTrim: clipTrim,
+                actions: actions
             )
+            existingView.setClipFormat(clipFormat)
+            setClipEncoding(nil)
+            onCleanup = actions.onDismiss
             scheduleDismiss()
             existingPanel.orderFrontRegardless()
             return
@@ -60,7 +84,10 @@ final class PreviewToast {
 
         dismiss()
 
-        guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
+        guard let screen = NSScreen.main ?? NSScreen.screens.first else {
+            if clipURL != nil { actions.onDismiss() }
+            return
+        }
         let panelW: CGFloat = 344
         let panelH: CGFloat = 282
         let margin: CGFloat = 18
@@ -95,7 +122,15 @@ final class PreviewToast {
             cleanEnabled: cleanEnabled,
             sendLabel: sendLabel,
             hasSavedFile: hasSavedFile,
+            clipURL: clipURL,
+            fileSizeBytes: fileSizeBytes,
+            clipTrim: clipTrim,
             actions: actions,
+            onDismissRequested: { [weak self] in self?.dismiss() },
+            onTrimEditingChanged: { [weak self] editing in
+                self?.isTrimmingClip = editing
+                self?.scheduleDismiss()
+            },
             onHoverChanged: { [weak self] hovering in
                 self?.isHovering = hovering
                 if hovering {
@@ -111,6 +146,8 @@ final class PreviewToast {
             }
         )
 
+        root.setClipFormat(clipFormat)
+        root.refreshWallpaper(displayID: displayID)
         p.contentView = root
         p.alphaValue = 0.0
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -137,7 +174,7 @@ final class PreviewToast {
     private func scheduleDismiss() {
         dismissWork?.cancel()
         dismissWork = nil
-        guard !isHovering, !isShowingOCRFeedback else { return }
+        guard !isHovering, !isShowingOCRFeedback, !isEncodingClip, !isTrimmingClip else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.dismiss()
         }
@@ -149,14 +186,27 @@ final class PreviewToast {
         contentView?.showCleanupFailure()
     }
 
+    func setClipFormat(_ format: ClipFormat) {
+        if contentView?.clipURL == nil { contentView?.setClipFormat(format) }
+    }
+
+    func setClipEncoding(_ format: ClipFormat?, error: Bool = false) {
+        isEncodingClip = format != nil
+        contentView?.setClipEncoding(format, error: error)
+        scheduleDismiss()
+    }
+
     func dismiss() {
         dismissWork?.cancel()
         dismissWork = nil
         isHovering = false
         isShowingOCRFeedback = false
+        isEncodingClip = false
+        isTrimmingClip = false
         let cleanup = onCleanup
         onCleanup = nil
         if let p = panel {
+            contentView?.clearThumbnail()
             p.orderOut(nil)
             p.contentView = nil
             panel = nil
@@ -200,13 +250,15 @@ private final class ThemeSwatchButton: NSView {
         dotLayer.startPoint = CGPoint(x: 0, y: 1)
         dotLayer.endPoint = CGPoint(x: 1, y: 0)
 
-        if theme.isTransparent {
+        layer?.addSublayer(dotLayer)
+        if theme.isTransparent || theme.usesWallpaper {
             dotLayer.colors = [
                 NSColor(calibratedWhite: 0.30, alpha: 1).cgColor,
                 NSColor(calibratedWhite: 0.20, alpha: 1).cgColor
             ]
             checkIcon.frame = dotRect.insetBy(dx: 2.5, dy: 2.5)
-            checkIcon.image = NSImage(systemSymbolName: "checkerboard.rectangle", accessibilityDescription: "Clean")
+            let symbol = theme.isTransparent ? "checkerboard.rectangle" : "photo.fill"
+            checkIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: theme.title)
             checkIcon.contentTintColor = NSColor(calibratedWhite: 0.92, alpha: 0.95)
             checkIcon.imageScaling = .scaleProportionallyDown
             addSubview(checkIcon)
@@ -220,15 +272,23 @@ private final class ThemeSwatchButton: NSView {
         }
         dotLayer.borderWidth = 0.5
         dotLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.22).cgColor
-        layer?.addSublayer(dotLayer)
-        if !theme.isTransparent {
-            checkIcon.isHidden = true
-        }
         updateRing()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func setWallpaper(_ image: CGImage?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        checkIcon.isHidden = image != nil
+        dotLayer.colors = nil
+        dotLayer.backgroundColor = NSColor.darkGray.cgColor
+        dotLayer.contents = image
+        dotLayer.contentsGravity = .resizeAspectFill
+        dotLayer.masksToBounds = true
+        CATransaction.commit()
+    }
 
     private func updateRing() {
         if isSelected {
@@ -289,7 +349,9 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private var cleanEnabled: Bool
     private var sendLabel: String
     private var hasSavedFile: Bool
-    private let actions: PreviewToast.Actions
+    private var actions: PreviewToast.Actions
+    private let onDismissRequested: () -> Void
+    private let onTrimEditingChanged: (Bool) -> Void
     private let onHoverChanged: (Bool) -> Void
     private let onOCRFeedbackChanged: (Bool) -> Void
 
@@ -310,10 +372,33 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let ocrButton: GlassButton
     private let pinButton: GlassButton
     private let editButton: GlassButton
+    private let liveButton: GlassButton
+    private let trimButton = GlassButton(frame: .zero, title: "Trim", symbolName: "timeline.selection", fontSize: 11)
+    private var trimEditor: ClipTrimEditor?
+    private var clipTrim: PreviewToast.Trim?
+    private(set) var clipURL: URL?
+    private var fileSizeBytes: Int64?
+    private var isEncodingClip = false
     private let revealButton: GlassButton
     private let copyButton: GlassButton
     private let sendButton: GlassButton
     private var swatchButtons: [ThemeSwatchButton] = []
+    private var wallpaperTask: Task<Void, Never>?
+
+    func refreshWallpaper(displayID: CGDirectDisplayID?) {
+        wallpaperTask?.cancel()
+        let source = DesktopWallpaper.current(displayID: displayID)
+        wallpaperTask = Task { [weak self] in
+            let (plain, blurred) = await Task.detached(priority: .utility) {
+                let image = source.image(maxSize: 128, preview: true)
+                return (image, image.flatMap { ImageStyler.blurWallpaper($0, strength: 0.14) })
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            for button in swatchButtons where button.theme.usesWallpaper {
+                button.setWallpaper(button.theme == .wallpaper ? plain : blurred)
+            }
+        }
+    }
 
     init(
         frame: NSRect,
@@ -325,7 +410,12 @@ private final class ToastContentView: NSView, NSDraggingSource {
         cleanEnabled: Bool,
         sendLabel: String,
         hasSavedFile: Bool,
+        clipURL: URL?,
+        fileSizeBytes: Int64?,
+        clipTrim: PreviewToast.Trim?,
         actions: PreviewToast.Actions,
+        onDismissRequested: @escaping () -> Void,
+        onTrimEditingChanged: @escaping (Bool) -> Void,
         onHoverChanged: @escaping (Bool) -> Void,
         onOCRFeedbackChanged: @escaping (Bool) -> Void
     ) {
@@ -339,6 +429,11 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.sendLabel = sendLabel
         self.hasSavedFile = hasSavedFile
         self.actions = actions
+        self.clipURL = clipURL
+        self.fileSizeBytes = fileSizeBytes
+        self.clipTrim = clipTrim
+        self.onDismissRequested = onDismissRequested
+        self.onTrimEditingChanged = onTrimEditingChanged
         self.onHoverChanged = onHoverChanged
         self.onOCRFeedbackChanged = onOCRFeedbackChanged
 
@@ -393,6 +488,9 @@ private final class ToastContentView: NSView, NSDraggingSource {
             fontSize: 11,
             cornerRadius: 8
         )
+
+        self.liveButton = GlassButton(frame: .zero, symbolName: "record.circle",
+                                     style: .activeTint(.systemRed), fontSize: 11, cornerRadius: 8)
 
         let actionY: CGFloat = 14
         let actionH: CGFloat = 30
@@ -478,7 +576,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         addSubview(statusLabel)
 
         closeButton.toolTip = "Close"
-        closeButton.onClick = { [weak self] in self?.actions.onDismiss() }
+        closeButton.onClick = onDismissRequested
         addSubview(closeButton)
 
         // Thumbnail preview well
@@ -496,13 +594,13 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         thumbView.frame = thumbContainer.bounds.insetBy(dx: 4, dy: 4)
         thumbView.imageScaling = .scaleProportionallyUpOrDown
-        thumbView.image = previewImage
+        updateThumbnail()
         thumbContainer.addSubview(thumbView)
 
         // Theme gradient swatches row
         let swatchY: CGFloat = 84
         let swatchSize: CGFloat = 22
-        let swatchGap: CGFloat = 7
+        let swatchGap: CGFloat = 5
         for (i, theme) in BackgroundTheme.allCases.enumerated() {
             let sw = ThemeSwatchButton(
                 frame: NSRect(x: inset + CGFloat(i) * (swatchSize + swatchGap), y: swatchY, width: swatchSize, height: swatchSize),
@@ -510,7 +608,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
                 selected: theme == currentTheme
             )
             sw.onClick = { [weak self] selectedTheme in
-                self?.actions.onSelectTheme(selectedTheme)
+                guard let self, !self.isEncodingClip else { return }
+                self.actions.onSelectTheme(selectedTheme)
             }
             addSubview(sw)
             swatchButtons.append(sw)
@@ -521,7 +620,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         dimensionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         dimensionLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 0.88)
         dimensionLabel.alignment = .right
-        dimensionLabel.stringValue = "\(imgWidth)×\(imgHeight)"
+        updateDimensions()
         addSubview(dimensionLabel)
 
         // Tools row
@@ -541,13 +640,25 @@ private final class ToastContentView: NSView, NSDraggingSource {
         editButton.onClick = { [weak self] in self?.actions.onEdit() }
         addSubview(editButton)
 
+        liveButton.toolTip = "Record live clip of this area"
+        liveButton.onClick = { [weak self] in
+            guard let self else { return }
+            if let toggle = self.actions.onToggleClipFormat { toggle() }
+            else { self.actions.onLive?() }
+        }
+        addSubview(liveButton)
+        trimButton.toolTip = "Set the clip start and end"
+        trimButton.onClick = { [weak self] in self?.beginTrim() }
+        addSubview(trimButton)
+        layoutTools()
+
         // Bottom primary action row
         revealButton.toolTip = "Reveal in Finder"
         revealButton.isEnabled = hasSavedFile
         revealButton.onClick = { [weak self] in self?.actions.onRevealInFinder() }
         addSubview(revealButton)
 
-        copyButton.toolTip = "Copy PNG to clipboard"
+        copyButton.toolTip = clipURL == nil ? "Copy image to clipboard" : "Copy clip file to clipboard"
         copyButton.onClick = { [weak self] in self?.handleCopyClick() }
         addSubview(copyButton)
 
@@ -569,7 +680,11 @@ private final class ToastContentView: NSView, NSDraggingSource {
         currentTheme: BackgroundTheme,
         cleanEnabled: Bool,
         sendLabel: String,
-        hasSavedFile: Bool
+        hasSavedFile: Bool,
+        clipURL: URL?,
+        fileSizeBytes: Int64?,
+        clipTrim: PreviewToast.Trim?,
+        actions: PreviewToast.Actions
     ) {
         self.pngData = pngData
         self.previewImage = NSImage(data: pngData)
@@ -581,9 +696,14 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.sendLabel = sendLabel
         self.hasSavedFile = hasSavedFile
 
-        thumbView.image = previewImage
+        self.actions = actions
+        self.clipURL = clipURL
+        self.fileSizeBytes = fileSizeBytes
+        self.clipTrim = clipTrim
+        layoutTools()
+        updateThumbnail()
         statusLabel.stringValue = statusText
-        dimensionLabel.stringValue = "\(width)×\(height)"
+        updateDimensions()
         sendButton.title = sendLabel
         sendButton.toolTip = sendLabel
         revealButton.isEnabled = hasSavedFile
@@ -593,6 +713,102 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         for sw in swatchButtons {
             sw.isSelected = (sw.theme == currentTheme)
+        }
+    }
+
+    func setClipFormat(_ format: ClipFormat) {
+        let destination = clipURL == nil ? format : format.toggled
+        liveButton.title = destination.rawValue.uppercased()
+        if clipURL != nil {
+            liveButton.toolTip = "Export as \(liveButton.title)"
+            liveButton.symbolName = "arrow.triangle.2.circlepath"
+            liveButton.style = .secondary
+        }
+    }
+
+    func setClipEncoding(_ format: ClipFormat?, error: Bool) {
+        isEncodingClip = format != nil
+        cleanButton.isEnabled = !isEncodingClip
+        liveButton.isEnabled = !isEncodingClip
+        trimButton.isEnabled = !isEncodingClip
+        copyButton.isEnabled = !isEncodingClip
+        sendButton.isEnabled = !isEncodingClip
+        revealButton.isEnabled = hasSavedFile && !isEncodingClip
+        thumbMouseDownPoint = nil
+        window?.invalidateCursorRects(for: self)
+        if let format {
+            statusLabel.stringValue = "Encoding \(format.rawValue.uppercased())…"
+        } else {
+            statusLabel.stringValue = error ? "Export failed • Previous clip shown" : statusText
+        }
+    }
+
+    private func updateDimensions() {
+        let dimensions = "\(imgWidth)×\(imgHeight)"
+        if let fileSizeBytes {
+            let size = ByteCountFormatter.string(fromByteCount: fileSizeBytes, countStyle: .file)
+            dimensionLabel.stringValue = "\(dimensions) • \(size)"
+        } else {
+            dimensionLabel.stringValue = dimensions
+        }
+    }
+
+    private func updateThumbnail() {
+        let gif = clipURL.flatMap { $0.pathExtension == "gif" ? NSImage(contentsOf: $0) : nil }
+        thumbView.image = gif ?? previewImage
+        thumbView.animates = gif != nil
+    }
+
+    func clearThumbnail() {
+        thumbView.image = nil
+        thumbView.animates = false
+    }
+
+    private func beginTrim() {
+        guard let clipTrim, trimEditor == nil, !isEncodingClip else { return }
+        let editor = ClipTrimEditor(frame: CGRect(x: 14, y: 50, width: bounds.width - 28, height: 78), trim: clipTrim)
+        editor.onFinish = { [weak self] range in
+            guard let self else { return }
+            self.trimEditor?.removeFromSuperview()
+            self.trimEditor = nil
+            self.layoutTools()
+            self.onTrimEditingChanged(false)
+            if let range, range != clipTrim.range { self.actions.onTrim(range) }
+        }
+        addSubview(editor)
+        trimEditor = editor
+        layoutTools()
+        onTrimEditingChanged(true)
+    }
+
+    private func layoutTools() {
+        let trimming = trimEditor != nil
+        let readOnlyClip = clipURL != nil && actions.onToggleClipFormat == nil
+        for swatch in swatchButtons { swatch.isHidden = trimming || readOnlyClip }
+        dimensionLabel.isHidden = trimming
+        let dimensionX: CGFloat = readOnlyClip ? 14 : 22 + CGFloat(BackgroundTheme.allCases.count) * 29
+        dimensionLabel.frame = CGRect(x: dimensionX, y: readOnlyClip ? 52 : 88,
+                                      width: bounds.width - 14 - dimensionX, height: 14)
+        let thumbBottom: CGFloat = trimming ? 134 : (readOnlyClip ? 72 : 112)
+        thumbContainer.frame = CGRect(x: 14, y: thumbBottom, width: bounds.width - 28,
+                                      height: bounds.height - 38 - thumbBottom)
+        thumbView.frame = thumbContainer.bounds.insetBy(dx: 4, dy: 4)
+
+        let photoButtons = [cleanButton, ocrButton, pinButton, editButton]
+        for button in photoButtons + [liveButton, trimButton] { button.isHidden = true }
+        guard !trimming, !readOnlyClip else { return }
+        let buttons: [GlassButton]
+        if clipURL == nil {
+            buttons = actions.onLive == nil ? photoButtons : photoButtons + [liveButton]
+        } else {
+            buttons = clipTrim == nil ? [cleanButton, liveButton] : [cleanButton, trimButton, liveButton]
+        }
+        let visibleCount = buttons.count
+        guard visibleCount > 0 else { return }
+        let width = (bounds.width - 28 - CGFloat(visibleCount - 1) * 7) / CGFloat(visibleCount)
+        for (index, button) in buttons.enumerated() {
+            button.isHidden = false
+            button.frame = CGRect(x: 14 + CGFloat(index) * (width + 7), y: 50, width: width, height: 26)
         }
     }
 
@@ -610,7 +826,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     override func resetCursorRects() {
-        addCursorRect(thumbContainer.frame, cursor: .pointingHand)
+        if !isEncodingClip { addCursorRect(thumbContainer.frame, cursor: .pointingHand) }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -623,7 +839,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
-        if thumbContainer.frame.contains(loc) {
+        if !isEncodingClip && thumbContainer.frame.contains(loc) {
             thumbMouseDownPoint = loc
             didStartThumbDrag = false
         } else {
@@ -637,9 +853,14 @@ private final class ToastContentView: NSView, NSDraggingSource {
         let loc = convert(event.locationInWindow, from: nil)
         guard hypot(loc.x - start.x, loc.y - start.y) >= 5 else { return }
         didStartThumbDrag = true
-        let pbItem = NSPasteboardItem()
-        pbItem.setData(pngData, forType: .png)
-        let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
+        let draggingItem: NSDraggingItem
+        if let clipURL {
+            draggingItem = NSDraggingItem(pasteboardWriter: clipURL as NSURL)
+        } else {
+            let item = NSPasteboardItem()
+            item.setData(pngData, forType: .png)
+            draggingItem = NSDraggingItem(pasteboardWriter: item)
+        }
         draggingItem.setDraggingFrame(thumbContainer.frame, contents: previewImage)
         beginDraggingSession(with: [draggingItem], event: event, source: self)
     }
@@ -707,6 +928,77 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        actions.onDismiss()
+        onDismissRequested()
     }
+}
+
+private final class ClipTrimEditor: NSView {
+    var onFinish: ((ClosedRange<TimeInterval>?) -> Void)?
+    private let duration: TimeInterval
+    private let startSlider = NSSlider()
+    private let endSlider = NSSlider()
+    private let startLabel = NSTextField(labelWithString: "")
+    private let endLabel = NSTextField(labelWithString: "")
+
+    init(frame: CGRect, trim: PreviewToast.Trim) {
+        duration = trim.sourceDuration
+        super.init(frame: frame)
+        for (index, row) in [(startLabel, startSlider, "Start", trim.range.lowerBound),
+                             (endLabel, endSlider, "End", trim.range.upperBound)].enumerated() {
+            let (label, slider, title, value) = row
+            let y: CGFloat = index == 0 ? 53 : 29
+            label.frame = CGRect(x: 0, y: y + 2, width: 75, height: 17)
+            label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            slider.frame = CGRect(x: 80, y: y, width: bounds.width - 80, height: 20)
+            slider.minValue = 0
+            slider.maxValue = duration
+            slider.doubleValue = value
+            slider.isContinuous = true
+            slider.target = self
+            slider.action = #selector(adjust(_:))
+            slider.setAccessibilityLabel(title)
+            addSubview(label)
+            addSubview(slider)
+        }
+        let reset = NSButton(title: "Reset", target: self, action: #selector(resetRange))
+        reset.frame = CGRect(x: 0, y: 0, width: 66, height: 24)
+        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelTrim))
+        cancel.frame = CGRect(x: bounds.width - 154, y: 0, width: 73, height: 24)
+        let apply = NSButton(title: "Apply", target: self, action: #selector(applyTrim))
+        apply.frame = CGRect(x: bounds.width - 75, y: 0, width: 75, height: 24)
+        for button in [reset, cancel, apply] {
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            addSubview(button)
+        }
+        updateLabels()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func adjust(_ slider: NSSlider) {
+        let minimum = min(0.1, duration)
+        if slider === startSlider {
+            slider.doubleValue = min(slider.doubleValue, max(0, endSlider.doubleValue - minimum))
+        } else {
+            slider.doubleValue = max(slider.doubleValue, min(duration, startSlider.doubleValue + minimum))
+        }
+        updateLabels()
+    }
+
+    private func updateLabels() {
+        startLabel.stringValue = String(format: "Start %.2f s", startSlider.doubleValue)
+        endLabel.stringValue = String(format: "End %.2f s", endSlider.doubleValue)
+    }
+
+    @objc private func resetRange() {
+        startSlider.doubleValue = 0
+        endSlider.doubleValue = duration
+        updateLabels()
+    }
+
+    @objc private func cancelTrim() { onFinish?(nil) }
+
+    @objc private func applyTrim() { onFinish?(startSlider.doubleValue...endSlider.doubleValue) }
 }

@@ -11,6 +11,8 @@ final class HotkeyMonitor: @unchecked Sendable {
     enum CaptureMode { case idle, standard, element }
     var onTriggerCapture: (@Sendable () -> Void)?
     var onCancelCapture: (@Sendable () -> Void)?
+    var onStopRecording: (@Sendable (Bool) -> Void)?
+    var onToggleClipMode: (@Sendable () -> Void)?
     var onToggleWindowMode: (@Sendable () -> Void)?
 
     private var eventTap: CFMachPort?
@@ -21,6 +23,7 @@ final class HotkeyMonitor: @unchecked Sendable {
     // The event tap takes a consistent snapshot under the lock.
     private var _isEnabled: Bool = true
     private var captureMode: CaptureMode = .idle
+    private var _isRecording = false
     private var _targetKeyCode: Int = kVK_ANSI_2
     private var _targetFlags: CGEventFlags = [.maskCommand, .maskShift]
     private let lock = os_unfair_lock_t.allocate(capacity: 1)
@@ -51,6 +54,12 @@ final class HotkeyMonitor: @unchecked Sendable {
     func setCaptureMode(_ mode: CaptureMode) {
         os_unfair_lock_lock(lock)
         captureMode = mode
+        os_unfair_lock_unlock(lock)
+    }
+
+    func setRecording(_ active: Bool) {
+        os_unfair_lock_lock(lock)
+        _isRecording = active
         os_unfair_lock_unlock(lock)
     }
 
@@ -126,25 +135,42 @@ final class HotkeyMonitor: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
-        // Ignore auto-repeat for hotkey / toggle.
-        if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
-            return Unmanaged.passUnretained(event)
-        }
-
         let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
 
         os_unfair_lock_lock(lock)
         let mode = captureMode
+        let recording = _isRecording
         let enabled = _isEnabled
         let targetCode = _targetKeyCode
         let targetFlags = _targetFlags
         os_unfair_lock_unlock(lock)
 
-        if mode != .idle {
-            if mode == .element && (keyCode == kVK_UpArrow || keyCode == kVK_DownArrow) {
-                onElementStep?(keyCode == kVK_UpArrow ? 1 : -1)
+        let isRepeat = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+        if mode == .element && (keyCode == kVK_UpArrow || keyCode == kVK_DownArrow) {
+            onElementStep?(keyCode == kVK_UpArrow ? 1 : -1)
+            return nil
+        }
+        if mode == .standard, keyCode == kVK_ANSI_G,
+           event.flags.intersection(Self.shortcutModifierMask).isEmpty {
+            if !isRepeat { onToggleClipMode?() }
+            return nil
+        }
+        guard !isRepeat else { return Unmanaged.passUnretained(event) }
+
+        if recording, event.flags.intersection(Self.shortcutModifierMask).isEmpty {
+            switch keyCode {
+            case kVK_Escape:
+                onStopRecording?(true)
                 return nil
+            case kVK_Space, kVK_Return, kVK_ANSI_KeypadEnter:
+                onStopRecording?(false)
+                return nil
+            default:
+                break
             }
+        }
+
+        if mode != .idle {
             if keyCode == kVK_Escape {
                 onCancelCapture?()
                 return nil

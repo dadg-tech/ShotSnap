@@ -13,7 +13,8 @@ private struct WindowCandidate {
 /// Keeps idle RAM at zero for overlay UI and leaves focus in the target chat app.
 @MainActor
 final class OverlayController {
-    var onSelect: ((CaptureTarget) -> Void)?
+    var onSelect: ((CaptureTarget, Bool) -> Void)?
+    var onClipFormatChanged: ((ClipFormat) -> Void)?
     var onCancel: (() -> Void)?
 
     private var panels: [OverlayPanel] = []
@@ -21,7 +22,9 @@ final class OverlayController {
     private var windows: [WindowCandidate] = []
     private(set) var isActive: Bool = false
     private(set) var isWindowMode: Bool = false
+    private(set) var isSelectingClip = false
 
+    private(set) var clipFormat: ClipFormat = .gif
     private let picker = ElementPicker()
     private var trackingTask: Task<Void, Never>?
     private var path = ElementPath()
@@ -29,10 +32,12 @@ final class OverlayController {
     private var scroll = ElementScroll()
     fileprivate private(set) var elementMode = false
 
-    func begin(element: Bool = false) {
+    func begin(forClip: Bool = false, clipFormat: ClipFormat = .gif, element: Bool = false) {
         guard !isActive else { return }
         isActive = true
         elementMode = element
+        isSelectingClip = element ? false : forClip
+        self.clipFormat = clipFormat
         isWindowMode = false
         windows = Self.snapshotWindows()
 
@@ -113,6 +118,23 @@ final class OverlayController {
         for panel in panels { panel.overlayView.stopAnimation() }
     }
 
+    func toggleClipMode() {
+        setClipMode(!isSelectingClip)
+    }
+
+    fileprivate func setClipMode(_ enabled: Bool) {
+        guard isActive, !elementMode, isSelectingClip != enabled else { return }
+        isSelectingClip = enabled
+        for panel in panels { panel.overlayView.updateClipMode() }
+    }
+
+    func setClipFormat(_ format: ClipFormat) {
+        guard clipFormat != format else { return }
+        clipFormat = format
+        for panel in panels { panel.overlayView.updateClipMode() }
+        onClipFormatChanged?(format)
+    }
+
     func toggleWindowMode() {
         guard isActive else { return }
         if elementMode {
@@ -152,9 +174,10 @@ final class OverlayController {
     fileprivate func complete(with target: CaptureTarget, flashRect: NSRect) {
         guard isActive else { return }
         let callback = onSelect
+        let isClip = isSelectingClip
         teardown()
         Self.flashRect(flashRect)
-        callback?(target)
+        callback?(target, isClip)
     }
 
     private static func flashRect(_ appKitRect: NSRect) {
@@ -200,6 +223,7 @@ final class OverlayController {
     private func teardown() {
         stopPicking()
         isActive = false
+        isSelectingClip = false
         isWindowMode = false
         hintView = nil
         NSCursor.pop()
@@ -274,15 +298,27 @@ private final class OverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
+private final class CaptureModeControl: NSSegmentedControl {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+private final class ClipFormatButton: NSButton {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
 private final class OverlayView: NSView {
     private unowned let controller: OverlayController
     private let screenFrame: NSRect
     private let scaleFactor: CGFloat
     private let hintTopInset: CGFloat
 
+    private let modeControl = CaptureModeControl(frame: .zero)
+    private let formatButton = ClipFormatButton(frame: .zero)
+    private var hintFrame: NSRect = .zero
+
     var showsHint = false {
         didSet {
-            if showsHint != oldValue { setNeedsDisplay(hintRect()) }
+            if showsHint != oldValue { updateHint() }
         }
     }
 
@@ -311,9 +347,6 @@ private final class OverlayView: NSView {
         .font: NSFont.systemFont(ofSize: 13, weight: .medium),
         .foregroundColor: NSColor.white
     ]
-    private static let regionHint = NSAttributedString(
-        string: "Drag a post  •  Space: Window  •  Esc: Cancel", attributes: hintAttributes
-    )
     private static let elementHint = NSAttributedString(
         string: "Smart  •  Scroll or ↑ ↓ to change level  •  Space for region  •  Esc to cancel",
         attributes: hintAttributes
@@ -324,9 +357,8 @@ private final class OverlayView: NSView {
     private static let containerHint = NSAttributedString(
         string: "Only the full area is available  •  Click to capture  •  Space to select a region", attributes: hintAttributes
     )
-    private static let windowHint = NSAttributedString(
-        string: "Click a window  •  Space: Region  •  Esc: Cancel", attributes: hintAttributes
-    )
+    private static let clipStroke = NSColor.systemPink.withAlphaComponent(0.95).cgColor
+    private static let clipFill = NSColor.systemRed.withAlphaComponent(0.16).cgColor
 
     init(frame: NSRect, screen: NSScreen, controller: OverlayController) {
         self.controller = controller
@@ -335,6 +367,26 @@ private final class OverlayView: NSView {
         self.hintTopInset = max(40, screen.safeAreaInsets.top + 12)
         super.init(frame: frame)
         wantsLayer = false
+        appearance = NSAppearance(named: .darkAqua)
+        modeControl.segmentCount = 2
+        modeControl.segmentStyle = .capsule
+        modeControl.trackingMode = .selectOne
+        modeControl.setLabel("Photo", forSegment: 0)
+        modeControl.setToolTip("Switch capture mode (G)", forSegment: 0)
+        modeControl.setToolTip("Switch capture mode (G)", forSegment: 1)
+        modeControl.target = self
+        modeControl.action = #selector(selectMode)
+        addSubview(modeControl)
+
+        formatButton.title = "GIF / MP4"
+        formatButton.bezelStyle = .rounded
+        formatButton.controlSize = .small
+        formatButton.font = .systemFont(ofSize: 11, weight: .medium)
+        formatButton.toolTip = "Switch between GIF and MP4"
+        formatButton.target = self
+        formatButton.action = #selector(toggleFormat)
+        addSubview(formatButton)
+        updateHint()
     }
 
     @available(*, unavailable)
@@ -363,9 +415,8 @@ private final class OverlayView: NSView {
 
     func setWindowMode(_ enabled: Bool, cursorGlobal: NSPoint) {
         let old = activeDisplayRect()
-        if showsHint { setNeedsDisplay(hintRect()) }
         windowMode = enabled
-        if showsHint { setNeedsDisplay(hintRect()) }
+        updateHint()
         dragStart = nil
         currentRect = .null
         hoveredWindow = enabled ? controller.windowCandidate(atGlobalAppKitPoint: cursorGlobal) : nil
@@ -378,6 +429,7 @@ private final class OverlayView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
+        guard dragStart == nil else { return }
         controller.moveHint(to: self)
         guard windowMode else { return }
         let old = activeDisplayRect()
@@ -409,9 +461,8 @@ private final class OverlayView: NSView {
     func highlight(_ global: CGRect?, onlyContainer: Bool) {
         let hint = global == nil ? Self.unavailableHint : (onlyContainer ? Self.containerHint : Self.elementHint)
         if elementHintText !== hint {
-            if showsHint { setNeedsDisplay(hintRect()) }
             elementHintText = hint
-            if showsHint { setNeedsDisplay(hintRect()) }
+            updateHint()
         }
         let target = global?.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
             .intersection(bounds) ?? .null
@@ -455,6 +506,7 @@ private final class OverlayView: NSView {
             dragStart = event.locationInWindow
             return
         }
+        if showsHint, hintFrame.contains(event.locationInWindow) { return }
         dragStart = event.locationInWindow
         guard !windowMode, let pt = dragStart else { return }
         controller.moveHint(to: nil)
@@ -545,9 +597,9 @@ private final class OverlayView: NSView {
                     ctx.addRect(localWin)
                     ctx.fillPath(using: .evenOdd)
 
-                    ctx.setFillColor(Self.windowHighlightFill)
+                    ctx.setFillColor(controller.isSelectingClip ? Self.clipFill : Self.windowHighlightFill)
                     ctx.fill(localWin)
-                    ctx.setStrokeColor(Self.windowHighlightStroke)
+                    ctx.setStrokeColor(controller.isSelectingClip ? Self.clipStroke : Self.windowHighlightStroke)
                     ctx.setLineWidth(2.0)
                     ctx.stroke(localWin.insetBy(dx: 1, dy: 1))
                     drawHint(in: ctx)
@@ -572,8 +624,14 @@ private final class OverlayView: NSView {
                 ctx.setFillColor(Self.windowHighlightFill)
                 ctx.fill(displayRect)
                 drawHint(in: ctx)
+                ctx.setStrokeColor(Self.strokeColor)
+            } else {
+                if controller.isSelectingClip {
+                    ctx.setFillColor(Self.clipFill)
+                    ctx.fill(displayRect)
+                }
+                ctx.setStrokeColor(controller.isSelectingClip ? Self.clipStroke : Self.strokeColor)
             }
-            ctx.setStrokeColor(Self.strokeColor)
             ctx.setLineWidth(1.0)
             ctx.stroke(displayRect.insetBy(dx: 0.5, dy: 0.5))
 
@@ -591,29 +649,66 @@ private final class OverlayView: NSView {
         }
     }
 
-    private var hintText: NSAttributedString {
-        if controller.elementMode { return elementHintText }
-        return windowMode ? Self.windowHint : Self.regionHint
+    @objc private func selectMode() {
+        controller.setClipMode(modeControl.selectedSegment == 1)
     }
 
-    private func hintRect() -> NSRect {
-        let textSize = hintText.size()
-        let width = ceil(textSize.width) + 32
-        let height = ceil(textSize.height) + 14
-        return NSRect(x: floor(bounds.midX - width / 2), y: bounds.maxY - hintTopInset - height,
-                      width: width, height: height)
+    @objc private func toggleFormat() {
+        controller.setClipFormat(controller.clipFormat.toggled)
+    }
+
+    func updateClipMode() {
+        updateHint()
+        let selection = activeDisplayRect()
+        invalidate(old: selection, new: .null)
+    }
+
+    private var hintText: NSAttributedString {
+        if controller.elementMode { return elementHintText }
+        let otherMode = windowMode ? "Region" : "Window"
+        return NSAttributedString(string: "Space \(otherMode)  ·  Esc Cancel", attributes: Self.hintAttributes)
+    }
+
+    private func updateHint() {
+        setNeedsDisplay(hintFrame)
+        if controller.elementMode {
+            let textSize = hintText.size()
+            let width = ceil(textSize.width) + 28
+            let height: CGFloat = 38
+            hintFrame = NSRect(x: floor(bounds.midX - width / 2), y: bounds.maxY - hintTopInset - height,
+                               width: width, height: height)
+            modeControl.isHidden = true
+            formatButton.isHidden = true
+            setNeedsDisplay(hintFrame)
+            return
+        }
+        let isClip = controller.isSelectingClip
+        let modeWidth: CGFloat = 120
+        let formatWidth: CGFloat = 76
+        let width = modeWidth + (isClip ? formatWidth + 4 : 0) + ceil(hintText.size().width) + 28
+        let height: CGFloat = 38
+        hintFrame = NSRect(x: floor(bounds.midX - width / 2), y: bounds.maxY - hintTopInset - height,
+                           width: width, height: height)
+        modeControl.frame = NSRect(x: hintFrame.minX + 8, y: hintFrame.minY + 6, width: modeWidth, height: 26)
+        modeControl.setLabel(controller.clipFormat.rawValue.uppercased(), forSegment: 1)
+        modeControl.selectedSegment = isClip ? 1 : 0
+        modeControl.isHidden = !showsHint
+        formatButton.frame = NSRect(x: modeControl.frame.maxX + 4, y: hintFrame.minY + 6,
+                                    width: formatWidth, height: 26)
+        formatButton.isHidden = !showsHint || !isClip
+        setNeedsDisplay(hintFrame)
     }
 
     private func drawHint(in ctx: CGContext) {
-        guard showsHint else { return }
-        let pill = hintRect()
-        guard ctx.boundingBoxOfClipPath.intersects(pill) else { return }
-        let radius = pill.height / 2
-        let path = CGPath(roundedRect: pill, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        guard showsHint, ctx.boundingBoxOfClipPath.intersects(hintFrame) else { return }
+        let radius = hintFrame.height / 2
+        let path = CGPath(roundedRect: hintFrame, cornerWidth: radius, cornerHeight: radius, transform: nil)
         ctx.setFillColor(Self.badgeBackground)
         ctx.addPath(path)
         ctx.fillPath()
-        hintText.draw(at: NSPoint(x: pill.minX + 16, y: pill.minY + 7))
+        let text = hintText
+        text.draw(at: NSPoint(x: hintFrame.maxX - ceil(text.size().width) - 12,
+                              y: floor(hintFrame.midY - text.size().height / 2)))
     }
 
     private func drawBadge(text: String, anchor: NSRect, in ctx: CGContext) {

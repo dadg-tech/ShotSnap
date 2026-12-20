@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -17,8 +18,28 @@ enum ImageStyler {
         var pngData: Data { data }
     }
 
-    /// Pure CoreGraphics composite + ImageIO encode.
-    /// Zero CoreImage/Metal contexts, zero intermediate NSImage/NSBitmapImageRep copies.
+    // CIContext is documented thread-safe for concurrent rendering; macOS 15 SDK does not mark it Sendable.
+    private final class BlurContextBox: @unchecked Sendable {
+        let context = CIContext(options: [.cacheIntermediates: false])
+    }
+    private static let blurContextBox = BlurContextBox()
+    private static var blurContext: CIContext { blurContextBox.context }
+
+    private static func wallpaper(_ config: StyleConfig, canvas: CGRect) -> CGImage? {
+        guard config.theme.usesWallpaper, let wallpaper = config.wallpaper else { return nil }
+        let blurred = config.theme == .blurredWallpaper
+        let size = blurred ? 1024 : Int(max(canvas.width, canvas.height))
+        guard let image = wallpaper.image(maxSize: size) else { return nil }
+        return blurred ? blurWallpaper(image) : image
+    }
+
+    static func blurWallpaper(_ image: CGImage, strength: CGFloat = 0.045) -> CGImage? {
+        let input = CIImage(cgImage: image)
+        let radius = min(input.extent.width, input.extent.height) * strength
+        let output = input.clampedToExtent().applyingGaussianBlur(sigma: radius)
+        return blurContext.createCGImage(output, from: input.extent)
+    }
+
     static func styleAndEncode(
         image: CGImage,
         scaleFactor: CGFloat,
@@ -36,41 +57,10 @@ enum ImageStyler {
             let imgH = CGFloat(workingImage.height)
             if imgW < 1 || imgH < 1 { return nil }
 
-            let shadowBlur: CGFloat = 28.0 * scale
-            let shadowOffsetY: CGFloat = -12.0 * scale
-
-            let pad: CGFloat
-            if config.theme.isTransparent {
-                // Leave just enough transparent room so the drop shadow never clips.
-                let minShadowPad = ceil(shadowBlur * 1.6)
-                pad = max(minShadowPad, ceil(CGFloat(config.padding.rawValue) * scale))
-            } else {
-                pad = ceil(CGFloat(config.padding.rawValue) * scale)
-            }
-
-            let minOutW = imgW + pad * 2
-            let minOutH = imgH + pad * 2
-            let outW: Int
-            let outH: Int
-            let innerOrigin: CGPoint
-            if let targetRatio = config.aspectRatio.ratio {
-                if minOutW / minOutH < targetRatio {
-                    outW = Int(ceil(minOutH * targetRatio))
-                    outH = Int(ceil(minOutH))
-                } else {
-                    outW = Int(ceil(minOutW))
-                    outH = Int(ceil(minOutW / targetRatio))
-                }
-                // Snap origin to whole pixels so the screenshot blits 1:1 without half-pixel blur.
-                innerOrigin = CGPoint(
-                    x: floor((CGFloat(outW) - imgW) * 0.5),
-                    y: floor((CGFloat(outH) - imgH) * 0.5)
-                )
-            } else {
-                outW = Int(ceil(minOutW))
-                outH = Int(ceil(minOutH))
-                innerOrigin = CGPoint(x: pad, y: pad)
-            }
+            let (pad, size) = framing(imageWidth: imgW, imageHeight: imgH, scale: scale, config: config)
+            let outW = Int(size.width)
+            let outH = Int(size.height)
+            let innerOrigin = CGPoint(x: floor((size.width - imgW) * 0.5), y: floor((size.height - imgH) * 0.5))
             let bytesPerRow = outW * 4
             let isJPEG = config.exportFormat == .jpeg
             let alphaInfo: CGImageAlphaInfo = isJPEG ? .noneSkipLast : .premultipliedLast
@@ -101,109 +91,11 @@ enum ImageStyler {
             let fullRect = CGRect(x: 0, y: 0, width: CGFloat(outW), height: CGFloat(outH))
             let innerRect = CGRect(origin: innerOrigin, size: CGSize(width: imgW, height: imgH))
 
-            let outerR = min(config.outerRadius * scale, min(fullRect.width, fullRect.height) * 0.25)
-            let roundBackground = pad > 0 && outerR > 0
-            if isJPEG && (config.theme.isTransparent || roundBackground) {
-                if config.theme.borderIsLight {
-                    ctx.setFillColor(red: 20.0 / 255, green: 22.0 / 255, blue: 26.0 / 255, alpha: 1)
-                } else {
-                    ctx.setFillColor(gray: 1, alpha: 1)
-                }
-                ctx.fill(fullRect)
-            }
-
-            // 1. Optional background gradient (clipped to subtle outer rounded rect).
-            if !config.theme.isTransparent {
-                if roundBackground {
-                    let outerPath = CGPath(
-                        roundedRect: fullRect,
-                        cornerWidth: outerR,
-                        cornerHeight: outerR,
-                        transform: nil
-                    )
-                    ctx.addPath(outerPath)
-                    ctx.clip()
-                }
-                let colors = config.theme.gradientColors
-                let cgColors = [
-                    CGColor(
-                        colorSpace: srgbSpace,
-                        components: [colors.start.0, colors.start.1, colors.start.2, 1.0]
-                    )!,
-                    CGColor(
-                        colorSpace: srgbSpace,
-                        components: [colors.end.0, colors.end.1, colors.end.2, 1.0]
-                    )!
-                ] as CFArray
-                var locations: [CGFloat] = [0.0, 1.0]
-                if let gradient = CGGradient(colorsSpace: srgbSpace, colors: cgColors, locations: &locations) {
-                    ctx.drawLinearGradient(
-                        gradient,
-                        start: CGPoint(x: 0, y: fullRect.height),
-                        end: CGPoint(x: fullRect.width, y: 0),
-                        options: []
-                    )
-                }
-                ctx.resetClip()
-            }
-
             let innerR = min(config.cornerRadius * scale, min(imgW, imgH) * 0.25)
-            let innerPath = CGPath(
-                roundedRect: innerRect,
-                cornerWidth: innerR,
-                cornerHeight: innerR,
-                transform: nil
-            )
-
-            // 2. Single-pass drop shadow behind the rounded image (only when there is margin).
-            if pad > 4 {
-                ctx.saveGState()
-                let shadowAlpha: CGFloat = config.theme.isTransparent ? 0.36 : 0.42
-                let shadowColor = CGColor(
-                    colorSpace: srgbSpace,
-                    components: [0, 0, 0, shadowAlpha]
-                )!
-                ctx.setShadow(
-                    offset: CGSize(width: 0, height: shadowOffsetY),
-                    blur: shadowBlur,
-                    color: shadowColor
-                )
-                ctx.setFillColor(
-                    CGColor(colorSpace: srgbSpace, components: [0, 0, 0, 1.0])!
-                )
-                ctx.addPath(innerPath)
-                ctx.fillPath()
-                ctx.restoreGState()
-            }
-
-            // 3. Clipped screenshot content (1:1 integer-aligned, zero resampling).
-            ctx.saveGState()
-            ctx.addPath(innerPath)
-            ctx.clip()
-            ctx.interpolationQuality = .none
-            ctx.draw(workingImage, in: innerRect)
-            ctx.restoreGState()
-
-            // 4. Crisp 0.5pt hairline inner border for macOS polish.
-            let lineWidth = max(1.0, 0.5 * scale)
-            ctx.saveGState()
-            let strokeRect = innerRect.insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5)
-            let strokeR = max(0, innerR - lineWidth * 0.5)
-            let strokePath = CGPath(
-                roundedRect: strokeRect,
-                cornerWidth: strokeR,
-                cornerHeight: strokeR,
-                transform: nil
-            )
-            ctx.addPath(strokePath)
-            ctx.setLineWidth(lineWidth)
-            let borderAlpha: CGFloat = config.theme.borderIsLight ? 0.22 : 0.14
-            let borderLum: CGFloat = config.theme.borderIsLight ? 1.0 : 0.0
-            ctx.setStrokeColor(
-                CGColor(colorSpace: srgbSpace, components: [borderLum, borderLum, borderLum, borderAlpha])!
-            )
-            ctx.strokePath()
-            ctx.restoreGState()
+            drawBackdrop(ctx, fullRect: fullRect, innerRect: innerRect, innerR: innerR,
+                         pad: pad, scale: scale, config: config, opaque: isJPEG)
+            drawContent(ctx, image: workingImage, innerRect: innerRect, innerR: innerR,
+                        lineWidth: max(1, 0.5 * scale), theme: config.theme, interpolation: .none)
 
             guard let outputCGImage = ctx.makeImage() else { return nil }
 
@@ -235,6 +127,166 @@ enum ImageStyler {
 
             return StyledResult(data: mutableData as Data, mimeType: mimeType, pixelWidth: outW, pixelHeight: outH)
         }
+    }
+
+    fileprivate static func framing(
+        imageWidth imgW: CGFloat, imageHeight imgH: CGFloat, scale: CGFloat, config: StyleConfig
+    ) -> (padding: CGFloat, size: CGSize) {
+        let shadowBlur: CGFloat = 28.0 * scale
+
+        let pad: CGFloat
+        if config.theme.isTransparent {
+            // Leave just enough transparent room so the drop shadow never clips.
+            let minShadowPad = ceil(shadowBlur * 1.6)
+            pad = max(minShadowPad, ceil(CGFloat(config.padding.rawValue) * scale))
+        } else {
+            pad = ceil(CGFloat(config.padding.rawValue) * scale)
+        }
+
+        let minOutW = imgW + pad * 2
+        let minOutH = imgH + pad * 2
+        var width = minOutW
+        var height = minOutH
+        if let ratio = config.aspectRatio.ratio {
+            width = max(width, height * ratio)
+            height = max(height, minOutW / ratio)
+        }
+        return (pad, CGSize(width: ceil(width), height: ceil(height)))
+    }
+
+    fileprivate static func drawBackdrop(
+        _ ctx: CGContext, fullRect: CGRect, innerRect: CGRect, innerR: CGFloat,
+        pad: CGFloat, scale: CGFloat, config: StyleConfig, opaque: Bool
+    ) {
+        let shadowBlur = 28.0 * scale
+        let shadowOffsetY = -12.0 * scale
+        let outerR = min(config.outerRadius * scale, min(fullRect.width, fullRect.height) * 0.25)
+        let roundBackground = pad > 0 && outerR > 0
+        if opaque && (config.theme.isTransparent || roundBackground) {
+            if config.theme.borderIsLight {
+                ctx.setFillColor(red: 20.0 / 255, green: 22.0 / 255, blue: 26.0 / 255, alpha: 1)
+            } else {
+                ctx.setFillColor(gray: 1, alpha: 1)
+            }
+            ctx.fill(fullRect)
+        }
+
+        // 1. Optional background (clipped to subtle outer rounded rect).
+        if !config.theme.isTransparent {
+            if roundBackground {
+                let outerPath = CGPath(
+                    roundedRect: fullRect,
+                    cornerWidth: outerR,
+                    cornerHeight: outerR,
+                    transform: nil
+                )
+                ctx.addPath(outerPath)
+                ctx.clip()
+            }
+            if let background = wallpaper(config, canvas: fullRect) {
+                let width = CGFloat(background.width)
+                let height = CGFloat(background.height)
+                let fill = max(fullRect.width / width, fullRect.height / height)
+                ctx.draw(background, in: CGRect(
+                    x: (fullRect.width - width * fill) / 2,
+                    y: (fullRect.height - height * fill) / 2,
+                    width: width * fill, height: height * fill
+                ))
+            } else {
+                // Wallpaper themes fall back to Graphite when macOS supplies no readable image.
+                let colors = config.theme.gradientColors
+                let cgColors = [
+                    CGColor(
+                        colorSpace: srgbSpace,
+                        components: [colors.start.0, colors.start.1, colors.start.2, 1.0]
+                    )!,
+                    CGColor(
+                        colorSpace: srgbSpace,
+                        components: [colors.end.0, colors.end.1, colors.end.2, 1.0]
+                    )!
+                ] as CFArray
+                var locations: [CGFloat] = [0.0, 1.0]
+                if let gradient = CGGradient(colorsSpace: srgbSpace, colors: cgColors, locations: &locations) {
+                    ctx.drawLinearGradient(
+                        gradient,
+                        start: CGPoint(x: 0, y: fullRect.height),
+                        end: CGPoint(x: fullRect.width, y: 0),
+                        options: []
+                    )
+                }
+            }
+            ctx.resetClip()
+        }
+
+        let innerPath = CGPath(
+            roundedRect: innerRect,
+            cornerWidth: innerR,
+            cornerHeight: innerR,
+            transform: nil
+        )
+
+        // 2. Single-pass drop shadow behind the rounded image (only when there is margin).
+        if pad > 4 {
+            ctx.saveGState()
+            let shadowAlpha: CGFloat = config.theme.isTransparent ? 0.36 : 0.42
+            let shadowColor = CGColor(
+                colorSpace: srgbSpace,
+                components: [0, 0, 0, shadowAlpha]
+            )!
+            ctx.setShadow(
+                offset: CGSize(width: 0, height: shadowOffsetY),
+                blur: shadowBlur,
+                color: shadowColor
+            )
+            ctx.setFillColor(
+                CGColor(colorSpace: srgbSpace, components: [0, 0, 0, 1.0])!
+            )
+            ctx.addPath(innerPath)
+            ctx.fillPath()
+            ctx.restoreGState()
+        }
+
+    }
+
+    fileprivate static func drawContent(
+        _ ctx: CGContext, image workingImage: CGImage, innerRect: CGRect, innerR: CGFloat,
+        lineWidth: CGFloat, theme: BackgroundTheme, interpolation: CGInterpolationQuality
+    ) {
+        let innerPath = CGPath(
+            roundedRect: innerRect,
+            cornerWidth: innerR,
+            cornerHeight: innerR,
+            transform: nil
+        )
+
+        // 3. Clipped screenshot content.
+        ctx.saveGState()
+        ctx.addPath(innerPath)
+        ctx.clip()
+        ctx.interpolationQuality = interpolation
+        ctx.draw(workingImage, in: innerRect)
+        ctx.restoreGState()
+
+        // 4. Crisp 0.5pt hairline inner border for macOS polish.
+        ctx.saveGState()
+        let strokeRect = innerRect.insetBy(dx: lineWidth * 0.5, dy: lineWidth * 0.5)
+        let strokeR = max(0, innerR - lineWidth * 0.5)
+        let strokePath = CGPath(
+            roundedRect: strokeRect,
+            cornerWidth: strokeR,
+            cornerHeight: strokeR,
+            transform: nil
+        )
+        ctx.addPath(strokePath)
+        ctx.setLineWidth(lineWidth)
+        let borderAlpha: CGFloat = theme.borderIsLight ? 0.22 : 0.14
+        let borderLum: CGFloat = theme.borderIsLight ? 1.0 : 0.0
+        ctx.setStrokeColor(
+            CGColor(colorSpace: srgbSpace, components: [borderLum, borderLum, borderLum, borderAlpha])!
+        )
+        ctx.strokePath()
+        ctx.restoreGState()
+
     }
 
     static func currentResidentMB() -> Double {
@@ -447,9 +499,16 @@ enum ImageStyler {
     /// Trims accidental uniform outer margins (e.g. extra whitespace around a tweet/card)
     /// while preserving a small breathing border and returning a zero-copy sub-CGImage.
     static func autoTrimUniformMargins(image: CGImage, scaleFactor: CGFloat) -> CGImage {
+        let rect = uniformMarginCropRect(image: image, scaleFactor: scaleFactor)
+        guard rect.size != CGSize(width: image.width, height: image.height) else { return image }
+        return image.cropping(to: rect) ?? image
+    }
+
+    fileprivate static func uniformMarginCropRect(image: CGImage, scaleFactor: CGFloat) -> CGRect {
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
         let w = image.width
         let h = image.height
-        guard w >= 96, h >= 96 else { return image }
+        guard w >= 96, h >= 96 else { return bounds }
 
         // Downsample-free direct RGBA byte view via a compact scratch context if needed.
         let bytesPerRow = w * 4
@@ -462,7 +521,7 @@ enum ImageStyler {
             space: srgbSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ), let rawPtr = ctx.data else {
-            return image
+            return bounds
         }
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let px = rawPtr.assumingMemoryBound(to: UInt8.self)
@@ -532,7 +591,7 @@ enum ImageStyler {
         // If every side hit the max cap or nothing meaningful trimmed, keep the original.
         let trimDetected = (top >= 8 || (h - 1 - bottom) >= 8 || left >= 8 || (w - 1 - right) >= 8)
         let hitAllCaps = top >= maxTrimY && (h - 1 - bottom) >= maxTrimY && left >= maxTrimX && (w - 1 - right) >= maxTrimX
-        guard trimDetected, !hitAllCaps else { return image }
+        guard trimDetected, !hitAllCaps else { return bounds }
 
         // Keep a balanced breathing margin around trimmed content so rounded corners never clip text.
         let pad = Int(round(10.0 * max(1.0, scaleFactor)))
@@ -544,10 +603,80 @@ enum ImageStyler {
         let cropW = cropRight - cropLeft + 1
         let cropH = cropBottom - cropTop + 1
         guard cropW >= 48, cropH >= 48, (cropW < w - 8 || cropH < h - 8) else {
-            return image
+            return bounds
         }
 
         let cropRect = CGRect(x: cropLeft, y: cropTop, width: cropW, height: cropH)
-        return image.cropping(to: cropRect) ?? image
+        return cropRect
+    }
+}
+
+struct ClipFrameCompositor {
+    let pixelWidth: Int
+    let pixelHeight: Int
+    let cropRect: CGRect
+    private let backdrop: CGImage
+    private let innerRect: CGRect
+    private let cornerRadius: CGFloat
+    private let theme: BackgroundTheme
+
+    init?(firstFrame: CGImage, scaleFactor: CGFloat, config: StyleConfig) {
+        let scale = max(1, scaleFactor)
+        let bounds = CGRect(x: 0, y: 0, width: firstFrame.width, height: firstFrame.height)
+        let trimRect = config.autoTrimMargins
+            ? ImageStyler.uniformMarginCropRect(image: firstFrame, scaleFactor: scale)
+            : bounds
+        if config.stripPostUI {
+            let trimmed = trimRect == bounds ? firstFrame : firstFrame.cropping(to: trimRect)
+            guard let trimmed else { return nil }
+            let cleanRect = PostCleaner.computeCleanCropRect(from: trimmed, scaleFactor: scale)
+            cropRect = cleanRect.offsetBy(dx: trimRect.minX, dy: trimRect.minY)
+        } else {
+            cropRect = trimRect
+        }
+
+        let (pad, size) = ImageStyler.framing(
+            imageWidth: cropRect.width, imageHeight: cropRect.height, scale: scale, config: config
+        )
+        let isMP4 = config.clipFormat == .mp4
+        let maxWidth: CGFloat = isMP4 ? 1080 : 800
+        let maxHeight: CGFloat = isMP4 ? 1920 : 1280
+        let fit = min(1, maxWidth / size.width, maxHeight / size.height)
+        pixelWidth = isMP4 ? max(2, Int(size.width * fit) & ~1) : max(1, Int(size.width * fit))
+        pixelHeight = isMP4 ? max(2, Int(size.height * fit) & ~1) : max(1, Int(size.height * fit))
+        let contentScale = min(fit, CGFloat(pixelWidth) / size.width, CGFloat(pixelHeight) / size.height)
+        let w = max(1, floor(cropRect.width * contentScale))
+        let h = max(1, floor(cropRect.height * contentScale))
+        innerRect = CGRect(x: floor((CGFloat(pixelWidth) - w) / 2),
+                           y: floor((CGFloat(pixelHeight) - h) / 2), width: w, height: h)
+        cornerRadius = min(config.cornerRadius * scale * contentScale, min(w, h) * 0.25)
+        theme = config.theme
+
+        guard let context = Self.makeContext(width: pixelWidth, height: pixelHeight) else { return nil }
+        ImageStyler.drawBackdrop(
+            context, fullRect: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight),
+            innerRect: innerRect, innerR: cornerRadius, pad: pad, scale: scale * contentScale,
+            config: config, opaque: true
+        )
+        guard let backdrop = context.makeImage() else { return nil }
+        self.backdrop = backdrop
+    }
+
+    func renderFrame(_ rawFrame: CGImage) -> CGImage? {
+        guard let context = Self.makeContext(width: pixelWidth, height: pixelHeight) else { return nil }
+        let bounds = CGRect(x: 0, y: 0, width: rawFrame.width, height: rawFrame.height)
+        let clampedCrop = cropRect.intersection(bounds)
+        let image = clampedCrop == bounds || clampedCrop.isEmpty ? rawFrame : rawFrame.cropping(to: clampedCrop)
+        guard let image else { return nil }
+        context.draw(backdrop, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        ImageStyler.drawContent(context, image: image, innerRect: innerRect, innerR: cornerRadius,
+                                lineWidth: 1, theme: theme, interpolation: .high)
+        return context.makeImage()
+    }
+
+    private static func makeContext(width: Int, height: Int) -> CGContext? {
+        CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                  space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
+                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
     }
 }

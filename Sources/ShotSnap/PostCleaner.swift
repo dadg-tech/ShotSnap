@@ -101,9 +101,16 @@ enum PostCleaner {
 
     /// Trims accidental left/right sidebar columns separated by Twitter/X's crisp 1px vertical divider.
     static func cropSidebarDividers(from image: CGImage) -> CGImage {
+        let rect = sidebarCropRect(from: image)
+        guard rect.width < CGFloat(image.width) else { return image }
+        return image.cropping(to: rect) ?? image
+    }
+
+    private static func sidebarCropRect(from image: CGImage) -> CGRect {
         let w = image.width
         let h = image.height
-        guard w >= 320, h >= 200 else { return image }
+        let bounds = CGRect(x: 0, y: 0, width: w, height: h)
+        guard w >= 320, h >= 200 else { return bounds }
 
         let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let bytesPerRow = w * 4
@@ -116,7 +123,7 @@ enum PostCleaner {
             space: srgb,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ), let ptr = ctx.data else {
-            return image
+            return bounds
         }
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         let px = ptr.assumingMemoryBound(to: UInt8.self)
@@ -127,32 +134,58 @@ enum PostCleaner {
             return (Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2])) / 3
         }
 
-        let yStart = min(10, h / 10)
-        let yEnd = max(yStart + 1, h - yStart)
-        let rowStep = max(1, (yEnd - yStart) / 240)
-        let sampledRows = max(1, (yEnd - yStart + rowStep - 1) / rowStep)
+        let rowStep = max(1, h / 240)
+        let sampledRows = (h + rowStep - 1) / rowStep
+        let edgeDepth = min(24, h / 20)
 
         func isDividerColumn(_ x: Int) -> Bool {
             guard x >= 2, x < w - 2 else { return false }
-            var darkerHits = 0
-            var lighterHits = 0
-            var y = yStart
-            while y < yEnd {
+
+            func polarity(at y: Int) -> Int {
                 let c = lum(x, y)
                 let l = lum(x - 2, y)
                 let r = lum(x + 2, y)
-                // Light-mode dividers are darker than their surroundings; dark-mode
-                // dividers are lighter. Require a consistent polarity across rows.
-                if abs(l - r) <= 8 {
-                    if l - c >= 3 && r - c >= 3 {
-                        darkerHits += 1
-                    } else if c - l >= 4 && c - r >= 4 {
-                        lighterHits += 1
-                    }
-                }
-                y += rowStep
+                guard abs(l - r) <= 8 else { return 0 }
+                if l - c >= 3 && r - c >= 3 { return -1 }
+                if c - l >= 4 && c - r >= 4 { return 1 }
+                return 0
             }
-            return Double(max(darkerHits, lighterHits)) / Double(sampledRows) >= 0.62
+
+            func reachesEdge(_ band: Range<Int>, sign: Int) -> Bool {
+                var hits = 0
+                for y in band where polarity(at: y) == sign { hits += 1 }
+                return hits * 4 >= band.count * 3
+            }
+
+            for sign in [-1, 1] {
+                let reachesTop = reachesEdge(2..<edgeDepth, sign: sign)
+                let reachesBottom = reachesEdge((h - edgeDepth)..<(h - 2), sign: sign)
+                guard reachesTop || reachesBottom else { continue }
+
+                var hits = 0
+                var first = h
+                var last = 0
+                for y in stride(from: 0, to: h, by: rowStep) where polarity(at: y) == sign {
+                    if hits == 0 { first = y }
+                    last = y
+                    hits += 1
+                }
+                guard hits * 100 >= sampledRows * 88 else { continue }
+
+                func isBackground(_ rows: StrideTo<Int>, nextTo line: Int) -> Bool {
+                    let background = (lum(x - 2, line) + lum(x + 2, line)) / 2
+                    return rows.allSatisfy { abs(lum(x, $0) - background) <= 8 }
+                }
+
+                // A header can interrupt a divider on one edge; an avatar cannot.
+                if reachesTop && (reachesBottom || isBackground(stride(from: last + rowStep, to: h, by: rowStep), nextTo: last)) {
+                    return true
+                }
+                if reachesBottom && isBackground(stride(from: 0, to: first, by: rowStep), nextTo: first) {
+                    return true
+                }
+            }
+            return false
         }
 
         var cropLeft = 0
@@ -184,9 +217,9 @@ enum PostCleaner {
 
         let newW = cropRight - cropLeft
         guard newW >= Int(Double(w) * 0.52), newW < w - 12 else {
-            return image
+            return bounds
         }
-        return image.cropping(to: CGRect(x: cropLeft, y: 0, width: newW, height: h)) ?? image
+        return CGRect(x: cropLeft, y: 0, width: newW, height: h)
     }
 
     private struct RecognizedLine {
@@ -232,10 +265,25 @@ enum PostCleaner {
 
     /// Full social-post chrome cleaner: sidebars + top feed banner + bottom engagement bar.
     static func cleanPost(from image: CGImage, scaleFactor: CGFloat) -> CGImage {
-        let sideTrimmed = cropSidebarDividers(from: image)
+        let rect = computeCleanCropRect(from: image, scaleFactor: scaleFactor)
+        guard rect.size != CGSize(width: image.width, height: image.height) else { return image }
+        return image.cropping(to: rect) ?? image
+    }
+
+    static func computeCleanCropRect(from image: CGImage, scaleFactor: CGFloat) -> CGRect {
+        let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        let sidebarRect = sidebarCropRect(from: image)
+        let sideTrimmed: CGImage
+        if sidebarRect != bounds, let cropped = image.cropping(to: sidebarRect) {
+            sideTrimmed = cropped
+        } else {
+            sideTrimmed = image
+        }
+        let left = sideTrimmed.width == image.width ? 0 : sidebarRect.minX
+        let sideBounds = CGRect(x: left, y: 0, width: CGFloat(sideTrimmed.width), height: CGFloat(sideTrimmed.height))
         let w = sideTrimmed.width
         let h = sideTrimmed.height
-        guard w >= 240, h >= 150 else { return sideTrimmed }
+        guard w >= 240, h >= 150 else { return sideBounds }
 
         let scale = max(1.0, scaleFactor)
         var cropTop = 0
@@ -310,9 +358,9 @@ enum PostCleaner {
 
         let newH = cropBottom - cropTop
         guard newH >= 120, (cropTop > 0 || cropBottom < h) else {
-            return sideTrimmed
+            return sideBounds
         }
-        return sideTrimmed.cropping(to: CGRect(x: 0, y: cropTop, width: w, height: newH)) ?? sideTrimmed
+        return CGRect(x: left, y: CGFloat(cropTop), width: CGFloat(w), height: CGFloat(newH))
     }
 }
 

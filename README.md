@@ -63,7 +63,7 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.shotsnap.app.pli
 | **`Space` in Element** | Switch to manual region selection |
 | **`Space` / `Esc`** | Toggle region ↔ window snap / Cancel |
 | **Click / drag thumbnail** | Open in **Preview.app** / Drag PNG directly into chat |
-| **Hover pill** | Pause 5 s auto-dismiss; switch 6 themes or **Clean / Raw** live |
+| **Hover pill** | Pause 5 s auto-dismiss; switch 8 themes or **Clean / Raw** live |
 | **`OCR` / `Pin` / `Edit` / `Finder`** | Copy EN/RU text / Float on top / Pixelate & arrows / Reveal file |
 
 **Capture Element** also runs from the menu bar. Grant Accessibility and Screen Recording.
@@ -76,6 +76,10 @@ If no element or only the full area is available, press Space to drag a region o
 Element captures skip automatic margin trimming and post cleanup. Click Raw in the preview to apply
 cleanup to that shot, or OCR to copy text. Your usual save and auto-paste settings still apply.
 
+**Record a clip:** Press `⌘⇧2`, tap `G`, and select the area. Press `Space` to stop or `Esc` to cancel. The clip preview shows its dimensions and file size. Use **Trim** to set the start and end, pick a theme, or export to the other format without re-recording. Each export is a new file and is copied to the clipboard.
+
+**Wallpaper** uses the desktop image of the captured display. For macOS Aerials, ShotSnap reads the local wallpaper selection and uses a still frame matching the display orientation and light or dark appearance. **Wallpaper (Blurred)** softens only the background. Both fall back to Graphite if macOS provides no readable image. The URL theme values are `wallpaper` and `wallpaper-blur`.
+
 **Automation:** `open "shotsnap://capture?theme=ocean&ratio=16:9&clean=1"`
 
 ---
@@ -86,7 +90,7 @@ cleanup to that shot, or OCR to copy text. Your usual save and auto-paste settin
 ⌘⇧2 (CGEventTap) → Non-activating NSPanel overlay (hint + flash + Screen Capture.aif)
   → One-shot ScreenCaptureKit (excludes own PID, no background stream)
   → Smart Post Cleaner (outer margins, sidebars, top banners, Likes/RT rows)
-  → CoreGraphics + ImageIO (rounded corners, shadow, framing, PNG only — no TIFF/CoreImage)
+  → CoreGraphics + ImageIO (rounded corners, shadow, framing, Core Image for wallpaper blur)
   → NSPasteboard + optional atomic save (com.apple.screencapture folder)
   → Interactive preview pill (released completely on dismiss)
 ```
