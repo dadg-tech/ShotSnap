@@ -1,0 +1,511 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ShotSnap — DADG Labs</title>
+  <meta name="description" content="ShotSnap by DADG Labs: 1.8 MB native Swift 6 macOS screenshot styler in the spirit of P3zhnow. Press ⌘⇧2, strip feed clutter, and paste a clean PNG in 38 ms.">
+  <meta name="theme-color" content="#05080d">
+  <link rel="icon" type="image/png" href="assets/app-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="scanline" aria-hidden="true"></div>
+  <a class="skip-link" href="#studio">Skip to content</a>
+
+  <main class="page-shell">
+    <!-- HERO -->
+    <section class="hero-grid" id="top" aria-label="ShotSnap overview">
+      <div class="pixel-corners" aria-hidden="true"></div>
+
+      <div class="hero-controls-left">
+        <a class="top-pill" href="https://dadg-tech.github.io" rel="noopener noreferrer">
+          <span aria-hidden="true">&lt;</span>
+          <span>DADG Labs</span>
+        </a>
+        <a class="top-pill top-pill-muted" href="#install">macOS 14+</a>
+      </div>
+
+      <div class="hero-controls-right">
+        <nav class="hero-quick-nav" aria-label="Sections">
+          <a class="top-pill" href="#studio" data-i18n="nav.studio">Studio</a>
+          <a class="top-pill" href="#usage" data-i18n="nav.usage">Usage</a>
+          <a class="top-pill" href="#install" data-i18n="nav.install">Install</a>
+        </nav>
+        <div class="lang-switch" role="group" aria-label="Switch language">
+          <button type="button" class="lang-switch-btn is-active" data-lang="en" aria-pressed="true">EN</button>
+          <button type="button" class="lang-switch-btn" data-lang="ru" aria-pressed="false">RU</button>
+        </div>
+      </div>
+
+      <div class="hero-inner">
+        <div class="hero-logo">
+          <button
+            type="button"
+            class="hero-logo-button"
+            id="piggy-snap"
+            aria-label="Click to make the DADG pixel pig snap the ShotSnap icon"
+          >
+            <img
+              src="assets/dadg-pig-snap.jpg"
+              width="176"
+              height="176"
+              alt="DADG pixel pig taking a screenshot of the ShotSnap macOS icon"
+              fetchpriority="high"
+            >
+            <span class="hero-logo-flash" aria-hidden="true"></span>
+            <span class="hero-logo-badge" aria-hidden="true">⌘⇧2</span>
+          </button>
+          <p class="pig-status" id="pig-status" role="status" aria-live="polite">&gt; click the pig to snap</p>
+        </div>
+
+        <h1 class="hero-title">ShotSnap<span class="terminal-cursor" aria-hidden="true"></span></h1>
+
+        <p class="hero-subtitle" data-i18n="hero.subtitle">
+          1.8&nbsp;MB native Swift&nbsp;6 screenshot styler for macOS, in the spirit of P3zhnow. Press ⌘⇧2, strip feed clutter automatically, and paste a clean PNG in 38&nbsp;ms.
+        </p>
+
+        <div class="hero-actions">
+          <a class="btn btn-primary" href="#install" data-i18n="hero.ctaInstall">Install on Mac</a>
+          <a class="btn btn-secondary" href="#studio">
+            <span data-i18n="hero.ctaStudio">Live Studio</span>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+          </a>
+          <a class="btn btn-ghost" href="https://github.com/dadg-tech/ShotSnap" rel="noopener noreferrer">GitHub</a>
+        </div>
+
+        <div class="hero-demo-frame">
+          <div class="terminal-bar">
+            <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="term-path">shotsnap://capture?theme=ocean&amp;ratio=16:9&amp;clean=1</span>
+            <span class="term-stat">38.2 ms</span>
+          </div>
+          <div class="hero-demo-media">
+            <video
+              src="assets/demo.mp4"
+              poster="assets/demo-poster.png"
+              width="920"
+              height="520"
+              autoplay
+              muted
+              loop
+              playsinline
+              preload="metadata"
+              aria-label="ShotSnap capturing a feed post, removing clutter, and applying a theme"
+            >
+              <img src="assets/demo.gif" width="920" height="520" alt="ShotSnap animated demo">
+            </video>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- LIVE STUDIO -->
+    <section class="section-block" id="studio" aria-labelledby="studio-heading">
+      <div class="section-title-row">
+        <svg class="section-chevron" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        <h2 id="studio-heading" class="section-title" data-i18n="studio.title">Live Studio</h2>
+        <div class="section-rule" aria-hidden="true"></div>
+      </div>
+
+      <p class="section-lead" data-i18n="studio.lead">
+        Edit the <code>shotsnap://</code> launch URL or click themes below to preview how Smart Post Cleaner strips noise and frames a capture.
+      </p>
+
+      <div class="studio-panel">
+        <div class="uri-bar">
+          <span class="uri-prompt" aria-hidden="true">$</span>
+          <label class="sr-only" for="uri-input">ShotSnap capture URL</label>
+          <input
+            id="uri-input"
+            class="uri-input"
+            type="text"
+            value="shotsnap://capture?theme=ocean&ratio=16:9&clean=1"
+            spellcheck="false"
+            autocomplete="off"
+          >
+          <button type="button" class="demo-chip uri-copy-btn" id="copy-uri-btn" data-i18n="studio.copyUrl">Copy URL</button>
+        </div>
+
+        <div class="studio-grid">
+          <div class="preview-stage ratio-16-9" id="preview-stage" role="region" aria-label="Live screenshot preview">
+            <img class="stage-backdrop" id="stage-backdrop" src="assets/theme-ocean.jpg" width="960" height="540" alt="">
+            <div class="shot-card" id="shot-card" data-clean="true">
+              <div class="shot-banner">Show 36 new posts</div>
+              <div class="shot-grid">
+                <div class="shot-main">
+                  <div class="shot-author">
+                    <span class="shot-avatar" aria-hidden="true">P</span>
+                    <div class="shot-identity">
+                      <span class="shot-name">P3zhnow</span>
+                      <span class="shot-handle">@p3zhnow · 4m</span>
+                    </div>
+                  </div>
+                  <p class="shot-body">Captured a noisy feed thread with ⌘⇧2. ShotSnap trimmed the outer margin, dropped the sidebar, stripped the counters, and copied the PNG in 38&nbsp;ms.</p>
+                  <div class="shot-embed">
+                    <span class="shot-embed-title">ShotSnap.app · DADG Labs</span>
+                    <span class="shot-embed-sub">1.8&nbsp;MB native Swift 6 · 13&nbsp;MB idle · 0 deps</span>
+                  </div>
+                  <div class="shot-engagement">
+                    <span>42 replies</span>
+                    <span>12 reposts</span>
+                    <span>757 likes</span>
+                    <span>Share</span>
+                  </div>
+                </div>
+                <aside class="shot-sidebar" aria-label="Sample sidebar removed by Smart Post Cleaner">
+                  <span class="shot-sidebar-head">Trending</span>
+                  <span>#Swift6</span>
+                  <span>#DADGLabs</span>
+                  <span>Live scores</span>
+                </aside>
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-controls" role="group" aria-label="Preview controls">
+            <div class="pill-head">
+              <span class="pill-status" id="pill-status">Ocean · 16:9 · Clean</span>
+              <span class="pill-timing" id="pill-timing">38.2&nbsp;ms PNG</span>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label" data-i18n="studio.themeLabel">Theme</span>
+              <div class="swatch-grid" role="radiogroup" aria-label="Background theme">
+                <button type="button" class="demo-chip swatch" data-theme="clean" role="radio" aria-checked="false">
+                  <img class="swatch-chip" src="assets/theme-clean.png" width="16" height="16" alt="">
+                  <span>Clean</span>
+                </button>
+                <button type="button" class="demo-chip swatch" data-theme="graphite" role="radio" aria-checked="false">
+                  <img class="swatch-chip" src="assets/theme-graphite.jpg" width="16" height="16" alt="">
+                  <span>Graphite</span>
+                </button>
+                <button type="button" class="demo-chip swatch" data-theme="ocean" role="radio" aria-checked="true" aria-pressed="true">
+                  <img class="swatch-chip" src="assets/theme-ocean.jpg" width="16" height="16" alt="">
+                  <span>Ocean</span>
+                </button>
+                <button type="button" class="demo-chip swatch" data-theme="sunset" role="radio" aria-checked="false">
+                  <img class="swatch-chip" src="assets/theme-sunset.jpg" width="16" height="16" alt="">
+                  <span>Sunset</span>
+                </button>
+                <button type="button" class="demo-chip swatch" data-theme="aurora" role="radio" aria-checked="false">
+                  <img class="swatch-chip" src="assets/theme-aurora.jpg" width="16" height="16" alt="">
+                  <span>Aurora</span>
+                </button>
+                <button type="button" class="demo-chip swatch" data-theme="light" role="radio" aria-checked="false">
+                  <img class="swatch-chip" src="assets/theme-light.jpg" width="16" height="16" alt="">
+                  <span>Light</span>
+                </button>
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label" data-i18n="studio.ratioLabel">Aspect ratio</span>
+              <div class="seg-grid" role="radiogroup" aria-label="Aspect ratio">
+                <button type="button" class="demo-chip seg-btn" data-ratio="auto" role="radio" aria-checked="false">Auto</button>
+                <button type="button" class="demo-chip seg-btn" data-ratio="1:1" role="radio" aria-checked="false">1:1</button>
+                <button type="button" class="demo-chip seg-btn" data-ratio="4:5" role="radio" aria-checked="false">4:5</button>
+                <button type="button" class="demo-chip seg-btn" data-ratio="16:9" role="radio" aria-checked="true" aria-pressed="true">16:9</button>
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label" data-i18n="studio.cleanerLabel">Smart Post Cleaner</span>
+              <button type="button" class="demo-chip toggle-btn" id="clean-toggle" aria-pressed="true">
+                Smart clean: ON
+              </button>
+            </div>
+
+            <p class="pill-feedback" id="uri-feedback" aria-live="polite"></p>
+          </div>
+        </div>
+
+        <div class="preset-row" aria-label="Example presets">
+          <button type="button" class="demo-chip preset-btn" data-uri="shotsnap://capture?theme=ocean&ratio=16:9&clean=1">Ocean 16:9</button>
+          <button type="button" class="demo-chip preset-btn" data-uri="shotsnap://capture?theme=clean&ratio=auto&clean=1">Transparent shadow</button>
+          <button type="button" class="demo-chip preset-btn" data-uri="shotsnap://capture?theme=aurora&ratio=4:5&clean=1">Aurora 4:5</button>
+          <button type="button" class="demo-chip preset-btn" data-uri="shotsnap://capture?theme=graphite&ratio=1:1&clean=0">Raw graphite 1:1</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- HOW TO USE -->
+    <section class="section-block" id="usage" aria-labelledby="usage-heading">
+      <div class="section-title-row">
+        <svg class="section-chevron" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        <h2 id="usage-heading" class="section-title" data-i18n="usage.title">How to Use</h2>
+        <div class="section-rule" aria-hidden="true"></div>
+      </div>
+
+      <p class="section-lead" data-i18n="usage.lead">
+        Lives quietly in your menu bar while macOS native ⌘⇧4 stays untouched. Drag loosely, let Vision clean the noise, paste straight into chat.
+      </p>
+
+      <div class="pipeline-grid">
+        <article class="pipe-card">
+          <span class="pipe-tag">01 · INSTANT</span>
+          <h3 data-i18n="pipe.s1Title">Press ⌘⇧2</h3>
+          <p data-i18n="pipe.s1Body">Opens the non-activating capture overlay with optional camera shutter sound.</p>
+        </article>
+        <article class="pipe-card">
+          <span class="pipe-tag">02 · SELECT</span>
+          <h3 data-i18n="pipe.s2Title">Drag or Space</h3>
+          <p data-i18n="pipe.s2Body">Drag loosely around any post or hit Space to snap a full window. Esc cancels.</p>
+        </article>
+        <article class="pipe-card">
+          <span class="pipe-tag">03 · VISION</span>
+          <h3 data-i18n="pipe.s3Title">Auto-Clean</h3>
+          <p data-i18n="pipe.s3Body">Drops sidebars, “Show new posts” banners, uniform margins, and counter rows.</p>
+        </article>
+        <article class="pipe-card">
+          <span class="pipe-tag">04 · 23–38 MS</span>
+          <h3 data-i18n="pipe.s4Title">Paste PNG</h3>
+          <p data-i18n="pipe.s4Body">CoreGraphics rounds corners, renders shadow &amp; theme, and copies to clipboard.</p>
+        </article>
+      </div>
+
+      <div class="usage-split">
+        <div class="status-panel table-panel">
+          <h3 class="panel-heading" data-i18n="usage.controlsTitle">Everyday Controls</h3>
+          <div class="table-wrap">
+            <table class="dadg-table">
+              <thead>
+                <tr>
+                  <th scope="col" data-i18n="usage.colAction">Action</th>
+                  <th scope="col" data-i18n="usage.colResult">Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><kbd>⌘⇧2</kbd></td>
+                  <td data-i18n="usage.r1">Start styled capture. Rebind to ⌥⇧4, ⌃⇧4, ⌘⇧4 override, or custom shortcut.</td>
+                </tr>
+                <tr>
+                  <td><kbd>Space</kbd> / <kbd>Esc</kbd></td>
+                  <td data-i18n="usage.r2">Toggle window-snap mode or cancel without saving.</td>
+                </tr>
+                <tr>
+                  <td><kbd>Click thumb</kbd></td>
+                  <td data-i18n="usage.r3">Open the latest styled PNG directly in Preview.app.</td>
+                </tr>
+                <tr>
+                  <td><kbd>Drag thumb</kbd></td>
+                  <td data-i18n="usage.r4">Drop the encoded PNG into Telegram, Slack, Mail, or a browser tab.</td>
+                </tr>
+                <tr>
+                  <td><kbd>Hover pill</kbd></td>
+                  <td data-i18n="usage.r5">Pause 5s auto-dismiss, switch any of the 6 themes live, or toggle Clean/Raw.</td>
+                </tr>
+                <tr>
+                  <td><kbd>OCR · Pin · Edit</kbd></td>
+                  <td data-i18n="usage.r6">Copy EN/RU text, float capture on top, annotate/pixelate, or reveal in Finder.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="usage-shots">
+          <figure class="shot-figure">
+            <img src="assets/step-select.png" width="920" height="520" alt="Loose drag selection around a social post with clutter">
+            <figcaption data-i18n="usage.cap1">&gt; Drag loosely across the post, clutter included.</figcaption>
+          </figure>
+          <figure class="shot-figure">
+            <img src="assets/step-clean.png" width="920" height="520" alt="Smart Post Cleaner marking banner, sidebar, and counters for removal">
+            <figcaption data-i18n="usage.cap2">&gt; Vision + divider detection strip junk before framing.</figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- FEATURES -->
+    <section class="section-block" id="features" aria-labelledby="features-heading">
+      <div class="section-title-row">
+        <svg class="section-chevron" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        <h2 id="features-heading" class="section-title" data-i18n="features.title">What's Inside</h2>
+        <div class="section-rule" aria-hidden="true"></div>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card">
+          <div class="feature-thumb">
+            <img src="assets/demo.gif" width="920" height="520" alt="ShotSnap Smart Post Cleaner demo">
+          </div>
+          <div class="feature-body">
+            <h3 data-i18n="feat.f1Title">Smart Post Cleaner</h3>
+            <p data-i18n="feat.f1Body">On-device Vision warms up lazily while you drag. Detects vertical dividers, strips top banners, trims uniform margins, and drops Likes/Reposts bars in light &amp; dark mode.</p>
+          </div>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-thumb">
+            <img src="assets/step-ocean.png" width="920" height="520" alt="ShotSnap Ocean theme preview">
+          </div>
+          <div class="feature-body">
+            <h3 data-i18n="feat.f2Title">Six Live Themes</h3>
+            <p data-i18n="feat.f2Body">Switch Clean transparent shadow, Graphite, Ocean, Sunset, Aurora, and Minimal Light live from the Dark Aqua pill. Frame Auto, 1:1, 4:5, or 16:9 as PNG or JPEG.</p>
+          </div>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-thumb">
+            <img src="assets/step-sunset.png" width="920" height="520" alt="ShotSnap OCR, Pin, and Quick Edit actions">
+          </div>
+          <div class="feature-body">
+            <h3 data-i18n="feat.f3Title">OCR, Pin &amp; Quick Edit</h3>
+            <p data-i18n="feat.f3Body">Copy English and Russian text asynchronously, float screenshots above windows as translucent pins, or redact with pixelation, arrows, rects, crop, and undo/redo.</p>
+          </div>
+        </article>
+
+        <article class="feature-card">
+          <div class="feature-thumb">
+            <img src="assets/step-ready.png" width="920" height="520" alt="ShotSnap pure Swift 6 output">
+          </div>
+          <div class="feature-body">
+            <h3 data-i18n="feat.f4Title">Pure Swift 6 Pipeline</h3>
+            <p data-i18n="feat.f4Body">One-shot ScreenCaptureKit capture excludes ShotSnap's own overlay, CoreGraphics composites in one sRGB buffer, and ImageIO writes PNG with zero third-party deps.</p>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- BENCHMARKS -->
+    <section class="section-block" id="numbers" aria-labelledby="stats-heading">
+      <div class="section-title-row">
+        <svg class="section-chevron" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        <h2 id="stats-heading" class="section-title" data-i18n="stats.title">Measured Footprint</h2>
+        <div class="section-rule" aria-hidden="true"></div>
+      </div>
+
+      <div class="metrics-row">
+        <div class="stack-card">
+          <span class="metric-val">1.8 MB</span>
+          <span class="metric-lbl" data-i18n="stats.m1">App bundle (300 KB bin)</span>
+        </div>
+        <div class="stack-card">
+          <span class="metric-val">13 MB</span>
+          <span class="metric-lbl" data-i18n="stats.m2">Idle memory footprint</span>
+        </div>
+        <div class="stack-card">
+          <span class="metric-val">0</span>
+          <span class="metric-lbl" data-i18n="stats.m3">External dylibs</span>
+        </div>
+        <div class="stack-card">
+          <span class="metric-val">38.2 ms</span>
+          <span class="metric-lbl" data-i18n="stats.m4">1600×1000 Ocean PNG p50</span>
+        </div>
+      </div>
+
+      <div class="status-panel bench-panel">
+        <div class="table-wrap">
+          <table class="dadg-table">
+            <thead>
+              <tr>
+                <th scope="col" data-i18n="stats.colMetric">Metric (Apple M4 Pro · macOS 27.3 · Swift 6.4.4)</th>
+                <th scope="col" data-i18n="stats.colResult">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>1600×1000 Clean PNG (p50 / p95)</td>
+                <td><strong>23.0 / 23.4 ms</strong></td>
+              </tr>
+              <tr>
+                <td>1600×1000 Ocean PNG (p50 / p95)</td>
+                <td><strong>38.2 / 39.1 ms</strong></td>
+              </tr>
+              <tr>
+                <td>Idle footprint / RSS</td>
+                <td><strong>13 MB / 38.8 MB</strong></td>
+              </tr>
+              <tr>
+                <td>Avoided CIContext cold init</td>
+                <td><strong>99 ms, 31.8 MB saved</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="install-snippet">
+          <code id="cmd-selftest">./ShotSnap.app/Contents/MacOS/ShotSnap --self-test</code>
+          <button type="button" class="demo-chip copy-cmd-btn" data-copy-target="cmd-selftest">Copy</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- INSTALL -->
+    <section class="section-block" id="install" aria-labelledby="install-heading">
+      <div class="section-title-row">
+        <svg class="section-chevron" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
+        <h2 id="install-heading" class="section-title" data-i18n="install.title">Install on macOS</h2>
+        <div class="section-rule" aria-hidden="true"></div>
+      </div>
+
+      <p class="section-lead" data-i18n="install.lead">
+        Requires macOS 14.0+ on Apple Silicon. Install via DADG Labs Homebrew tap or compile from source with Swift 6.
+      </p>
+
+      <div class="install-grid">
+        <div class="status-panel install-card">
+          <div class="install-head">
+            <h3>Homebrew Cask</h3>
+            <button type="button" class="demo-chip copy-cmd-btn" data-copy-target="cmd-brew">Copy</button>
+          </div>
+          <pre class="code-block"><code id="cmd-brew">brew install --cask dadg-tech/tap/shotsnap
+xattr -cr /Applications/ShotSnap.app
+open /Applications/ShotSnap.app</code></pre>
+          <p class="install-note" data-i18n="install.brewNote">Release builds are ad-hoc signed, so <code>xattr -cr</code> clears Gatekeeper quarantine on first launch.</p>
+        </div>
+
+        <div class="status-panel install-card">
+          <div class="install-head">
+            <h3 data-i18n="install.sourceTitle">Build from Source</h3>
+            <button type="button" class="demo-chip copy-cmd-btn" data-copy-target="cmd-source">Copy</button>
+          </div>
+          <pre class="code-block"><code id="cmd-source">git clone https://github.com/dadg-tech/ShotSnap.git
+cd ShotSnap &amp;&amp; ./build.sh
+ditto ShotSnap.app /Applications/ShotSnap.app
+open /Applications/ShotSnap.app</code></pre>
+          <p class="install-note" data-i18n="install.sourceNote"><code>build.sh</code> auto-signs with your Apple Development identity when available so TCC permissions survive rebuilds.</p>
+        </div>
+      </div>
+
+      <div class="setup-grid">
+        <div class="status-panel setup-card">
+          <h3 data-i18n="setup.p1Title">Permissions</h3>
+          <p data-i18n="setup.p1Body">Click the <code>camera.viewfinder</code> menu-bar icon to grant Screen Recording and Accessibility. Polling stops once active.</p>
+        </div>
+        <div class="status-panel setup-card">
+          <h3 data-i18n="setup.p2Title">Launch at Login</h3>
+          <p data-i18n="setup.p2Body">Toggle Launch at Login in the menu bar, or run a LaunchAgent pointing at <code>/Applications/ShotSnap.app/Contents/MacOS/ShotSnap</code>.</p>
+        </div>
+        <div class="status-panel setup-card">
+          <h3 data-i18n="setup.p3Title">URL Automation</h3>
+          <p data-i18n="setup.p3Body">Trigger from Raycast, Shortcuts, or shell scripts via <code>open "shotsnap://capture?theme=ocean&amp;ratio=16:9&amp;clean=1"</code>.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="footer-inner">
+      <p class="footer-tagline" data-i18n="footer.tagline">
+        DADG Labs × ShotSnap — building what we like, shipping anyway. Featuring P3zhnow.
+      </p>
+      <div class="footer-links">
+        <a href="https://dadg-tech.github.io" rel="noopener noreferrer">dadg-tech.github.io</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/dadg-tech/ShotSnap" rel="noopener noreferrer">GitHub</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/dadg-tech/homebrew-tap" rel="noopener noreferrer">Homebrew tap</a>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/dadg-tech/ShotSnap/blob/main/LICENSE" rel="noopener noreferrer">MIT License © 2026 dadg-tech</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="app.js" defer></script>
+</body>
+</html>
