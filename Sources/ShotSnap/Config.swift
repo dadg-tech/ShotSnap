@@ -108,6 +108,21 @@ enum ExportFormat: String, CaseIterable, Sendable {
     }
 }
 
+enum ClipFormat: String, CaseIterable, Sendable {
+    case gif, mp4
+
+    var title: String {
+        switch self {
+        case .gif: "GIF (Universal)"
+        case .mp4: "MP4 (Auto-Loop / Chat)"
+        }
+    }
+
+    var toggled: Self { self == .gif ? .mp4 : .gif }
+    var fileExtension: String { rawValue }
+    var framesPerSecond: Int32 { self == .mp4 ? 24 : 18 }
+}
+
 enum HotkeyPreset: String, CaseIterable, Sendable {
     case cmdShift2
     case optShift4
@@ -161,6 +176,7 @@ struct StyleConfig: Sendable {
     var padding: PaddingPreset
     var aspectRatio: AspectRatioPreset
     var exportFormat: ExportFormat = .png
+    var clipFormat: ClipFormat = .gif
     var cornerRadius: CGFloat
     var outerRadius: CGFloat
     var includeCursor: Bool
@@ -173,6 +189,18 @@ struct StyleConfig: Sendable {
     var stripPostUI: Bool
     var pasteTargetBundleID: String
     var pasteTargetName: String
+
+    func withAppearance(of photo: StyleConfig) -> Self {
+        var style = self
+        style.theme = photo.theme
+        style.padding = photo.padding
+        style.aspectRatio = photo.aspectRatio
+        style.cornerRadius = photo.cornerRadius
+        style.outerRadius = photo.outerRadius
+        style.autoTrimMargins = photo.autoTrimMargins
+        style.stripPostUI = photo.stripPostUI
+        return style
+    }
 }
 
 @MainActor
@@ -190,6 +218,7 @@ final class ConfigStore {
         static let theme = "shotsnap.theme"
         static let padding = "shotsnap.padding"
         static let aspectRatio = "shotsnap.aspectRatio"
+        static let clipFormat = "shotsnap.clipFormat"
         static let exportFormat = "shotsnap.exportFormat"
         static let cornerRadius = "shotsnap.cornerRadius"
         static let includeCursor = "shotsnap.includeCursor"
@@ -236,6 +265,11 @@ final class ConfigStore {
             defaults.string(forKey: Key.exportFormat).flatMap(ExportFormat.init(rawValue:)) ?? .png
         }
         set { defaults.set(newValue.rawValue, forKey: Key.exportFormat) }
+    }
+
+    var clipFormat: ClipFormat {
+        get { defaults.string(forKey: Key.clipFormat).flatMap(ClipFormat.init(rawValue:)) ?? .gif }
+        set { defaults.set(newValue.rawValue, forKey: Key.clipFormat) }
     }
 
     var cornerRadius: CGFloat {
@@ -391,6 +425,7 @@ final class ConfigStore {
             padding: padding,
             aspectRatio: aspectRatio,
             exportFormat: exportFormat,
+            clipFormat: clipFormat,
             cornerRadius: cornerRadius,
             outerRadius: 16,
             includeCursor: includeCursor,

@@ -28,6 +28,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hotkey = HotkeyMonitor()
     private let overlay = OverlayController()
     private let toast = PreviewToast()
+    private let recordingHUD = RecordingHUD()
+    private var recorder: ClipRecorder?
+    private var recordingConfig: StyleConfig?
+    private var recordingStartup: Task<Void, Never>?
+    private var recordingTimeout: Task<Void, Never>?
+    private var recordingOnlyTap = false
+    private var lastCaptureTarget: CaptureTarget?
+    private var lastStyleConfig: StyleConfig?
+    private var clipClipboard = ClipClipboard(pasteboard: .general)
+    private var temporaryClipExports: [URL] = []
+    private var clipExport: Task<Void, Never>?
     private let pins = PinnedWindowManager()
     private let editor = QuickEditorController()
     private let previewFiles = TemporaryPreviewFileStore()
@@ -82,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ClipRecorder.pruneTemporaryClips()
         setupStatusItem()
         setupCallbacks()
 
@@ -98,6 +110,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stopPermissionPolling()
         hotkey.stop()
         toast.dismiss()
+        recordingHUD.dismiss()
+        recordingStartup?.cancel()
+        recordingTimeout?.cancel()
+        ClipRecorder.cleanTemporaryClips()
         pins.closeAll()
         previewFiles.cleanupAll()
     }
@@ -135,19 +151,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.overlay.cancel()
             }
         }
+        hotkey.onStopRecording = { [weak self] cancelled in
+            Task { @MainActor [weak self] in self?.stopRecording(cancelled: cancelled) }
+        }
         hotkey.onToggleWindowMode = { [weak self] in
             Task { @MainActor [weak self] in
                 self?.overlay.toggleWindowMode()
             }
         }
 
-        overlay.onSelect = { [weak self] target in
+        hotkey.onToggleClipMode = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.overlay.toggleClipMode()
+            }
+        }
+
+        overlay.onClipFormatChanged = { [weak self] format in
+            self?.setClipFormat(format)
+        }
+        overlay.onSelect = { [weak self] target, isClip in
             guard let self else { return }
             self.hotkey.isCaptureActive = false
-            self.performCapture(target: target)
+            if isClip {
+                self.beginClipRecording(target: target, config: self.config.snapshot())
+            } else {
+                self.finishRecordingTap()
+                self.performCapture(target: target)
+            }
         }
         overlay.onCancel = { [weak self] in
-            self?.hotkey.isCaptureActive = false
+            guard let self else { return }
+            self.hotkey.isCaptureActive = false
+            self.finishRecordingTap()
         }
     }
 
@@ -196,7 +231,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         permissionPollTimer = nil
     }
 
-    @objc private func beginCapture() {
+    @objc private func beginCapture() { beginSelection(forClip: false) }
+
+    @objc private func beginClipSelection() { beginSelection(forClip: true) }
+
+    private func beginSelection(forClip: Bool) {
         guard !isCapturing, !overlay.isActive else { return }
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
@@ -207,8 +246,264 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Warm Vision lazily while the user drags so post cleaning feels instant with 0 idle RAM.
             PostCleaner.warmUp()
         }
+        startRecordingTapIfNeeded()
         hotkey.isCaptureActive = true
-        overlay.begin()
+        overlay.begin(forClip: forClip, clipFormat: config.clipFormat)
+    }
+
+    private func beginClipRecording(target: CaptureTarget, config snapshot: StyleConfig) {
+        guard !isCapturing else { return }
+        toast.dismiss()
+        isCapturing = true
+        captureID += 1
+        renderGeneration += 1
+        saveSession = nil
+        let recorder = ClipRecorder(target: target, config: snapshot)
+        self.recorder = recorder
+        recordingConfig = snapshot
+        startRecordingTapIfNeeded()
+        hotkey.setRecording(true)
+        let rectProvider: (() -> CGRect?)?
+        if case .window = target.kind {
+            rectProvider = { [weak self] in self?.recordingRect(for: target) }
+        } else {
+            rectProvider = nil
+        }
+        recordingHUD.show(
+            format: snapshot.clipFormat,
+            targetAppKitRect: recordingRect(for: target),
+            targetRectProvider: rectProvider,
+            onStop: { [weak self] in self?.stopRecording(cancelled: false) },
+            onCancel: { [weak self] in self?.stopRecording(cancelled: true) }
+        )
+
+        recordingTimeout = Task { [weak self, weak recorder] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            guard let self, let recorder, self.recorder === recorder else { return }
+            NSSound.beep()
+            self.stopRecording(cancelled: true)
+        }
+        recordingStartup = Task { [weak self, recorder] in
+            do {
+                try await recorder.start(onStorageLimit: { [weak self, weak recorder] in
+                    Task { @MainActor [weak self, weak recorder] in
+                        guard let self, let recorder, self.recorder === recorder else { return }
+                        self.stopRecording(cancelled: false, storageLimited: true)
+                    }
+                }, onFailure: { [weak self, weak recorder] _ in
+                    Task { @MainActor [weak self, weak recorder] in
+                        guard let self, let recorder, self.recorder === recorder else { return }
+                        NSSound.beep()
+                        self.stopRecording(cancelled: true)
+                    }
+                })
+                guard let self, self.recorder === recorder else { return }
+                recordingStartup = nil
+                recordingTimeout?.cancel()
+                recordingTimeout = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(ClipRecorder.limit)) } catch { return }
+                    self?.stopRecording(cancelled: false)
+                }
+            } catch {
+                guard let self, self.recorder === recorder else { return }
+                NSSound.beep()
+                self.resetRecording()
+            }
+        }
+    }
+
+    private func recordingRect(for target: CaptureTarget) -> CGRect? {
+        switch target.kind {
+        case let .region(quartzRect, _):
+            return CaptureEngine.quartzToAppKit(quartzRect)
+        case let .window(windowID, _):
+            guard let windows = CGWindowListCopyWindowInfo([.optionIncludingWindow], windowID) as? [[String: Any]],
+                  let bounds = windows.first?[kCGWindowBounds as String] as? NSDictionary,
+                  let quartzRect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return CaptureEngine.quartzToAppKit(quartzRect)
+        }
+    }
+
+    private func stopRecording(cancelled: Bool, storageLimited: Bool = false) {
+        guard let recorder, let snapshot = recordingConfig else { return }
+        if recordingStartup != nil && !storageLimited {
+            resetRecording()
+            return
+        }
+        recordingStartup = nil
+        if cancelled { recordingHUD.dismiss() }
+        else { recordingHUD.showEncoding(format: snapshot.clipFormat) }
+        hotkey.setRecording(false)
+        self.recorder = nil
+        recordingTimeout?.cancel()
+        Task { [weak self] in
+            guard let self else { return }
+            defer { resetRecording() }
+            do {
+                if let clip = try await recorder.stop(cancelled: cancelled) {
+                    await presentRecordedClip(clip, config: snapshot, storageLimited: storageLimited)
+                }
+            } catch {
+                NSSound.beep()
+            }
+        }
+    }
+
+    private func startRecordingTapIfNeeded() {
+        if !hotkey.isRunning && AXIsProcessTrusted() {
+            recordingOnlyTap = hotkey.start()
+        }
+    }
+
+    private func finishRecordingTap() {
+        if recordingOnlyTap && !config.interceptShortcut { hotkey.stop() }
+        recordingOnlyTap = false
+    }
+
+    private func resetRecording() {
+        recordingHUD.dismiss()
+        hotkey.setRecording(false)
+        finishRecordingTap()
+        recordingTimeout?.cancel()
+        recordingTimeout = nil
+        recordingConfig = nil
+        recorder = nil
+        recordingStartup?.cancel()
+        recordingStartup = nil
+        isCapturing = false
+    }
+
+    private func presentRecordedClip(_ clip: RecordedClip, config snapshot: StyleConfig, storageLimited: Bool) async {
+        let savedURL = snapshot.saveToDisk ? await Task.detached(priority: .userInitiated) {
+            ScreenshotSaver.saveClip(from: clip.url)
+        }.value : nil
+        let url = savedURL ?? clip.url
+        if savedURL != nil {
+            try? FileManager.default.removeItem(at: clip.url)
+            config.addRecentFilePath(url.path)
+        }
+        let expectedChangeCount = clipClipboard.copy(url)
+        for oldURL in temporaryClipExports { try? FileManager.default.removeItem(at: oldURL) }
+        temporaryClipExports = savedURL == nil ? [url] : []
+        recordingHUD.dismiss()
+        let targetID = snapshot.pasteTargetBundleID
+        if snapshot.autoPaste && AXIsProcessTrusted() {
+            if targetID.isEmpty {
+                HotkeyMonitor.postPasteCommand()
+            } else {
+                _ = await Self.activateAndPaste(bundleID: targetID, expectedChangeCount: expectedChangeCount)
+            }
+        }
+        guard snapshot.showPreview else { return }
+        showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: nil,
+                        storageLimited: storageLimited)
+    }
+
+    private func showClipPreview(_ clip: RecordedClip, at url: URL, saved: Bool, config snapshot: StyleConfig,
+                                 trim: ClosedRange<TimeInterval>?, storageLimited: Bool = false, copied: Bool = true) {
+        let session = clip.session
+        let label = if storageLimited { "Storage limit • Clip copied" }
+                    else if copied { saved ? "Clip Saved & Copied" : "Clip Copied" }
+                    else { saved ? "Clip Saved" : "Clip Ready" }
+        let status = String(format: "%@ • %.1f s (%@)", label, clip.duration, clip.format.rawValue.uppercased())
+        toast.show(
+            pngData: clip.pngData, width: clip.pixelWidth, height: clip.pixelHeight,
+            statusText: status, currentTheme: snapshot.theme, cleanEnabled: snapshot.stripPostUI,
+            sendLabel: config.pasteTargetName.isEmpty ? "Paste" : "Send → \(config.pasteTargetName)",
+            hasSavedFile: true, clipURL: url, clipFormat: clip.format, fileSizeBytes: clip.fileSizeBytes,
+            clipTrim: session.map { PreviewToast.Trim(sourceDuration: $0.duration, range: trim ?? 0...$0.duration) },
+            actions: PreviewToast.Actions(
+                onSelectTheme: { [weak self] theme in
+                    guard let session, theme != snapshot.theme else { return }
+                    var next = snapshot
+                    next.theme = theme
+                    self?.reexportClip(session, replacing: url, config: next, trim: trim)
+                },
+                onToggleClean: { [weak self] in
+                    guard let session else { return }
+                    var next = snapshot
+                    next.stripPostUI.toggle()
+                    next.autoTrimMargins = next.stripPostUI
+                    self?.reexportClip(session, replacing: url, config: next, trim: trim)
+                },
+                onSend: { [weak self] in
+                    guard let self else { return }
+                    let expectedChangeCount = self.clipClipboard.copy(url)
+                    let targetID = self.config.pasteTargetBundleID
+                    Task {
+                        if targetID.isEmpty {
+                            HotkeyMonitor.postPasteCommand()
+                        } else {
+                            _ = await Self.activateAndPaste(bundleID: targetID, expectedChangeCount: expectedChangeCount)
+                        }
+                    }
+                },
+                onCopy: { [weak self] in self?.clipClipboard.copy(url) },
+                onRevealInFinder: { NSWorkspace.shared.activateFileViewerSelecting([url]) },
+                onOpenPreview: { [weak self] in
+                    if NSWorkspace.shared.open(url) { self?.toast.dismiss() }
+                },
+                onToggleClipFormat: session.map { session in
+                    { [weak self] in
+                        var next = snapshot
+                        next.clipFormat = snapshot.clipFormat.toggled
+                        self?.reexportClip(session, replacing: url, config: next, trim: trim)
+                    }
+                },
+                onTrim: { [weak self] range in
+                    guard let session else { return }
+                    self?.reexportClip(session, replacing: url, config: snapshot, trim: range)
+                },
+                onDismiss: { [weak self] in
+                    self?.clipExport?.cancel()
+                    self?.clipExport = nil
+                }
+            )
+        )
+    }
+
+    private func reexportClip(_ session: ClipSession, replacing previousURL: URL, config snapshot: StyleConfig,
+                              trim: ClosedRange<TimeInterval>?) {
+        guard clipExport == nil else { return }
+        let outputURL = session.exportURL(format: snapshot.clipFormat)
+        let clipboardGeneration = clipClipboard.beginReplacement(of: previousURL)
+        toast.setClipEncoding(snapshot.clipFormat)
+        clipExport = Task(priority: .userInitiated) { [weak self] in
+            var savedURL: URL?
+            var published = false
+            defer {
+                if !published || savedURL != nil { try? FileManager.default.removeItem(at: outputURL) }
+                if !published, let savedURL { try? FileManager.default.removeItem(at: savedURL) }
+                if !Task.isCancelled { self?.clipExport = nil }
+            }
+            do {
+                let clip = try await ClipEncoder.encode(session: session, config: snapshot, to: outputURL, trim: trim)
+                try Task.checkCancellation()
+                if snapshot.saveToDisk {
+                    savedURL = await Task.detached(priority: .userInitiated) {
+                        ScreenshotSaver.saveClip(from: outputURL)
+                    }.value
+                    guard savedURL != nil else { throw ClipError.encodingFailed }
+                }
+                try Task.checkCancellation()
+                guard let self else { return }
+                if let savedURL {
+                    self.config.addRecentFilePath(savedURL.path)
+                } else {
+                    self.temporaryClipExports.append(outputURL)
+                    // Leave the prior export available to recipients that are still reading it.
+                    if self.temporaryClipExports.count > 2 {
+                        try? FileManager.default.removeItem(at: self.temporaryClipExports.removeFirst())
+                    }
+                }
+                let url = savedURL ?? outputURL
+                let copied = self.clipClipboard.copyReplacement(url, ifUnchangedSince: clipboardGeneration)
+                published = true
+                self.showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: trim, copied: copied)
+            } catch {
+                if !Task.isCancelled { self?.toast.setClipEncoding(nil, error: true) }
+            }
+        }
     }
 
     private func performCapture(target: CaptureTarget) {
@@ -238,7 +533,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         Task { [weak self] in
             guard let self else { return }
-            defer { self.isCapturing = false }
+            var ownsCapturingFlag = true
+            defer {
+                if ownsCapturingFlag {
+                    self.isCapturing = false
+                }
+            }
             do {
                 let captureStart = DispatchTime.now().uptimeNanoseconds
                 let shot = try await CaptureEngine.capture(
@@ -280,6 +580,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
                 if snapshot.showPreview {
                     self.lastShot = shot
+                    self.lastCaptureTarget = target
+                    self.lastStyleConfig = snapshot
                     self.lastStyledPNG = styled.pngData
                     self.lastStyledType = styled.mimeType
                     self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
@@ -334,6 +636,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         saveGen: initialSaveGen
                     )
                 }
+
+                ownsCapturingFlag = false
+                self.isCapturing = false
 
                 if canAutoPaste && !targetBundleID.isEmpty {
                     self.activeTargetedPasteCount += 1
@@ -526,6 +831,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             cleanEnabled: cleanEnabled,
             sendLabel: sendLabel,
             hasSavedFile: hasSavedFile,
+            clipFormat: config.clipFormat,
+            fileSizeBytes: hasSavedFile ? Int64(styled.data.count) : nil,
             actions: PreviewToast.Actions(
                 onSelectTheme: { [weak self] newTheme in
                     guard let self else { return }
@@ -636,6 +943,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self, let shot = self.lastShot, let editorSession = self.saveSession else { return }
                     let editorCaptureID = self.captureID
                     let cleanState = self.lastCleanEnabled
+                    let target = self.lastCaptureTarget
                     let trimState = self.lastCaptureTrimEnabled
                     var mutableEditConfig = self.config.snapshot()
                     mutableEditConfig.stripPostUI = false
@@ -678,6 +986,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 return
                             }
                             self.lastShot = editedShot
+                            self.lastCaptureTarget = target
                             // Edited image is already cleaned/trimmed; avoid re-cropping annotations.
                             self.lastCleanEnabled = false
                             self.lastCaptureTrimEnabled = false
@@ -686,15 +995,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         onCancel: { [weak self] in
                             guard let self, self.captureID == editorCaptureID else { return }
                             self.lastShot = shot
+                            self.lastCaptureTarget = target
                             self.lastCleanEnabled = cleanState
                             self.lastCaptureTrimEnabled = trimState
                             self.rerenderLastShot()
                         }
                     )
                 },
+                onLive: lastCaptureTarget == nil ? nil : { [weak self] in
+                    guard let self, let target = self.lastCaptureTarget,
+                          let photoStyle = self.lastStyleConfig else { return }
+                    self.beginClipRecording(target: target, config: self.config.snapshot().withAppearance(of: photoStyle))
+                },
                 onDismiss: { [weak self] in
                     guard let self, self.lastShot != nil else { return }
                     let pending = self.pendingVisionRerender
+                    self.lastCaptureTarget = nil
+                    self.lastStyleConfig = nil
                     self.lastShot = nil
                     self.lastStyledPNG = nil
                     self.lastStyledType = .png
@@ -705,7 +1022,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.isOCRActive = false
                     self.pendingVisionRerender = nil
                     self.renderGeneration += 1
-                    self.toast.dismiss()
                     if let pending {
                         self.enqueueColdDiskCleanupIfNeeded(pending)
                     }
@@ -796,6 +1112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.lastStyledType = styled.mimeType
             self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
 
+            self.lastStyleConfig = snapshot
             let pb = NSPasteboard.general
             let shouldCopy = !isAutomatic || pb.changeCount == self.lastClipboardChangeCount
             if shouldCopy {
@@ -939,6 +1256,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         captureItem.target = self
         menu.addItem(captureItem)
 
+        let recordItem = NSMenuItem(title: "Record Styled Clip…", action: #selector(beginClipSelection), keyEquivalent: "")
+        recordItem.target = self
+        menu.addItem(recordItem)
+
         if config.lastRegionRect != nil {
             let repeatItem = NSMenuItem(
                 title: "Capture Last Region",
@@ -1018,6 +1339,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let formatRoot = NSMenuItem(title: "Format: \(config.exportFormat == .png ? "PNG" : "JPEG")", action: nil, keyEquivalent: "")
         formatRoot.submenu = formatMenu
         menu.addItem(formatRoot)
+
+        let clipFormatMenu = NSMenu()
+        for format in ClipFormat.allCases {
+            let item = NSMenuItem(title: format.title, action: #selector(selectClipFormat(_:)), keyEquivalent: "")
+            item.representedObject = format.rawValue
+            item.state = config.clipFormat == format ? .on : .off
+            item.target = self
+            clipFormatMenu.addItem(item)
+        }
+        let clipFormatRoot = NSMenuItem(title: "Clip Format", action: nil, keyEquivalent: "")
+        clipFormatRoot.submenu = clipFormatMenu
+        menu.addItem(clipFormatRoot)
 
         menu.addItem(.separator())
 
@@ -1214,8 +1547,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func selectClipFormat(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let format = ClipFormat(rawValue: raw) else { return }
+        if overlay.isActive {
+            overlay.setClipFormat(format)
+        } else {
+            setClipFormat(format)
+        }
+    }
+
+    private func setClipFormat(_ format: ClipFormat) {
+        if config.clipFormat != format { config.clipFormat = format }
+        toast.setClipFormat(format)
+    }
+
     @objc private func captureLastRegion() {
-        guard !isCapturing, let rect = config.lastRegionRect else { return }
+        guard !isCapturing, !overlay.isActive, let rect = config.lastRegionRect else { return }
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
             return

@@ -63,6 +63,8 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.shotsnap.app.pli
 | **Hover pill** | Pause 5 s auto-dismiss; switch 6 themes or **Clean / Raw** live |
 | **`OCR` / `Pin` / `Edit` / `Finder`** | Copy EN/RU text / Float on top / Pixelate & arrows / Reveal file |
 
+**Record a clip:** Press `⌘⇧2`, tap `G`, and select the area. Press `Space` to stop or `Esc` to cancel. The clip preview shows its dimensions and file size. Use **Trim** to set the start and end, pick a theme, or export to the other format without re-recording. Each export is a new file and is copied to the clipboard.
+
 **Automation:** `open "shotsnap://capture?theme=ocean&ratio=16:9&clean=1"`
 
 ---
