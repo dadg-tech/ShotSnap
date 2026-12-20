@@ -269,15 +269,19 @@ final class ClipRecorder {
 
     private let target: CaptureTarget
     private let config: StyleConfig
+    private let spoolByteLimit: Int
     private var stream: SCStream?
     private var output: ClipStreamOutput?
 
-    init(target: CaptureTarget, config: StyleConfig) {
+    init(target: CaptureTarget, config: StyleConfig, spoolByteLimit: Int = RawClipSpool.defaultByteLimit) {
         self.target = target
         self.config = config
+        self.spoolByteLimit = spoolByteLimit
     }
 
-    func start(onFailure: @escaping @Sendable (Error) -> Void) async throws {
+    func start(onStorageLimit: @escaping @Sendable () -> Void = {},
+               onFailure: @escaping @Sendable (Error) -> Void) async throws {
+        try Task.checkCancellation()
         let (filter, settings, scale) = try await CaptureEngine.captureSettings(
             target: target, includeCursor: config.includeCursor, excludeOwnWindow: true
         )
@@ -296,8 +300,8 @@ final class ClipRecorder {
         }
         let output = ClipStreamOutput(
             directory: directory, config: config, scale: scale, cropWindowContent: cropWindowContent,
-            colorSpaceName: settings.colorSpaceName,
-            onFailure: onFailure
+            colorSpaceName: settings.colorSpaceName, spoolByteLimit: spoolByteLimit,
+            onStorageLimit: onStorageLimit, onFailure: onFailure
         )
         let stream = SCStream(filter: filter, configuration: settings, delegate: output)
         try stream.addStreamOutput(output, type: .screen, sampleHandlerQueue: output.queue)
@@ -345,6 +349,7 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
     private let scale: CGFloat
     private let cropWindowContent: Bool
     private let colorSpaceName: CFString
+    private let onStorageLimit: @Sendable () -> Void
     private let onFailure: @Sendable (Error) -> Void
     private let spool: RawClipSpool
     private var firstPTS: CMTime?
@@ -354,14 +359,17 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
     private var closed = false
 
     init(directory: URL, config: StyleConfig, scale: CGFloat, cropWindowContent: Bool, colorSpaceName: CFString,
+         spoolByteLimit: Int, onStorageLimit: @escaping @Sendable () -> Void,
          onFailure: @escaping @Sendable (Error) -> Void) {
         (initialFrame, initialFrameContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.config = config
         self.scale = scale
         self.cropWindowContent = cropWindowContent
         self.colorSpaceName = colorSpaceName
+        self.onStorageLimit = onStorageLimit
         self.onFailure = onFailure
-        spool = RawClipSpool(directory: directory.appendingPathComponent("\(UUID().uuidString).frames"))
+        spool = RawClipSpool(directory: directory.appendingPathComponent("\(UUID().uuidString).frames"),
+                             byteLimit: spoolByteLimit)
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
@@ -404,8 +412,13 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
                 guard let base = CVPixelBufferGetBaseAddress(buffer) else { throw ClipError.encodingFailed }
                 let stride = CVPixelBufferGetBytesPerRow(buffer)
                 let origin = base.advanced(by: Int(activeRect.minY) * stride + Int(activeRect.minX) * 4)
-                try spool.append(bgra: origin, bytesPerRow: stride, width: Int(activeRect.width),
-                                 height: Int(activeRect.height), time: time.seconds)
+                guard try spool.append(bgra: origin, bytesPerRow: stride, width: Int(activeRect.width),
+                                       height: Int(activeRect.height), time: time.seconds) else {
+                    guard lastTime.isValid else { throw ClipError.noFrames }
+                    closed = true
+                    onStorageLimit()
+                    return
+                }
                 if !lastTime.isValid {
                     initialFrameContinuation.yield(())
                     initialFrameContinuation.finish()
@@ -512,7 +525,12 @@ final class ClipSession: Sendable {
 // Mutable writer used only on the sample queue. Each file has two little-endian
 // UInt32 dimensions followed by an LZ4 block or, if compression didn't shrink it, raw BGRA.
 final class RawClipSpool {
+    static let defaultByteLimit = 512 * 1024 * 1024
+    private static let exportReserve = 512 * 1024 * 1024
+
     private let directory: URL
+    private let byteLimit: Int
+    private var writtenBytes = 0
     private var frameTimes: [Double] = []
     private var previousWidth = 0, previousHeight = 0
     private var previous = Data()
@@ -522,11 +540,15 @@ final class RawClipSpool {
         byteCount: compression_encode_scratch_buffer_size(COMPRESSION_LZ4), alignment: 64
     )
 
-    init(directory: URL) { self.directory = directory }
+    init(directory: URL, byteLimit: Int = defaultByteLimit) {
+        self.directory = directory
+        self.byteLimit = byteLimit
+    }
 
     deinit { scratch.deallocate() }
 
-    func append(bgra: UnsafeRawPointer, bytesPerRow: Int, width: Int, height: Int, time: Double) throws {
+    @discardableResult
+    func append(bgra: UnsafeRawPointer, bytesPerRow: Int, width: Int, height: Int, time: Double) throws -> Bool {
         let rowSize = width * 4
         let length = rowSize * height
         if raw.count != length { raw = Data(count: length) }
@@ -540,10 +562,7 @@ final class RawClipSpool {
                 }
             }
         }
-        guard width != previousWidth || height != previousHeight || raw != previous else { return }
-        if frameTimes.isEmpty {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
-        }
+        guard width != previousWidth || height != previousHeight || raw != previous else { return true }
 
         if compressed.count != length + 8 { compressed = Data(count: length + 8) }
         let encodedSize = compressed.withUnsafeMutableBytes { destination in
@@ -560,11 +579,23 @@ final class RawClipSpool {
                 return size
             }
         }
-        try compressed.prefix(encodedSize + 8).write(to: Self.frameURL(in: directory, index: frameTimes.count))
+        let frameBytes = encodedSize + 8
+        guard frameBytes <= byteLimit - writtenBytes else { return false }
+        let volume = directory.deletingLastPathComponent()
+        if let available = try? volume.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+           available < Self.exportReserve + frameBytes {
+            return false
+        }
+        if frameTimes.isEmpty {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        }
+        try compressed.prefix(frameBytes).write(to: Self.frameURL(in: directory, index: frameTimes.count))
+        writtenBytes += frameBytes
         frameTimes.append(time)
         previousWidth = width
         previousHeight = height
         swap(&previous, &raw)
+        return true
     }
 
     func session(duration: TimeInterval, scaleFactor: CGFloat, config: StyleConfig, colorSpaceName: CFString) -> ClipSession {

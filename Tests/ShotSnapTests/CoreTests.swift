@@ -398,6 +398,77 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(centiseconds, 111)
     }
 
+    func testPhotoClipUsesCurrentDeliveryPreferencesAndKeepsPhotoAppearance() {
+        var photo = styleConfig
+        photo.theme = .ocean
+        photo.padding = .compact
+        photo.aspectRatio = .portrait4x5
+        photo.stripPostUI = true
+        photo.autoPaste = true
+        photo.pasteTargetBundleID = "test.old"
+        photo.pasteTargetName = "Old"
+        var current = styleConfig
+        current.theme = .sunset
+        current.autoPaste = false
+        current.pasteTargetBundleID = "test.new"
+        current.pasteTargetName = "New"
+        current.saveToDisk = false
+        current.showPreview = false
+        current.clipFormat = .mp4
+
+        let clip = current.withAppearance(of: photo)
+        XCTAssertEqual(clip.theme, .ocean)
+        XCTAssertEqual(clip.padding, .compact)
+        XCTAssertEqual(clip.aspectRatio, .portrait4x5)
+        XCTAssertTrue(clip.stripPostUI)
+        XCTAssertFalse(clip.autoPaste)
+        XCTAssertEqual(clip.pasteTargetBundleID, "test.new")
+        XCTAssertEqual(clip.pasteTargetName, "New")
+        XCTAssertFalse(clip.saveToDisk)
+        XCTAssertFalse(clip.showPreview)
+        XCTAssertEqual(clip.clipFormat, .mp4)
+    }
+
+    func testClipSpoolStopsBeforeExceedingItsBudgetAndExportsStoredFrames() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let width = 64, height = 48
+        let byteLimit = width * height * 4 + 8
+        let directory = root.appendingPathComponent("frames")
+        let spool = RawClipSpool(directory: directory, byteLimit: byteLimit)
+        var value: UInt32 = 1
+        let pixels = (0..<(width * height)).map { _ in
+            value ^= value << 13
+            value ^= value >> 17
+            value ^= value << 5
+            return value | 0xff000000
+        }
+        for (time, frame, accepted) in [(0.0, pixels, true), (0.1, pixels, true),
+                                        (0.2, pixels.map { ~$0 | 0xff000000 }, false)] {
+            let stored = try frame.withUnsafeBytes {
+                try spool.append(bgra: XCTUnwrap($0.baseAddress), bytesPerRow: width * 4,
+                                 width: width, height: height, time: time)
+            }
+            XCTAssertEqual(stored, accepted, "frame at \(time)")
+        }
+        let frames = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])
+        let bytes = try frames.reduce(0) { try $0 + ($1.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) }
+        XCTAssertLessThanOrEqual(bytes, byteLimit)
+        var style = styleConfig
+        style.clipFormat = .gif
+        style.stripPostUI = false
+        style.autoTrimMargins = false
+        let session = spool.session(duration: 0.2, scaleFactor: 1, config: style, colorSpaceName: CGColorSpace.sRGB)
+        let clip = try await ClipEncoder.encode(session: session, config: style, to: session.exportURL(format: .gif))
+        let gif = try XCTUnwrap(CGImageSourceCreateWithURL(clip.url as CFURL, nil))
+        XCTAssertEqual(CGImageSourceGetCount(gif), 1)
+        let metadata = CGImageSourceCopyPropertiesAtIndex(gif, 0, nil) as? [String: Any]
+        let properties = metadata?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
+        XCTAssertEqual(try XCTUnwrap(properties?[kCGImagePropertyGIFUnclampedDelayTime as String] as? Double),
+                       0.2, accuracy: 0.001)
+    }
+
     func testClipSessionSpoolRoundTripAndThemeAndFormatReexport() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -408,10 +479,10 @@ final class CoreTests: XCTestCase {
         var bgra = Data(repeating: 0, count: stride * height)
         for (index, time) in [0.0, 0.08, 0.16].enumerated() {
             if index == 2 { bgra[2] = 255 }
-            try bgra.withUnsafeBytes {
+            XCTAssertTrue(try bgra.withUnsafeBytes {
                 try spool.append(bgra: XCTUnwrap($0.baseAddress), bytesPerRow: stride,
                                  width: width, height: height, time: time)
-            }
+            })
         }
         var style = styleConfig
         style.padding = .compact
@@ -450,10 +521,10 @@ final class CoreTests: XCTestCase {
         let colors: [UInt32] = [0xffff0000, 0xff00ff00, 0xff0000ff, 0xff000000]
         let times = [0.0, 0.2, 0.4, 0.6]
         for (color, time) in zip(colors, times) {
-            try Array(repeating: color, count: width * height).withUnsafeBytes {
+            XCTAssertTrue(try Array(repeating: color, count: width * height).withUnsafeBytes {
                 try spool.append(bgra: XCTUnwrap($0.baseAddress), bytesPerRow: width * 4,
                                  width: width, height: height, time: time)
-            }
+            })
         }
         var style = styleConfig
         style.stripPostUI = false

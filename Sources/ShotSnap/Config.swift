@@ -189,6 +189,18 @@ struct StyleConfig: Sendable {
     var stripPostUI: Bool
     var pasteTargetBundleID: String
     var pasteTargetName: String
+
+    func withAppearance(of photo: StyleConfig) -> Self {
+        var style = self
+        style.theme = photo.theme
+        style.padding = photo.padding
+        style.aspectRatio = photo.aspectRatio
+        style.cornerRadius = photo.cornerRadius
+        style.outerRadius = photo.outerRadius
+        style.autoTrimMargins = photo.autoTrimMargins
+        style.stripPostUI = photo.stripPostUI
+        return style
+    }
 }
 
 @MainActor

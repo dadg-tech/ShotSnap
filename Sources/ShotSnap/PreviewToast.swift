@@ -693,10 +693,15 @@ private final class ToastContentView: NSView, NSDraggingSource {
         cleanButton.isEnabled = !isEncodingClip
         liveButton.isEnabled = !isEncodingClip
         trimButton.isEnabled = !isEncodingClip
+        copyButton.isEnabled = !isEncodingClip
+        sendButton.isEnabled = !isEncodingClip
+        revealButton.isEnabled = hasSavedFile && !isEncodingClip
+        thumbMouseDownPoint = nil
+        window?.invalidateCursorRects(for: self)
         if let format {
             statusLabel.stringValue = "Encoding \(format.rawValue.uppercased())…"
         } else {
-            statusLabel.stringValue = error ? "Clip export failed" : statusText
+            statusLabel.stringValue = error ? "Export failed • Previous clip shown" : statusText
         }
     }
 
@@ -783,7 +788,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     override func resetCursorRects() {
-        addCursorRect(thumbContainer.frame, cursor: .pointingHand)
+        if !isEncodingClip { addCursorRect(thumbContainer.frame, cursor: .pointingHand) }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -796,7 +801,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
-        if thumbContainer.frame.contains(loc) {
+        if !isEncodingClip && thumbContainer.frame.contains(loc) {
             thumbMouseDownPoint = loc
             didStartThumbDrag = false
         } else {

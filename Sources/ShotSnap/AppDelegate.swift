@@ -32,7 +32,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var recorder: ClipRecorder?
     private var recordingConfig: StyleConfig?
     private var recordingStartup: Task<Void, Never>?
-    private var stopAfterStartup = false
     private var recordingTimeout: Task<Void, Never>?
     private var recordingOnlyTap = false
     private var lastCaptureTarget: CaptureTarget?
@@ -285,23 +284,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         recordingStartup = Task { [weak self, recorder] in
             do {
-                try await recorder.start { [weak self, weak recorder] _ in
+                try await recorder.start(onStorageLimit: { [weak self, weak recorder] in
+                    Task { @MainActor [weak self, weak recorder] in
+                        guard let self, let recorder, self.recorder === recorder else { return }
+                        self.stopRecording(cancelled: false, storageLimited: true)
+                    }
+                }, onFailure: { [weak self, weak recorder] _ in
                     Task { @MainActor [weak self, weak recorder] in
                         guard let self, let recorder, self.recorder === recorder else { return }
                         NSSound.beep()
                         self.stopRecording(cancelled: true)
                     }
-                }
-                guard let self, self.recorder === recorder else {
-                    _ = try? await recorder.stop(cancelled: true)
-                    return
-                }
+                })
+                guard let self, self.recorder === recorder else { return }
                 recordingStartup = nil
                 recordingTimeout?.cancel()
-                if stopAfterStartup {
-                    stopRecording(cancelled: false)
-                    return
-                }
                 recordingTimeout = Task { [weak self] in
                     do { try await Task.sleep(for: .seconds(ClipRecorder.limit)) } catch { return }
                     self?.stopRecording(cancelled: false)
@@ -326,19 +323,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func stopRecording(cancelled: Bool) {
+    private func stopRecording(cancelled: Bool, storageLimited: Bool = false) {
         guard let recorder, let snapshot = recordingConfig else { return }
-        if recordingStartup != nil {
-            if cancelled {
-                resetRecording()
-            } else {
-                stopAfterStartup = true
-                recordingHUD.showEncoding(format: snapshot.clipFormat)
-            }
+        if recordingStartup != nil && !storageLimited {
+            resetRecording()
             return
         }
+        recordingStartup = nil
         if cancelled { recordingHUD.dismiss() }
-        else if !stopAfterStartup { recordingHUD.showEncoding(format: snapshot.clipFormat) }
+        else { recordingHUD.showEncoding(format: snapshot.clipFormat) }
         hotkey.setRecording(false)
         self.recorder = nil
         recordingTimeout?.cancel()
@@ -347,7 +340,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             defer { resetRecording() }
             do {
                 if let clip = try await recorder.stop(cancelled: cancelled) {
-                    await presentRecordedClip(clip, config: snapshot)
+                    await presentRecordedClip(clip, config: snapshot, storageLimited: storageLimited)
                 }
             } catch {
                 NSSound.beep()
@@ -376,11 +369,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recorder = nil
         recordingStartup?.cancel()
         recordingStartup = nil
-        stopAfterStartup = false
         isCapturing = false
     }
 
-    private func presentRecordedClip(_ clip: RecordedClip, config snapshot: StyleConfig) async {
+    private func presentRecordedClip(_ clip: RecordedClip, config snapshot: StyleConfig, storageLimited: Bool) async {
         let savedURL = snapshot.saveToDisk ? await Task.detached(priority: .userInitiated) {
             ScreenshotSaver.saveClip(from: clip.url)
         }.value : nil
@@ -402,13 +394,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         guard snapshot.showPreview else { return }
-        showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: nil)
+        showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: nil,
+                        storageLimited: storageLimited)
     }
 
     private func showClipPreview(_ clip: RecordedClip, at url: URL, saved: Bool, config snapshot: StyleConfig,
-                                 trim: ClosedRange<TimeInterval>?) {
+                                 trim: ClosedRange<TimeInterval>?, storageLimited: Bool = false) {
         let session = clip.session
-        let label = saved ? "Clip Saved & Copied" : "Clip Copied"
+        let label = if storageLimited { "Storage limit • Clip copied" }
+                    else { saved ? "Clip Saved & Copied" : "Clip Copied" }
         let status = String(format: "%@ • %.1f s (%@)", label, clip.duration, clip.format.rawValue.uppercased())
         toast.show(
             pngData: clip.pngData, width: clip.pixelWidth, height: clip.pixelHeight,
@@ -1010,9 +1004,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 },
                 onLive: lastCaptureTarget == nil ? nil : { [weak self] in
                     guard let self, let target = self.lastCaptureTarget,
-                          var snapshot = self.lastStyleConfig else { return }
-                    snapshot.clipFormat = self.config.clipFormat
-                    self.beginClipRecording(target: target, config: snapshot)
+                          let photoStyle = self.lastStyleConfig else { return }
+                    self.beginClipRecording(target: target, config: self.config.snapshot().withAppearance(of: photoStyle))
                 },
                 onDismiss: { [weak self] in
                     guard let self, self.lastShot != nil else { return }
