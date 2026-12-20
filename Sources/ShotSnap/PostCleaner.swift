@@ -181,13 +181,39 @@ enum PostCleaner {
                 return 0
             }
 
-            let top = 2..<edgeDepth
-            let bottom = (h - edgeDepth)..<(h - 2)
+            func reachesEdge(_ band: Range<Int>, sign: Int) -> Bool {
+                var hits = 0
+                for y in band where polarity(at: y) == sign { hits += 1 }
+                return hits * 4 >= band.count * 3
+            }
+
             for sign in [-1, 1] {
-                guard top.filter({ polarity(at: $0) == sign }).count * 4 >= top.count * 3,
-                      bottom.filter({ polarity(at: $0) == sign }).count * 4 >= bottom.count * 3 else { continue }
-                let hits = stride(from: 0, to: h, by: rowStep).filter { polarity(at: $0) == sign }.count
-                if hits * 100 >= sampledRows * 88 { return true }
+                let reachesTop = reachesEdge(2..<edgeDepth, sign: sign)
+                let reachesBottom = reachesEdge((h - edgeDepth)..<(h - 2), sign: sign)
+                guard reachesTop || reachesBottom else { continue }
+
+                var hits = 0
+                var first = h
+                var last = 0
+                for y in stride(from: 0, to: h, by: rowStep) where polarity(at: y) == sign {
+                    if hits == 0 { first = y }
+                    last = y
+                    hits += 1
+                }
+                guard hits * 100 >= sampledRows * 88 else { continue }
+
+                func isBackground(_ rows: StrideTo<Int>, nextTo line: Int) -> Bool {
+                    let background = (lum(x - 2, line) + lum(x + 2, line)) / 2
+                    return rows.allSatisfy { abs(lum(x, $0) - background) <= 8 }
+                }
+
+                // A header can interrupt a divider on one edge; an avatar cannot.
+                if reachesTop && (reachesBottom || isBackground(stride(from: last + rowStep, to: h, by: rowStep), nextTo: last)) {
+                    return true
+                }
+                if reachesBottom && isBackground(stride(from: 0, to: first, by: rowStep), nextTo: first) {
+                    return true
+                }
             }
             return false
         }

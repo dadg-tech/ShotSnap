@@ -88,12 +88,14 @@ enum CaptureEngine {
         CGDisplayCopyColorSpace(displayID).isWideGamutRGB ? CGColorSpace.displayP3 : CGColorSpace.sRGB
     }
 
+    @MainActor
     static func capture(target: CaptureTarget, includeCursor: Bool) async throws -> CapturedShot {
         let (filter, configuration, scale) = try await captureSettings(target: target, includeCursor: includeCursor)
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
         return CapturedShot(image: image, scaleFactor: scale)
     }
 
+    @MainActor
     static func captureSettings(
         target: CaptureTarget, includeCursor: Bool, excludeOwnWindow: Bool = false
     ) async throws -> (SCContentFilter, SCStreamConfiguration, CGFloat) {

@@ -184,6 +184,31 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    func testSidebarCropAllowsOneHeaderGapButNotAConnectorEndingAtAnAvatar() throws {
+        for darkMode in [false, true] {
+            for gap in [16, 36] {
+                for gapAtTop in [false, true] {
+                    for avatar in [false, true] {
+                        let image = try makeImage(width: 640, height: 400) { context in
+                            context.setFillColor(gray: darkMode ? 0.04 : 0.98, alpha: 1)
+                            context.fill(CGRect(x: 0, y: 0, width: 640, height: 400))
+                            context.setFillColor(gray: darkMode ? 0.20 : 0.86, alpha: 1)
+                            let x = avatar ? 126 : 54
+                            context.fill(CGRect(x: x, y: gapAtTop ? 0 : gap, width: 1, height: 400 - gap))
+                            if avatar {
+                                context.setFillColor(red: 0.1, green: 0.3, blue: 0.73, alpha: 1)
+                                context.fillEllipse(in: CGRect(x: x - 20, y: gapAtTop ? 400 - gap : gap - 40,
+                                                               width: 41, height: 40))
+                            }
+                        }
+                        let label = "dark=\(darkMode), gap=\(gap), top=\(gapAtTop), avatar=\(avatar)"
+                        XCTAssertEqual(PostCleaner.cropSidebarDividers(from: image).width, avatar ? 640 : 583, label)
+                    }
+                }
+            }
+        }
+    }
+
     @MainActor
     func testClipFormatPersistsAndDefaultsToGIF() throws {
         let name = "ShotSnapTests.\(UUID().uuidString)"
