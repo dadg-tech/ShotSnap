@@ -1,0 +1,156 @@
+import Foundation
+
+enum BackgroundTheme: String, CaseIterable, Sendable {
+    case clean
+    case graphite
+    case ocean
+    case sunset
+    case aurora
+    case light
+
+    var title: String {
+        switch self {
+        case .clean: return "Clean (Shadow Only)"
+        case .graphite: return "Graphite"
+        case .ocean: return "Ocean"
+        case .sunset: return "Sunset"
+        case .aurora: return "Aurora"
+        case .light: return "Minimal Light"
+        }
+    }
+
+    var isTransparent: Bool { self == .clean }
+
+    var gradientColors: (start: (CGFloat, CGFloat, CGFloat), end: (CGFloat, CGFloat, CGFloat)) {
+        switch self {
+        case .clean:
+            return ((0, 0, 0), (0, 0, 0))
+        case .graphite:
+            return ((0.13, 0.14, 0.17), (0.05, 0.06, 0.08))
+        case .ocean:
+            return ((0.09, 0.25, 0.48), (0.04, 0.56, 0.62))
+        case .sunset:
+            return ((0.96, 0.44, 0.34), (0.58, 0.22, 0.56))
+        case .aurora:
+            return ((0.16, 0.11, 0.38), (0.10, 0.64, 0.52))
+        case .light:
+            return ((0.96, 0.96, 0.98), (0.87, 0.89, 0.93))
+        }
+    }
+
+    var borderIsLight: Bool {
+        switch self {
+        case .clean, .light: return false
+        case .graphite, .ocean, .sunset, .aurora: return true
+        }
+    }
+}
+
+enum PaddingPreset: Int, CaseIterable, Sendable {
+    case none = 0
+    case compact = 24
+    case balanced = 48
+    case spacious = 72
+
+    var title: String {
+        switch self {
+        case .none: return "None (0 pt)"
+        case .compact: return "Compact (24 pt)"
+        case .balanced: return "Balanced (48 pt)"
+        case .spacious: return "Spacious (72 pt)"
+        }
+    }
+}
+
+struct StyleConfig: Sendable {
+    var theme: BackgroundTheme
+    var padding: PaddingPreset
+    var cornerRadius: CGFloat
+    var outerRadius: CGFloat
+    var includeCursor: Bool
+    var autoPaste: Bool
+    var showPreview: Bool
+    var interceptShortcut: Bool
+}
+
+@MainActor
+final class ConfigStore {
+    static let shared = ConfigStore()
+
+    private let defaults = UserDefaults.standard
+
+    private enum Key {
+        static let theme = "shotsnap.theme"
+        static let padding = "shotsnap.padding"
+        static let cornerRadius = "shotsnap.cornerRadius"
+        static let includeCursor = "shotsnap.includeCursor"
+        static let autoPaste = "shotsnap.autoPaste"
+        static let showPreview = "shotsnap.showPreview"
+        static let interceptShortcut = "shotsnap.interceptShortcut"
+    }
+
+    var theme: BackgroundTheme {
+        get {
+            defaults.string(forKey: Key.theme).flatMap(BackgroundTheme.init(rawValue:)) ?? .ocean
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.theme) }
+    }
+
+    var padding: PaddingPreset {
+        get {
+            if defaults.object(forKey: Key.padding) == nil { return .balanced }
+            return PaddingPreset(rawValue: defaults.integer(forKey: Key.padding)) ?? .balanced
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.padding) }
+    }
+
+    var cornerRadius: CGFloat {
+        get {
+            if defaults.object(forKey: Key.cornerRadius) == nil { return 12 }
+            return CGFloat(defaults.double(forKey: Key.cornerRadius))
+        }
+        set { defaults.set(Double(newValue), forKey: Key.cornerRadius) }
+    }
+
+    var includeCursor: Bool {
+        get { defaults.bool(forKey: Key.includeCursor) }
+        set { defaults.set(newValue, forKey: Key.includeCursor) }
+    }
+
+    var autoPaste: Bool {
+        get {
+            if defaults.object(forKey: Key.autoPaste) == nil { return true }
+            return defaults.bool(forKey: Key.autoPaste)
+        }
+        set { defaults.set(newValue, forKey: Key.autoPaste) }
+    }
+
+    var showPreview: Bool {
+        get {
+            if defaults.object(forKey: Key.showPreview) == nil { return true }
+            return defaults.bool(forKey: Key.showPreview)
+        }
+        set { defaults.set(newValue, forKey: Key.showPreview) }
+    }
+
+    var interceptShortcut: Bool {
+        get {
+            if defaults.object(forKey: Key.interceptShortcut) == nil { return true }
+            return defaults.bool(forKey: Key.interceptShortcut)
+        }
+        set { defaults.set(newValue, forKey: Key.interceptShortcut) }
+    }
+
+    func snapshot() -> StyleConfig {
+        StyleConfig(
+            theme: theme,
+            padding: padding,
+            cornerRadius: cornerRadius,
+            outerRadius: 16,
+            includeCursor: includeCursor,
+            autoPaste: autoPaste,
+            showPreview: showPreview,
+            interceptShortcut: interceptShortcut
+        )
+    }
+}

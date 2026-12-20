@@ -1,0 +1,163 @@
+import ApplicationServices
+import Carbon.HIToolbox
+import CoreGraphics
+import Foundation
+
+/// Ultra-low-overhead global key monitor using a single session CGEventTap.
+/// Non-matching keystrokes exit in ~nanoseconds with zero allocations.
+final class HotkeyMonitor: @unchecked Sendable {
+    var onTriggerCapture: (@Sendable () -> Void)?
+    var onCancelCapture: (@Sendable () -> Void)?
+    var onToggleWindowMode: (@Sendable () -> Void)?
+
+    private var eventTap: CFMachPort?
+    private var runLoopSource: CFRunLoopSource?
+
+    // Atomic flags read on the event tap thread without locking.
+    private var _isEnabled: Bool = true
+    private var _isCaptureActive: Bool = false
+    private let lock = os_unfair_lock_t.allocate(capacity: 1)
+
+    init() {
+        lock.initialize(to: os_unfair_lock())
+    }
+
+    deinit {
+        stop()
+        lock.deinitialize(count: 1)
+        lock.deallocate()
+    }
+
+    var isEnabled: Bool {
+        get {
+            os_unfair_lock_lock(lock)
+            defer { os_unfair_lock_unlock(lock) }
+            return _isEnabled
+        }
+        set {
+            os_unfair_lock_lock(lock)
+            _isEnabled = newValue
+            os_unfair_lock_unlock(lock)
+        }
+    }
+
+    var isCaptureActive: Bool {
+        get {
+            os_unfair_lock_lock(lock)
+            defer { os_unfair_lock_unlock(lock) }
+            return _isCaptureActive
+        }
+        set {
+            os_unfair_lock_lock(lock)
+            _isCaptureActive = newValue
+            os_unfair_lock_unlock(lock)
+        }
+    }
+
+    var isRunning: Bool { eventTap != nil }
+
+    @discardableResult
+    func start() -> Bool {
+        if eventTap != nil { return true }
+
+        let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue)
+        let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: { _, type, event, refcon -> Unmanaged<CGEvent>? in
+                guard let refcon else { return Unmanaged.passUnretained(event) }
+                let monitor = Unmanaged<HotkeyMonitor>.fromOpaque(refcon).takeUnretainedValue()
+                return monitor.handle(type: type, event: event)
+            },
+            userInfo: selfPtr
+        ) else {
+            return false
+        }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+
+        eventTap = tap
+        runLoopSource = source
+        return true
+    }
+
+    func stop() {
+        if let source = runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            runLoopSource = nil
+        }
+        if let tap = eventTap {
+            CFMachPortInvalidate(tap)
+            eventTap = nil
+        }
+    }
+
+    private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap = eventTap {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard type == .keyDown else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        // Ignore auto-repeat for hotkey / toggle.
+        if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
+
+        os_unfair_lock_lock(lock)
+        let active = _isCaptureActive
+        let enabled = _isEnabled
+        os_unfair_lock_unlock(lock)
+
+        if active {
+            if keyCode == kVK_Escape {
+                onCancelCapture?()
+                return nil
+            }
+            if keyCode == kVK_Space {
+                onToggleWindowMode?()
+                return nil
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        guard enabled, keyCode == kVK_ANSI_4 else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        let relevantMask: CGEventFlags = [.maskCommand, .maskShift, .maskControl, .maskAlternate]
+        let flags = event.flags.intersection(relevantMask)
+        if flags == [.maskCommand, .maskShift] {
+            onTriggerCapture?()
+            return nil
+        }
+
+        return Unmanaged.passUnretained(event)
+    }
+
+    /// Synthesizes ⌘V into the currently focused app (zero focus bounce needed).
+    static func postPasteCommand() {
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
+            return
+        }
+        down.flags = .maskCommand
+        up.flags = .maskCommand
+        down.post(tap: .cghidEventTap)
+        up.post(tap: .cghidEventTap)
+    }
+}
