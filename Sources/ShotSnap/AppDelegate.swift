@@ -11,6 +11,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let toast = PreviewToast()
     private var isCapturing = false
     private var permissionPollTimer: Timer?
+    // Retained ONLY while the interactive preview pill is visible; cleared immediately on dismiss.
+    private var lastShot: CapturedShot?
+    private var lastStyledPNG: Data?
+    private var lastCleanEnabled: Bool = true
+    private var renderGeneration: Int = 0
 
     private static let knownChatApps: [(name: String, bundleID: String)] = [
         ("Telegram", "ru.keepcoder.Telegram"),
@@ -55,7 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupCallbacks() {
-        hotkey.isEnabled = config.interceptShortcut
+        hotkey.configure(preset: config.hotkeyPreset)
 
         hotkey.onTriggerCapture = { [weak self] in
             Task { @MainActor [weak self] in
@@ -91,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         icon?.isTemplate = true
         button.image = icon
         button.toolTip = ready
-            ? "ShotSnap — ⌘⇧4 active"
+            ? "ShotSnap — \(config.hotkeyPreset.shortLabel) active"
             : "ShotSnap — click to finish permissions"
     }
 
@@ -100,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updateStatusIcon()
             return
         }
-        hotkey.isEnabled = config.interceptShortcut
+        hotkey.configure(preset: config.hotkeyPreset)
         if hotkey.start() {
             stopPermissionPolling()
         }
@@ -129,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func beginCapture() {
+        renderGeneration += 1
         guard !isCapturing, !overlay.isActive else { return }
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
@@ -196,11 +202,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
                 if snapshot.showPreview {
                     await MainActor.run { [weak self] in
-                        self?.toast.show(
-                            pngData: styled.pngData,
-                            width: styled.pixelWidth,
-                            height: styled.pixelHeight,
-                            statusText: statusText
+                        guard let self else { return }
+                        self.lastShot = shot
+                        self.lastStyledPNG = styled.pngData
+                        self.lastCleanEnabled = snapshot.stripPostUI
+                        self.presentPreviewToast(
+                            styled: styled,
+                            statusText: statusText,
+                            theme: snapshot.theme,
+                            cleanEnabled: snapshot.stripPostUI
                         )
                     }
                 }
@@ -208,6 +218,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 await MainActor.run {
                     NSSound.beep()
                 }
+            }
+        }
+    }
+
+    private func presentPreviewToast(
+        styled: ImageStyler.StyledResult,
+        statusText: String,
+        theme: BackgroundTheme,
+        cleanEnabled: Bool
+    ) {
+        let sendLabel = config.pasteTargetName.isEmpty ? "Paste" : "Send → \(config.pasteTargetName)"
+        toast.show(
+            pngData: styled.pngData,
+            width: styled.pixelWidth,
+            height: styled.pixelHeight,
+            statusText: statusText,
+            currentTheme: theme,
+            cleanEnabled: cleanEnabled,
+            sendLabel: sendLabel,
+            actions: PreviewToast.Actions(
+                onSelectTheme: { [weak self] newTheme in
+                    guard let self else { return }
+                    self.config.theme = newTheme
+                    self.rerenderLastShot()
+                },
+                onToggleClean: { [weak self] in
+                    guard let self else { return }
+                    self.lastCleanEnabled.toggle()
+                    self.config.stripPostUI = self.lastCleanEnabled
+                    self.rerenderLastShot()
+                },
+                onSend: { [weak self] in
+                    guard let self, let data = self.lastStyledPNG else { return }
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setData(data, forType: .png)
+                    let targetID = self.config.pasteTargetBundleID
+                    Task { @MainActor in
+                        if targetID.isEmpty {
+                            HotkeyMonitor.postPasteCommand()
+                        } else {
+                            _ = await Self.activateAndPaste(bundleID: targetID)
+                        }
+                    }
+                },
+                onCopy: { [weak self] in
+                    guard let self, let data = self.lastStyledPNG else { return }
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setData(data, forType: .png)
+                },
+                onDismiss: { [weak self] in
+                    guard let self, self.lastShot != nil else { return }
+                    self.lastShot = nil
+                    self.lastStyledPNG = nil
+                    self.renderGeneration += 1
+                    self.toast.dismiss()
+                }
+            )
+        )
+    }
+
+    private func rerenderLastShot() {
+        renderGeneration += 1
+        guard let shot = lastShot else { return }
+        let gen = renderGeneration
+        var mutableSnapshot = config.snapshot()
+        mutableSnapshot.stripPostUI = lastCleanEnabled
+        mutableSnapshot.autoTrimMargins = lastCleanEnabled
+        let snapshot = mutableSnapshot
+        let t0 = DispatchTime.now().uptimeNanoseconds
+
+        Task { [weak self] in
+            let styled = await Task.detached(priority: .userInitiated) {
+                ImageStyler.styleAndEncode(
+                    image: shot.image,
+                    scaleFactor: shot.scaleFactor,
+                    config: snapshot
+                )
+            }.value
+            guard let styled else { return }
+            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
+
+            await MainActor.run { [weak self] in
+                guard let self, self.renderGeneration == gen, self.lastShot != nil else { return }
+                self.lastStyledPNG = styled.pngData
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setData(styled.pngData, forType: .png)
+                let label = self.lastCleanEnabled ? "Cleaned & Copied" : "Raw & Copied"
+                self.presentPreviewToast(
+                    styled: styled,
+                    statusText: String(format: "%@ • %.0f ms", label, ms),
+                    theme: snapshot.theme,
+                    cleanEnabled: self.lastCleanEnabled
+                )
             }
         }
     }
@@ -297,19 +403,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let hasScreenNow = CGPreflightScreenCaptureAccess()
         let hasAXNow = AXIsProcessTrusted()
         let tapActive = hotkey.isRunning
+        let shortcutLabel = config.hotkeyPreset.shortLabel
         let statusLine: String
         if !hasScreenNow && !hasAXNow {
             statusLine = "Status: Needs Screen Recording & Accessibility"
         } else if !hasScreenNow {
             statusLine = "Status: Needs Screen Recording"
         } else if !hasAXNow {
-            statusLine = "Status: Needs Accessibility (for ⌘⇧4)"
+            statusLine = "Status: Needs Accessibility (for \(shortcutLabel))"
         } else if config.interceptShortcut && !tapActive {
-            statusLine = "Status: ⌘⇧4 Tap Blocked (check Input Monitoring)"
+            statusLine = "Status: \(shortcutLabel) Tap Blocked (check Input Monitoring)"
         } else if config.interceptShortcut {
-            statusLine = "Status: Ready — ⌘⇧4 Active"
+            statusLine = "Status: Ready — \(shortcutLabel) Active"
         } else {
-            statusLine = "Status: Ready (⌘⇧4 Intercept Off)"
+            statusLine = "Status: Ready (Shortcut Off)"
         }
         let statusItem = NSMenuItem(title: statusLine, action: nil, keyEquivalent: "")
         statusItem.isEnabled = false
@@ -319,9 +426,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let captureItem = NSMenuItem(
             title: "Capture Styled Screenshot",
             action: #selector(beginCapture),
-            keyEquivalent: "4"
+            keyEquivalent: config.hotkeyPreset == .cmdShift2 ? "2" : (config.hotkeyPreset == .disabled ? "" : "4")
         )
-        captureItem.keyEquivalentModifierMask = [.command, .shift]
+        switch config.hotkeyPreset {
+        case .optShift4: captureItem.keyEquivalentModifierMask = [.option, .shift]
+        case .ctrlShift4: captureItem.keyEquivalentModifierMask = [.control, .shift]
+        case .cmdShift2, .cmdShift4: captureItem.keyEquivalentModifierMask = [.command, .shift]
+        case .disabled: captureItem.keyEquivalentModifierMask = []
+        }
         captureItem.target = self
         menu.addItem(captureItem)
 
@@ -355,11 +467,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        menu.addItem(toggleItem(
-            title: "Intercept ⌘⇧4",
-            isOn: config.interceptShortcut,
-            action: #selector(toggleIntercept)
-        ))
+        let shortcutMenu = NSMenu()
+        for preset in HotkeyPreset.allCases {
+            let item = NSMenuItem(title: preset.title, action: #selector(selectHotkeyPreset(_:)), keyEquivalent: "")
+            item.representedObject = preset.rawValue
+            item.state = (config.hotkeyPreset == preset) ? .on : .off
+            item.target = self
+            shortcutMenu.addItem(item)
+        }
+        let shortcutRoot = NSMenuItem(title: "Shortcut: \(shortcutLabel)", action: nil, keyEquivalent: "")
+        shortcutRoot.submenu = shortcutMenu
+        menu.addItem(shortcutRoot)
         // Destination app submenu ("Send To")
         let destMenu = NSMenu()
         let activeItem = NSMenuItem(
@@ -458,7 +576,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !hasAX {
             let item = NSMenuItem(
-                title: "Grant Accessibility (⌘⇧4 & Paste)…",
+                title: "Grant Accessibility (Hotkey & Paste)…",
                 action: #selector(openAccessibilitySettings),
                 keyEquivalent: ""
             )
@@ -507,10 +625,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func toggleIntercept() {
-        config.interceptShortcut.toggle()
-        hotkey.isEnabled = config.interceptShortcut
-        if config.interceptShortcut {
+    @objc private func selectHotkeyPreset(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+              let preset = HotkeyPreset(rawValue: raw) else { return }
+        config.hotkeyPreset = preset
+        hotkey.configure(preset: preset)
+        if preset != .disabled {
             startHotkeyIfPermitted()
             if !hotkey.isRunning { startPermissionPolling() }
         } else {

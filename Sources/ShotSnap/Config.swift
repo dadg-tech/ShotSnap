@@ -1,3 +1,5 @@
+import Carbon.HIToolbox
+import CoreGraphics
 import Foundation
 
 enum BackgroundTheme: String, CaseIterable, Sendable {
@@ -62,6 +64,51 @@ enum PaddingPreset: Int, CaseIterable, Sendable {
     }
 }
 
+enum HotkeyPreset: String, CaseIterable, Sendable {
+    case cmdShift2
+    case optShift4
+    case ctrlShift4
+    case cmdShift4
+    case disabled
+
+    var title: String {
+        switch self {
+        case .cmdShift2: return "⌘⇧2  (Default • Shottr/Xnapper style)"
+        case .optShift4: return "⌥⇧4  (Option + Shift + 4)"
+        case .ctrlShift4: return "⌃⇧4  (Control + Shift + 4)"
+        case .cmdShift4: return "⌘⇧4  (Override macOS)"
+        case .disabled: return "Disabled (Menu Bar Only)"
+        }
+    }
+
+    var shortLabel: String {
+        switch self {
+        case .optShift4: return "⌥⇧4"
+        case .ctrlShift4: return "⌃⇧4"
+        case .cmdShift2: return "⌘⇧2"
+        case .cmdShift4: return "⌘⇧4"
+        case .disabled: return "Off"
+        }
+    }
+
+    var keyCode: Int? {
+        switch self {
+        case .optShift4, .ctrlShift4, .cmdShift4: return kVK_ANSI_4
+        case .cmdShift2: return kVK_ANSI_2
+        case .disabled: return nil
+        }
+    }
+
+    var flags: CGEventFlags {
+        switch self {
+        case .optShift4: return [.maskAlternate, .maskShift]
+        case .ctrlShift4: return [.maskControl, .maskShift]
+        case .cmdShift2, .cmdShift4: return [.maskCommand, .maskShift]
+        case .disabled: return []
+        }
+    }
+}
+
 struct StyleConfig: Sendable {
     var theme: BackgroundTheme
     var padding: PaddingPreset
@@ -90,7 +137,7 @@ final class ConfigStore {
         static let includeCursor = "shotsnap.includeCursor"
         static let autoPaste = "shotsnap.autoPaste"
         static let showPreview = "shotsnap.showPreview"
-        static let interceptShortcut = "shotsnap.interceptShortcut"
+        static let hotkeyPreset = "shotsnap.hotkeyPreset"
         static let autoTrimMargins = "shotsnap.autoTrimMargins"
         static let stripPostUI = "shotsnap.stripPostUI"
         static let pasteTargetBundleID = "shotsnap.pasteTargetBundleID"
@@ -141,12 +188,16 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Key.showPreview) }
     }
 
-    var interceptShortcut: Bool {
+    var hotkeyPreset: HotkeyPreset {
         get {
-            if defaults.object(forKey: Key.interceptShortcut) == nil { return true }
-            return defaults.bool(forKey: Key.interceptShortcut)
+            defaults.string(forKey: Key.hotkeyPreset).flatMap(HotkeyPreset.init(rawValue:)) ?? .cmdShift2
         }
-        set { defaults.set(newValue, forKey: Key.interceptShortcut) }
+        set { defaults.set(newValue.rawValue, forKey: Key.hotkeyPreset) }
+    }
+
+    var interceptShortcut: Bool {
+        get { hotkeyPreset != .disabled }
+        set { hotkeyPreset = newValue ? .cmdShift2 : .disabled }
     }
 
     /// Empty string means paste into whatever app is currently focused.

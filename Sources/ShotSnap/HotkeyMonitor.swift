@@ -16,6 +16,8 @@ final class HotkeyMonitor: @unchecked Sendable {
     // Atomic flags read on the event tap thread without locking.
     private var _isEnabled: Bool = true
     private var _isCaptureActive: Bool = false
+    private var _targetKeyCode: Int = kVK_ANSI_2
+    private var _targetFlags: CGEventFlags = [.maskCommand, .maskShift]
     private let lock = os_unfair_lock_t.allocate(capacity: 1)
 
     init() {
@@ -55,6 +57,18 @@ final class HotkeyMonitor: @unchecked Sendable {
     }
 
     var isRunning: Bool { eventTap != nil }
+
+    func configure(preset: HotkeyPreset) {
+        os_unfair_lock_lock(lock)
+        if let code = preset.keyCode {
+            _isEnabled = true
+            _targetKeyCode = code
+            _targetFlags = preset.flags
+        } else {
+            _isEnabled = false
+        }
+        os_unfair_lock_unlock(lock)
+    }
 
     @discardableResult
     func start() -> Bool {
@@ -120,6 +134,8 @@ final class HotkeyMonitor: @unchecked Sendable {
         os_unfair_lock_lock(lock)
         let active = _isCaptureActive
         let enabled = _isEnabled
+        let targetCode = _targetKeyCode
+        let targetFlags = _targetFlags
         os_unfair_lock_unlock(lock)
 
         if active {
@@ -134,13 +150,13 @@ final class HotkeyMonitor: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
-        guard enabled, keyCode == kVK_ANSI_4 else {
+        guard enabled, keyCode == targetCode else {
             return Unmanaged.passUnretained(event)
         }
 
         let relevantMask: CGEventFlags = [.maskCommand, .maskShift, .maskControl, .maskAlternate]
         let flags = event.flags.intersection(relevantMask)
-        if flags == [.maskCommand, .maskShift] {
+        if flags == targetFlags {
             onTriggerCapture?()
             return nil
         }

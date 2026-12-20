@@ -26,7 +26,7 @@ enum ImageStyler {
                 ? autoTrimUniformMargins(image: image, scaleFactor: scale)
                 : image
             if config.stripPostUI {
-                workingImage = PostCleaner.stripBottomUI(from: workingImage, scaleFactor: scale)
+                workingImage = PostCleaner.cleanPost(from: workingImage, scaleFactor: scale)
             }
             let imgW = CGFloat(workingImage.width)
             let imgH = CGFloat(workingImage.height)

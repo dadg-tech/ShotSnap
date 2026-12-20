@@ -1,11 +1,11 @@
 # ShotSnap
 
-**Press `⌘⇧4`. Drag. Done — a studio-grade screenshot is already pasted into your chat.**
+**Press `⌘⇧2`. Drag. Done — a studio-grade screenshot is already pasted into your chat.**
 
-No editor popups. No temp files. No Electron bloat. No focus stealing.  
-**300 KB app bundle. 13 MB idle physical footprint. ~23–38 ms from capture to clipboard on Apple Silicon.**
+No editor popups. No temp files. No Electron bloat. No focus bounce when pasting into the active app.  
+**Measured: 300 KB app bundle. 13 MB idle physical footprint. ~23–38 ms to style and encode a chat-window capture on Apple Silicon.**
 
-ShotSnap turns macOS's muscle-memory `⌘⇧4` shortcut into an instant, zero-friction publishing pipeline built 100% on native Apple frameworks (`AppKit`, `ScreenCaptureKit`, `CoreGraphics`, `ImageIO`).
+ShotSnap brings native macOS capture to an instant publishing workflow. Its default `⌘⇧2` leaves Apple's `⌘⇧4` untouched, and everything runs on Apple frameworks (`AppKit`, `ScreenCaptureKit`, `CoreGraphics`, `ImageIO`, `Vision`).
 
 ---
 
@@ -17,7 +17,7 @@ Every time you send a screenshot in Slack, Discord, Telegram, Linear, or a PR re
 - **Heavy screenshot suites** add dozens of MBs of GPU/Electron caches, background daemons, temp files, modal editors, and extra clicks between pressing the hotkey and hitting Enter.
 - **Scripted folder watchers** write to disk first, race with macOS's thumbnail animation, and lose native window picking and live preview.
 
-**ShotSnap closes the gap completely:** it keeps the speed and muscle memory of `⌘⇧4`, keeps focus pinned inside your chat app, and delivers rounded corners, crisp macOS drop shadows, subtle hairline borders, and optional gradient frames straight into your active input box — before your hand leaves the trackpad.
+**ShotSnap closes the gap:** capture with the same drag gesture as macOS, then deliver rounded corners, crisp shadows, subtle hairline borders, and optional gradient frames straight into your active input box — or route the screenshot to a chat app you choose.
 
 ---
 
@@ -28,9 +28,9 @@ Most screenshot tools intercept your capture, yank focus into their own window, 
 ShotSnap eliminates every unnecessary hop:
 
 ```text
-⌘⇧4 (CGEventTap, ns-level fast path)
+⌘⇧2 by default (CGEventTap, ns-level fast path)
   └─▶ Per-screen non-activating NSPanel overlay
-        • Focus NEVER leaves your chat app
+        • The capture overlay leaves focus in your current app
         • Window bounds snapshotted once (no per-frame polling)
         • Dirty-rect invalidation only (never redraws full 5K/6K screen)
         • Space toggles region ↔ window highlight mode; Esc cancels
@@ -38,16 +38,18 @@ ShotSnap eliminates every unnecessary hop:
         • Zero persistent background SCStream
         • Excludes ShotSnap's own PID — zero hide/sleep flicker
         • Native Retina backingScaleFactor, optional cursor
-  └─▶ Pure CoreGraphics + ImageIO (off main thread, inside autoreleasepool)
+  └─▶ Optional cleanup (uniform margins and social feed clutter)
+  └─▶ CoreGraphics + ImageIO styling (off main thread, inside autoreleasepool)
         • No CoreImage CIContext, no Metal shader cache, no NSImage/TIFF hop
         • Rounded corners + drop shadow + 0.5 pt hairline border + optional gradient
         • Encodes directly into a single dynamically growing NSMutableData
   └─▶ Single public.png write to NSPasteboard.general
         • No uncompressed TIFF copy (9.5×–192× smaller clipboard payload)
-  └─▶ Synthetic ⌘V posted straight into the still-focused chat app
-        • Zero app switching, zero race conditions
-  └─▶ Optional 2.4 s drag-out confirmation pill
-        • Panel and image buffers are destroyed immediately on dismiss
+  └─▶ Optional auto-paste via ⌘V
+        • Paste into the active app without switching, or route to a chosen app
+  └─▶ Optional interactive preview pill with hover-paused 5 s auto-dismiss
+        • Switch themes, toggle cleanup, copy, send, or drag out the thumbnail
+        • Panel and image buffers are released on dismiss
 ```
 
 ### Engineering Details That Keep It Razor-Thin
@@ -65,9 +67,9 @@ ShotSnap eliminates every unnecessary hop:
 
 | Capability | **ShotSnap** | macOS `⌘⇧4` | Electron / Web Tools | Folder-Watcher Scripts | Paid Pro Suites (CleanShot X / Xnapper / Shottr)* |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| Keeps exact `⌘⇧4` muscle memory | **Yes** (intercepted) | Yes | Usually separate hotkey | Yes | Usually separate / remapped |
+| Customizable capture hotkey | **Yes** (`⌘⇧2` by default; optional `⌘⇧4` override) | Yes | Usually separate hotkey | Uses macOS capture | Usually separate / remapped |
 | Built-in styling (corners, shadow, border, gradient) | **Yes** | No | Yes | Depends on CLI tool | Yes |
-| Auto-pastes straight into chat without focus bounce | **Yes** (non-activating overlay) | No | Rare / slow | Fragile (`sleep` + `activate`) | Partial / manual paste |
+| Auto-pastes straight into the active chat without focus bounce | **Yes** (non-activating overlay) | No | Rare / slow | Fragile (`sleep` + `activate`) | Partial / manual paste |
 | Zero temp files written to disk | **Yes** | Clipboard mode only | Often writes temp files | No (disk round-trip) | Varies |
 | Zero persistent `SCStream` / GPU context | **Yes** | Yes | No (Chromium + GPU) | Yes | Varies |
 | App bundle size | **300 KB** | System | Typically 150–300+ MB | Script + runtime deps | Typically 10–120 MB |
@@ -135,11 +137,17 @@ RSS start=5.3 MB peak=34.0 MB end=34.1 MB
 
 Accessible from the `camera.viewfinder` menu-bar icon:
 
-- **Capture Styled Screenshot (`⌘⇧4`)** — drag a region, press **`Space`** to toggle window highlight mode, **`Esc`** or right-click to cancel.
+- **Capture Styled Screenshot (`⌘⇧2`)** — drag a region, press **`Space`** to toggle window highlight mode, and press **`Esc`** or right-click to cancel. Choose `⌥⇧4`, `⌃⇧4`, a `⌘⇧4` override, or **Off** instead. The default leaves native `⌘⇧4` untouched.
+- **Smart Post Cleaner** — capture the post without the feed clutter. `autoTrimUniformMargins` strips uniform outer margins; [`PostCleaner.swift`](Sources/ShotSnap/PostCleaner.swift) detects full-height vertical dividers to remove left or right sidebars (such as X/Twitter's Trending or NFL column), strips top banners like `Показать N постов`, `Show N posts`, and `New posts`, and crops bottom engagement bars using English/Russian keywords and icon-and-counter rows grouped by vertical position, such as `💬 42  🔁 12  ♡ 757`.
+- **Target Chat App Routing** — use **Paste Into** to send to the active app, Telegram, Slack, Discord, Messages, WhatsApp, Signal, or **Choose App…**.
+- **Interactive Preview Pill** — hover to pause the 5 s auto-dismiss. Try six live theme swatches or flip between **Clean** and **Raw**. Click **Copy**, **Send → \<App\>**, or **×**, or drag out the thumbnail. Dismissing the pill releases its image buffers.
 - **Background Themes:** Clean (Shadow Only), Graphite, Ocean, Sunset, Aurora, Minimal Light.
 - **Padding Presets:** None (`0 pt`), Compact (`24 pt`), Balanced (`48 pt`), Spacious (`72 pt`).
-- **Toggles:** Intercept `⌘⇧4`, Auto-Paste (`⌘V`), Show Preview Pill, Include Cursor, Launch at Login.
+- **Toggles:** Auto-Paste (`⌘V`), Show Preview Pill, Include Cursor, Launch at Login.
+- **Native Retina App Icon:** [`scripts/generate_icon.swift`](scripts/generate_icon.swift) generates `AppIcon.icns`.
 - **Live Memory Readout:** Shown directly in the menu once permissions are granted.
+
+> **First shot with cleanup:** Vision's `.accurate` OCR (`ru-RU`, `en-US`) pays a one-time model load on the first shot that uses it. Once warm, OCR on the bottom strip took ~44 ms on M4 Pro. This is separate from the styling and encoding benchmarks above.
 
 ---
 
@@ -156,9 +164,11 @@ open ShotSnap.app
 Grant the two standard macOS permissions from the menu bar:
 
 1. **Screen Recording** — required by `ScreenCaptureKit` to capture regions/windows.
-2. **Accessibility** — required to intercept `⌘⇧4` via `CGEventTap` and send `⌘V` to your active chat app.
+2. **Accessibility** — required to listen for the selected capture hotkey via `CGEventTap` and send `⌘V`.
 
-*(After granting Accessibility for the first time, toggle **Intercept ⌘⇧4** off/on or relaunch ShotSnap so the event tap activates.)*
+*(If the hotkey doesn't activate after you first grant Accessibility, relaunch ShotSnap.)*
+
+**Permissions that survive rebuilds:** `build.sh` automatically signs with your local **Apple Development** identity when available, so macOS Screen Recording and Accessibility grants persist across rebuilds. Without one, it falls back to ad-hoc signing and macOS may ask again.
 
 ### Reproduce the Self-Test Locally
 
@@ -176,12 +186,15 @@ Verifies every theme, PNG magic headers, output dimensions, zero-padding edge ca
 Sources/ShotSnap/
   main.swift              # Entry point (.accessory LSUIElement + --self-test fast path)
   AppDelegate.swift       # Menu bar UI, permissions, SMAppService, capture orchestration
-  Config.swift            # UserDefaults-backed themes, padding, toggles
-  HotkeyMonitor.swift     # Low-overhead CGEventTap (⌘⇧4, Esc, Space) + synthetic ⌘V
+  Config.swift            # UserDefaults-backed hotkey, routing, themes, padding, toggles
+  HotkeyMonitor.swift     # Low-overhead CGEventTap (configurable shortcut, Esc, Space) + synthetic ⌘V
   OverlayController.swift # Per-screen non-activating NSPanel + dirty-rect mask + window snap
   CaptureEngine.swift     # One-shot ScreenCaptureKit capture + Quartz/AppKit coordinate mapping
   ImageStyler.swift       # Pure CoreGraphics composite + ImageIO PNG encoder + self-test
-  PreviewToast.swift      # Auto-dismissing drag-out confirmation pill (nil'd after 2.4 s)
+  PostCleaner.swift       # Sidebar divider detection + strip OCR for feed banners and engagement bars
+  PreviewToast.swift      # Interactive, hover-paused preview with copy, send, and drag-out
+scripts/
+  generate_icon.swift     # Generates the native Retina AppIcon.icns
 Package.swift             # SwiftPM manifest (macOS 14+, strict concurrency, release -O)
-build.sh                  # Builds, packages Info.plist, and ad-hoc signs ShotSnap.app
+build.sh                  # Packages and signs ShotSnap.app with Apple Development or ad-hoc fallback
 ```

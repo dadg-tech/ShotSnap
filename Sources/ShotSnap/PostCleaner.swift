@@ -2,121 +2,277 @@ import CoreGraphics
 import Foundation
 import Vision
 
-/// On-device, zero-idle-RAM bottom UI stripper for social posts (Twitter/X, Threads, etc.).
-/// Uses Vision's `.fast` text recognition only on the bottom strip of a capture to locate
-/// engagement/stats bars (Views, Likes, Reposts, Bookmarks, action counters) and crop cleanly above them.
+/// On-device, zero-idle-RAM social post cleaner (Twitter/X, Threads, etc.).
+/// Pipeline:
+/// 1. Detect & crop full-height vertical column dividers separating left/right sidebars (Trending/NFL/nav).
+/// 2. Detect & crop top feed banners ("Показать 36 постов", "Show N posts", "New posts") + clipped posts above.
+/// 3. Detect & crop bottom engagement/stats bars (Views/Likes/Reposts OR Y-grouped icon+counter rows like "💬 42  🔁 12  ♡ 757").
 enum PostCleaner {
-    private static let footerKeywords: [String] = [
-        "views", "view", "likes", "reposts", "retweets", "quotes", "bookmarks",
-        "translate post", "show more", "show this thread", "post your reply",
-        "read more", "copy link", "last edited",
-        "просмотров", "просмотр", "лайков", "лайк", "репостов", "репост",
-        "цитат", "закладок", "ответов", "перевести", "показать больше"
+    private static let topBannerLabels: Set<String> = [
+        "new posts", "new post", "see new posts", "новые посты"
     ]
 
-    /// Regex-free check for compact engagement counter rows like "12", "4.2K", "1.3M", "89", "·".
-    private static func isCounterToken(_ raw: String) -> Bool {
-        let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if s.isEmpty || s == "·" || s == "•" || s == "|" { return true }
-        var hasDigit = false
-        for ch in s.unicodeScalars {
-            if ch.value >= 48 && ch.value <= 57 { // 0-9
-                hasDigit = true
+    private static let footerLabels: Set<String> = [
+        "translate post", "show more", "show this thread", "post your reply",
+        "read more", "copy link", "перевести пост", "показать больше"
+    ]
+
+    /// True if an observation looks like a compact social counter, optionally prefixed by a
+    /// misread icon glyph (e.g. "42", "1.2K", "O 42", "t7 12", "© 757", "042", "75T").
+    private static func isCounterLike(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 10 else { return false }
+        // Must not be a timestamp like "0:02 / 0:06" or "12:34"
+        if trimmed.contains(":") || trimmed.contains("/") { return false }
+
+        let tokens = trimmed.split(whereSeparator: { $0.isWhitespace })
+        guard tokens.count <= 2, let candidate = tokens.last, candidate.count <= 7 else { return false }
+        if tokens.count == 2 {
+            let prefix = tokens[0]
+            // Quarter labels like "Q1 2026" are not icon-prefixed counters.
+            guard prefix.count <= 2, !["q1", "q2", "q3", "q4"].contains(prefix.lowercased()) else { return false }
+        }
+
+        var digits = 0
+        for ch in candidate.unicodeScalars {
+            if ch.value >= 48 && ch.value <= 57 {
+                digits += 1
             } else if ch == "." || ch == "," || ch == "K" || ch == "k" || ch == "M" || ch == "m" || ch == "B" || ch == "b" {
                 continue
             } else {
                 return false
             }
         }
-        return hasDigit
+        return digits > 0
     }
 
-    private static func isFooterLine(_ text: String) -> Bool {
+    private static func isTopBannerText(_ text: String) -> Bool {
         let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if lower.isEmpty { return false }
-
-        // Known engagement / metadata phrases
-        for kw in footerKeywords where lower.contains(kw) {
-            return true
-        }
-
-        // Timestamp + bullet metadata line like "12:34 PM · Dec 20, 2026"
-        if lower.contains("·") && (lower.contains(" am") || lower.contains(" pm") || lower.contains(":")) {
-            return true
-        }
-
-        // Row composed entirely of numeric counters (e.g. "12  45  3.2K  18")
-        let tokens = lower.split(whereSeparator: { $0.isWhitespace })
-        if tokens.count >= 2 && tokens.allSatisfy({ isCounterToken(String($0)) }) {
-            return true
-        }
-
-        return false
+        return topBannerLabels.contains(lower)
+            || lower.range(of: #"^(?:показать|show)\s+\d+\s+(?:пост(?:а|ов|ы)?|posts?|repl(?:y|ies)?)\b"#, options: .regularExpression) != nil
     }
 
-    /// Crops off detected Twitter/X bottom engagement & stats chrome.
-    /// Returns the original image untouched if no footer is detected or if cropping would look unsafe.
-    static func stripBottomUI(from image: CGImage, scaleFactor: CGFloat) -> CGImage {
+    private static func isFooterKeywordLine(_ text: String) -> Bool {
+        let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if footerLabels.contains(lower) { return true }
+        let statPattern = #"^\d[\d.,\s]*[kmb]?\s+(?:views?|likes?|reposts?|retweets?|quotes?|bookmarks?|просмотр\w*|лайк\w*|репост\w*|цитат\w*|заклад\w*|ответ\w*)\b"#
+        if lower.range(of: statPattern, options: .regularExpression) != nil { return true }
+        return lower.contains("·")
+            && lower.range(of: #"(?:\b(?:am|pm)\b|\d:\d\d)"#, options: .regularExpression) != nil
+    }
+
+    /// Trims accidental left/right sidebar columns separated by Twitter/X's crisp 1px vertical divider.
+    static func cropSidebarDividers(from image: CGImage) -> CGImage {
         let w = image.width
         let h = image.height
-        // Skip tiny captures where bottom 26% wouldn't be meaningful.
-        guard w >= 240, h >= 220 else { return image }
+        guard w >= 320, h >= 200 else { return image }
 
-        // Inspect only the bottom 26% of the image (top-left origin for CGImage.cropping).
-        let stripFraction: CGFloat = 0.26
-        let stripH = Int(ceil(CGFloat(h) * stripFraction))
-        let stripY = h - stripH
-        let stripRect = CGRect(x: 0, y: stripY, width: w, height: stripH)
-        guard let stripImage = image.cropping(to: stripRect) else { return image }
-
-        let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .fast
-        request.usesLanguageCorrection = false
-        request.minimumTextHeight = 0.03
-
-        let handler = VNImageRequestHandler(cgImage: stripImage, options: [:])
-        do {
-            try handler.perform([request])
-        } catch {
+        let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let bytesPerRow = w * 4
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let ptr = ctx.data else {
             return image
         }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let px = ptr.assumingMemoryBound(to: UInt8.self)
 
-        guard let observations = request.results, !observations.isEmpty else {
-            return image
+        @inline(__always)
+        func lum(_ x: Int, _ y: Int) -> Int {
+            let i = y * bytesPerRow + x * 4
+            return (Int(px[i]) + Int(px[i + 1]) + Int(px[i + 2])) / 3
         }
 
-        // Find the topmost (smallest Y in top-left coords) footer line inside the bottom strip.
-        // Vision bounding boxes use normalized bottom-left origin: top edge = 1.0 - maxY.
-        var earliestFooterTopInStrip: Int?
+        let yStart = min(10, h / 10)
+        let yEnd = max(yStart + 1, h - yStart)
+        let rowStep = max(1, (yEnd - yStart) / 240)
+        let sampledRows = max(1, (yEnd - yStart + rowStep - 1) / rowStep)
 
-        for obs in observations {
-            guard let topCandidate = obs.topCandidates(1).first else { continue }
-            guard isFooterLine(topCandidate.string) else { continue }
+        func isDividerColumn(_ x: Int) -> Bool {
+            guard x >= 2, x < w - 2 else { return false }
+            var darkerHits = 0
+            var lighterHits = 0
+            var y = yStart
+            while y < yEnd {
+                let c = lum(x, y)
+                let l = lum(x - 2, y)
+                let r = lum(x + 2, y)
+                // A divider contrasts with a matching background on both sides.
+                if abs(l - r) <= 8 {
+                    if l - c >= 3 && r - c >= 3 {
+                        darkerHits += 1
+                    } else if c - l >= 4 && c - r >= 4 {
+                        lighterHits += 1
+                    }
+                }
+                y += rowStep
+            }
+            return Double(max(darkerHits, lighterHits)) / Double(sampledRows) >= 0.62
+        }
 
-            let normTopFromTop = max(0.0, min(1.0, 1.0 - obs.boundingBox.maxY))
-            let yInStrip = Int(floor(normTopFromTop * CGFloat(stripH)))
+        var cropLeft = 0
+        var cropRight = w
 
-            if let current = earliestFooterTopInStrip {
-                earliestFooterTopInStrip = min(current, yInStrip)
-            } else {
-                earliestFooterTopInStrip = yInStrip
+        // Right sidebar divider (e.g. Trending / NFL column)
+        let rightMinX = Int(Double(w) * 0.58)
+        let rightMaxX = Int(Double(w) * 0.96)
+        if rightMaxX > rightMinX {
+            for x in stride(from: rightMinX, through: rightMaxX, by: 1) {
+                if isDividerColumn(x) {
+                    cropRight = max(rightMinX, x - 2)
+                    break
+                }
             }
         }
 
-        guard let footerYInStrip = earliestFooterTopInStrip else {
-            return image
+        // Left navigation divider (e.g. Home / Explore column)
+        let leftMinX = Int(Double(w) * 0.04)
+        let leftMaxX = Int(Double(w) * 0.36)
+        if leftMaxX > leftMinX {
+            for x in stride(from: leftMaxX, through: leftMinX, by: -1) {
+                if isDividerColumn(x) {
+                    cropLeft = min(leftMaxX, x + 3)
+                    break
+                }
+            }
         }
 
-        // Cut slightly above the footer line so divider hairlines & icons are removed cleanly.
-        let cutMargin = Int(round(8.0 * max(1.0, scaleFactor)))
-        let newHeight = stripY + max(0, footerYInStrip - cutMargin)
-
-        // Safety guard: never trim more than 30% of the post or leave < 120 px.
-        let minAllowedHeight = max(120, Int(ceil(CGFloat(h) * 0.70)))
-        guard newHeight >= minAllowedHeight, newHeight < h - 8 else {
+        let newW = cropRight - cropLeft
+        guard newW >= Int(Double(w) * 0.52), newW < w - 12 else {
             return image
         }
+        return image.cropping(to: CGRect(x: cropLeft, y: 0, width: newW, height: h)) ?? image
+    }
 
-        return image.cropping(to: CGRect(x: 0, y: 0, width: w, height: newHeight)) ?? image
+    private struct RecognizedLine {
+        let text: String
+        let topY: Int
+        let bottomY: Int
+        let midX: CGFloat
+        var midY: Int { (topY + bottomY) / 2 }
+    }
+
+    private static func recognizeLines(in image: CGImage, stripRect: CGRect) -> [RecognizedLine] {
+        guard let strip = image.cropping(to: stripRect) else { return [] }
+        let req = VNRecognizeTextRequest()
+        req.recognitionLevel = .accurate
+        req.recognitionLanguages = ["ru-RU", "en-US"]
+        req.usesLanguageCorrection = false
+        req.minimumTextHeight = 0.025
+
+        let handler = VNImageRequestHandler(cgImage: strip, options: [:])
+        do {
+            try handler.perform([req])
+        } catch {
+            return []
+        }
+
+        var lines: [RecognizedLine] = []
+        let baseY = Int(stripRect.origin.y)
+        let stripH = stripRect.height
+
+        for obs in req.results ?? [] {
+            guard let candidate = obs.topCandidates(1).first else { continue }
+            let topY = baseY + Int(floor((1.0 - obs.boundingBox.maxY) * stripH))
+            let botY = baseY + Int(ceil((1.0 - obs.boundingBox.minY) * stripH))
+            lines.append(RecognizedLine(
+                text: candidate.string,
+                topY: topY,
+                bottomY: botY,
+                midX: obs.boundingBox.midX
+            ))
+        }
+        return lines
+    }
+
+    /// Full social-post chrome cleaner: sidebars + top feed banner + bottom engagement bar.
+    static func cleanPost(from image: CGImage, scaleFactor: CGFloat) -> CGImage {
+        let sideTrimmed = cropSidebarDividers(from: image)
+        let w = sideTrimmed.width
+        let h = sideTrimmed.height
+        guard w >= 240, h >= 150 else { return sideTrimmed }
+
+        let scale = max(1.0, scaleFactor)
+        var cropTop = 0
+        var cropBottom = h
+
+        // --- 1. Top feed banner ("Показать 36 постов", "Show N posts", partial post above) ---
+        let topStripH = Int(ceil(CGFloat(h) * 0.22))
+        let topLines = recognizeLines(in: sideTrimmed, stripRect: CGRect(x: 0, y: 0, width: w, height: topStripH))
+        if let banner = topLines.first(where: { isTopBannerText($0.text) }) {
+            // Cut halfway between the banner bottom and the start of the post header below it.
+            let belowLines = topLines
+                .filter { $0.topY > banner.bottomY + 4 }
+                .sorted { $0.topY < $1.topY }
+            let candidateTop: Int
+            if let nextLine = belowLines.first {
+                let midGap = (banner.bottomY + nextLine.topY) / 2
+                candidateTop = max(banner.bottomY + 6, min(nextLine.topY - Int(round(8.0 * scale)), midGap))
+            } else {
+                candidateTop = banner.bottomY + Int(round(8.0 * scale))
+            }
+            let maxTopCrop = Int(Double(h) * 0.24)
+            if candidateTop > 8 && candidateTop <= maxTopCrop {
+                cropTop = candidateTop
+            }
+        }
+
+        // --- 2. Bottom engagement/stats bar (keywords OR Y-grouped icon+counter rows) ---
+        let botStripH = Int(ceil(CGFloat(h) * 0.22))
+        let botStartY = h - botStripH
+        let botLines = recognizeLines(in: sideTrimmed, stripRect: CGRect(x: 0, y: botStartY, width: w, height: botStripH))
+
+        var footerCutY: Int?
+
+        // (a) Explicit footer stats, standalone UI labels, or timestamp metadata.
+        for line in botLines where isFooterKeywordLine(line.text) {
+            if let cur = footerCutY { footerCutY = min(cur, line.topY) } else { footerCutY = line.topY }
+        }
+
+        // (b) Y-grouped counter rows (handles Twitter's separate icon+number observations: "O 42", "t7 12", "© 757")
+        let rowTolerance = max(12, Int(ceil(CGFloat(h) * 0.025)))
+        let counterLines = botLines.filter { isCounterLike($0.text) }
+        var rowGroups: [[RecognizedLine]] = []
+        for item in counterLines.sorted(by: { $0.midY < $1.midY }) {
+            if let idx = rowGroups.firstIndex(where: { abs($0[0].midY - item.midY) <= rowTolerance }) {
+                rowGroups[idx].append(item)
+            } else {
+                rowGroups.append([item])
+            }
+        }
+        for group in rowGroups {
+            // Require separated counters in the bottom half of the strip, with no prose on the baseline.
+            guard group.count >= 2 else { continue }
+            let minX = group.lazy.map(\.midX).min() ?? 0
+            let maxX = group.lazy.map(\.midX).max() ?? 0
+            let rowTop = group.dropFirst().reduce(group[0].topY) { min($0, $1.topY) }
+            guard maxX - minX >= 0.18, rowTop >= botStartY + botStripH / 2 else { continue }
+            let baselineY = group[0].midY
+            guard !botLines.contains(where: {
+                abs($0.midY - baselineY) <= rowTolerance && !isCounterLike($0.text)
+            }) else { continue }
+            if let cur = footerCutY { footerCutY = min(cur, rowTop) } else { footerCutY = rowTop }
+        }
+
+        if let cutY = footerCutY {
+            let cutMargin = Int(round(8.0 * scale))
+            let proposedBottom = max(0, cutY - cutMargin)
+            let minAllowedBottom = cropTop + max(120, Int(ceil(CGFloat(h - cropTop) * 0.62)))
+            if proposedBottom >= minAllowedBottom && proposedBottom < h - 8 {
+                cropBottom = proposedBottom
+            }
+        }
+
+        let newH = cropBottom - cropTop
+        guard newH >= 120, (cropTop > 0 || cropBottom < h) else {
+            return sideTrimmed
+        }
+        return sideTrimmed.cropping(to: CGRect(x: 0, y: cropTop, width: w, height: newH)) ?? sideTrimmed
     }
 }

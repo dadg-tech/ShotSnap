@@ -3,24 +3,58 @@ import CoreGraphics
 import Foundation
 import UniformTypeIdentifiers
 
-/// Transient bottom-right confirmation pill.
-/// Allocates on demand and releases its panel + PNG data completely after auto-dismiss.
+/// Interactive floating preview pill.
+/// Supports hover-to-pause, live theme swatch switching, live Clean/Raw toggle,
+/// one-click Copy / Send to target app, and drag-out PNG export.
+/// Destroys its panel and all image references immediately on dismiss (zero idle RAM).
 @MainActor
 final class PreviewToast {
-    private var panel: NSPanel?
-    private var dismissWork: DispatchWorkItem?
+    struct Actions {
+        var onSelectTheme: (BackgroundTheme) -> Void
+        var onToggleClean: () -> Void
+        var onSend: () -> Void
+        var onCopy: () -> Void
+        var onDismiss: () -> Void
+    }
 
-    func show(pngData: Data, width: Int, height: Int, statusText: String) {
+    private var panel: NSPanel?
+    private var contentView: ToastContentView?
+    private var dismissWork: DispatchWorkItem?
+    private var onCleanup: (() -> Void)?
+    private var isHovering = false
+    private let autoDismissDelay: TimeInterval = 5.0
+
+    func show(
+        pngData: Data,
+        width: Int,
+        height: Int,
+        statusText: String,
+        currentTheme: BackgroundTheme,
+        cleanEnabled: Bool,
+        sendLabel: String,
+        actions: Actions
+    ) {
+        if let existingPanel = panel, let existingView = contentView {
+            // Live update in-place when switching themes or Clean/Raw toggle!
+            existingView.update(
+                pngData: pngData,
+                width: width,
+                height: height,
+                statusText: statusText,
+                currentTheme: currentTheme,
+                cleanEnabled: cleanEnabled,
+                sendLabel: sendLabel
+            )
+            scheduleDismiss()
+            existingPanel.orderFrontRegardless()
+            return
+        }
+
         dismiss()
 
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        let thumbMax: CGFloat = 112
-        let aspect = height > 0 ? CGFloat(width) / CGFloat(height) : 1.5
-        let imgW = aspect >= 1 ? thumbMax : thumbMax * aspect
-        let imgH = aspect >= 1 ? thumbMax / aspect : thumbMax
-
-        let panelW = max(172, imgW + 24)
-        let panelH = imgH + 42
+        let panelW: CGFloat = 296
+        let panelH: CGFloat = 256
         let margin: CGFloat = 18
         let frame = NSRect(
             x: screen.visibleFrame.maxX - panelW - margin,
@@ -45,117 +79,307 @@ final class PreviewToast {
         let root = ToastContentView(
             frame: NSRect(origin: .zero, size: frame.size),
             pngData: pngData,
-            thumbSize: NSSize(width: imgW, height: imgH),
-            caption: statusText
-        ) { [weak self] in
-            self?.dismiss()
-        }
+            width: width,
+            height: height,
+            statusText: statusText,
+            currentTheme: currentTheme,
+            cleanEnabled: cleanEnabled,
+            sendLabel: sendLabel,
+            actions: actions,
+            onHoverChanged: { [weak self] hovering in
+                self?.isHovering = hovering
+                if hovering {
+                    self?.dismissWork?.cancel()
+                    self?.dismissWork = nil
+                } else {
+                    self?.scheduleDismiss()
+                }
+            }
+        )
 
         p.contentView = root
         p.alphaValue = 0.0
         p.orderFrontRegardless()
         panel = p
+        contentView = root
+        onCleanup = actions.onDismiss
 
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = 0.14
             p.animator().alphaValue = 1.0
         }
 
+        scheduleDismiss()
+    }
+
+    private func scheduleDismiss() {
+        dismissWork?.cancel()
+        dismissWork = nil
+        guard !isHovering else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.dismiss()
         }
         dismissWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + autoDismissDelay, execute: work)
     }
 
     func dismiss() {
         dismissWork?.cancel()
         dismissWork = nil
+        isHovering = false
+        let cleanup = onCleanup
+        onCleanup = nil
         if let p = panel {
             p.orderOut(nil)
             p.contentView = nil
             panel = nil
+            contentView = nil
+            cleanup?()
         }
     }
 }
 
 private final class ToastContentView: NSView, NSDraggingSource {
-    private let pngData: Data
-    private let onDismiss: () -> Void
-    private let previewImage: NSImage?
-    private let thumbSize: NSSize
-    private let caption: String
+    private var pngData: Data
+    private var previewImage: NSImage?
+    private var imgWidth: Int
+    private var imgHeight: Int
+    private var statusText: String
+    private var currentTheme: BackgroundTheme
+    private var cleanEnabled: Bool
+    private var sendLabel: String
+    private let actions: PreviewToast.Actions
+    private let onHoverChanged: (Bool) -> Void
+
+    private var trackingAreaRef: NSTrackingArea?
+
+    private let thumbView = NSImageView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let cleanButton = NSButton()
+    private let copyButton = NSButton()
+    private let sendButton = NSButton()
+    private let closeButton = NSButton()
+    private var swatchButtons: [(BackgroundTheme, NSButton)] = []
 
     init(
         frame: NSRect,
         pngData: Data,
-        thumbSize: NSSize,
-        caption: String,
-        onDismiss: @escaping () -> Void
+        width: Int,
+        height: Int,
+        statusText: String,
+        currentTheme: BackgroundTheme,
+        cleanEnabled: Bool,
+        sendLabel: String,
+        actions: PreviewToast.Actions,
+        onHoverChanged: @escaping (Bool) -> Void
     ) {
         self.pngData = pngData
-        self.thumbSize = thumbSize
-        self.caption = caption
-        self.onDismiss = onDismiss
         self.previewImage = NSImage(data: pngData)
+        self.imgWidth = width
+        self.imgHeight = height
+        self.statusText = statusText
+        self.currentTheme = currentTheme
+        self.cleanEnabled = cleanEnabled
+        self.sendLabel = sendLabel
+        self.actions = actions
+        self.onHoverChanged = onHoverChanged
         super.init(frame: frame)
+        setupUI()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext else { return }
+    private func setupUI() {
+        wantsLayer = true
+        layer?.cornerRadius = 14
+        layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.94).cgColor
+        layer?.borderWidth = 1.0
+        layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.15).cgColor
 
-        let bgPath = CGPath(roundedRect: bounds, cornerWidth: 12, cornerHeight: 12, transform: nil)
-        ctx.addPath(bgPath)
-        ctx.setFillColor(NSColor(calibratedWhite: 0.10, alpha: 0.90).cgColor)
-        ctx.fillPath()
+        // Top row: status label + close button
+        statusLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        statusLabel.textColor = NSColor(calibratedWhite: 0.94, alpha: 0.95)
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.frame = NSRect(x: 12, y: bounds.height - 27, width: bounds.width - 42, height: 18)
+        statusLabel.stringValue = statusText
+        addSubview(statusLabel)
 
-        ctx.addPath(CGPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), cornerWidth: 11.5, cornerHeight: 11.5, transform: nil))
-        ctx.setStrokeColor(NSColor(calibratedWhite: 1.0, alpha: 0.16).cgColor)
-        ctx.setLineWidth(1.0)
-        ctx.strokePath()
+        closeButton.frame = NSRect(x: bounds.width - 28, y: bounds.height - 28, width: 20, height: 20)
+        closeButton.isBordered = false
+        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
+        closeButton.contentTintColor = NSColor(calibratedWhite: 0.72, alpha: 0.9)
+        closeButton.target = self
+        closeButton.action = #selector(closeClicked)
+        addSubview(closeButton)
 
-        if let img = previewImage {
-            let x = (bounds.width - thumbSize.width) * 0.5
-            let y = bounds.height - thumbSize.height - 10
-            let dest = NSRect(x: x, y: y, width: thumbSize.width, height: thumbSize.height)
-            let clip = CGPath(roundedRect: dest, cornerWidth: 6, cornerHeight: 6, transform: nil)
-            ctx.saveGState()
-            ctx.addPath(clip)
-            ctx.clip()
-            img.draw(in: dest)
-            ctx.restoreGState()
+        // Draggable thumbnail preview area
+        thumbView.frame = NSRect(x: 12, y: 74, width: bounds.width - 24, height: bounds.height - 108)
+        thumbView.imageScaling = .scaleProportionallyUpOrDown
+        thumbView.image = previewImage
+        thumbView.wantsLayer = true
+        thumbView.layer?.cornerRadius = 8
+        thumbView.layer?.masksToBounds = true
+        thumbView.layer?.backgroundColor = NSColor(calibratedWhite: 0.05, alpha: 0.5).cgColor
+        addSubview(thumbView)
+
+        // Theme swatches row
+        let themes = BackgroundTheme.allCases
+        let swatchSize: CGFloat = 18
+        let gap: CGFloat = 8
+        let startX: CGFloat = 12
+        let swatchY: CGFloat = 46
+        for (i, theme) in themes.enumerated() {
+            let btn = NSButton(frame: NSRect(x: startX + CGFloat(i) * (swatchSize + gap), y: swatchY, width: swatchSize, height: swatchSize))
+            btn.isBordered = false
+            btn.title = ""
+            btn.tag = i
+            btn.toolTip = theme.title
+            btn.wantsLayer = true
+            btn.layer?.cornerRadius = swatchSize * 0.5
+            btn.target = self
+            btn.action = #selector(swatchClicked(_:))
+            styleSwatch(btn, theme: theme, selected: theme == currentTheme)
+            addSubview(btn)
+            swatchButtons.append((theme, btn))
         }
 
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: NSColor(calibratedWhite: 0.94, alpha: 0.92)
-        ]
-        let str = NSAttributedString(string: caption, attributes: attrs)
-        let sz = str.size()
-        str.draw(at: NSPoint(x: (bounds.width - sz.width) * 0.5, y: 10))
+        // Clean / Raw toggle pill on the right of swatch row
+        cleanButton.frame = NSRect(x: bounds.width - 96, y: swatchY - 2, width: 84, height: 22)
+        cleanButton.bezelStyle = .rounded
+        cleanButton.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+        cleanButton.controlSize = .small
+        cleanButton.target = self
+        cleanButton.action = #selector(cleanClicked)
+        updateCleanButton()
+        addSubview(cleanButton)
+
+        // Bottom action buttons: Copy & Send
+        copyButton.frame = NSRect(x: 12, y: 12, width: 86, height: 26)
+        copyButton.bezelStyle = .rounded
+        copyButton.title = "Copy"
+        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy")
+        copyButton.imagePosition = .imageLeading
+        copyButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
+        copyButton.target = self
+        copyButton.action = #selector(copyClicked)
+        addSubview(copyButton)
+
+        sendButton.frame = NSRect(x: 104, y: 12, width: bounds.width - 116, height: 26)
+        sendButton.bezelStyle = .rounded
+        sendButton.bezelColor = NSColor.systemBlue
+        sendButton.title = sendLabel
+        sendButton.image = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "Send")
+        sendButton.imagePosition = .imageLeading
+        sendButton.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
+        sendButton.target = self
+        sendButton.action = #selector(sendClicked)
+        addSubview(sendButton)
+    }
+
+    private func styleSwatch(_ btn: NSButton, theme: BackgroundTheme, selected: Bool) {
+        if theme.isTransparent {
+            btn.layer?.backgroundColor = NSColor(calibratedWhite: 0.25, alpha: 1.0).cgColor
+            btn.image = NSImage(systemSymbolName: "checkerboard.rectangle", accessibilityDescription: "Clean")
+            btn.contentTintColor = .white
+        } else {
+            let c = theme.gradientColors.start
+            let e = theme.gradientColors.end
+            btn.layer?.backgroundColor = NSColor(
+                calibratedRed: (c.0 + e.0) * 0.5,
+                green: (c.1 + e.1) * 0.5,
+                blue: (c.2 + e.2) * 0.5,
+                alpha: 1.0
+            ).cgColor
+            btn.image = nil
+        }
+        btn.layer?.borderWidth = selected ? 2.5 : 1.0
+        btn.layer?.borderColor = selected
+            ? NSColor.white.cgColor
+            : NSColor(calibratedWhite: 1.0, alpha: 0.25).cgColor
+    }
+
+    private func updateCleanButton() {
+        cleanButton.title = cleanEnabled ? "✂ Clean" : "Raw"
+        cleanButton.bezelColor = cleanEnabled ? NSColor.systemTeal : nil
+    }
+
+    func update(
+        pngData: Data,
+        width: Int,
+        height: Int,
+        statusText: String,
+        currentTheme: BackgroundTheme,
+        cleanEnabled: Bool,
+        sendLabel: String
+    ) {
+        self.pngData = pngData
+        self.previewImage = NSImage(data: pngData)
+        self.imgWidth = width
+        self.imgHeight = height
+        self.statusText = statusText
+        self.currentTheme = currentTheme
+        self.cleanEnabled = cleanEnabled
+        self.sendLabel = sendLabel
+
+        thumbView.image = previewImage
+        statusLabel.stringValue = statusText
+        sendButton.title = sendLabel
+        updateCleanButton()
+        for (theme, btn) in swatchButtons {
+            styleSwatch(btn, theme: theme, selected: theme == currentTheme)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef { removeTrackingArea(existing) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        onHoverChanged(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        onHoverChanged(false)
     }
 
     override func mouseDown(with event: NSEvent) {
-        // Click dismisses; drag exports the PNG straight into any chat app.
-        let pbItem = NSPasteboardItem()
-        pbItem.setData(pngData, forType: .png)
-        let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
-        draggingItem.setDraggingFrame(bounds, contents: previewImage)
-        beginDraggingSession(with: [draggingItem], event: event, source: self)
+        // Drag from thumbnail area exports the PNG straight into any chat app.
+        let loc = convert(event.locationInWindow, from: nil)
+        if thumbView.frame.contains(loc) {
+            let pbItem = NSPasteboardItem()
+            pbItem.setData(pngData, forType: .png)
+            let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
+            draggingItem.setDraggingFrame(thumbView.frame, contents: previewImage)
+            beginDraggingSession(with: [draggingItem], event: event, source: self)
+        }
     }
 
-    override func mouseUp(with event: NSEvent) {
-        onDismiss()
+    @objc private func swatchClicked(_ sender: NSButton) {
+        let idx = sender.tag
+        guard idx >= 0, idx < BackgroundTheme.allCases.count else { return }
+        actions.onSelectTheme(BackgroundTheme.allCases[idx])
     }
+
+    @objc private func cleanClicked() { actions.onToggleClean() }
+    @objc private func copyClicked() { actions.onCopy() }
+    @objc private func sendClicked() { actions.onSend() }
+    @objc private func closeClicked() { actions.onDismiss() }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         .copy
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        onDismiss()
+        actions.onDismiss()
     }
 }
