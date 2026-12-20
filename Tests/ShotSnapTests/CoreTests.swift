@@ -1,3 +1,4 @@
+import AVFoundation
 import CoreGraphics
 import CoreText
 import Foundation
@@ -8,6 +9,39 @@ import os
 @testable import ShotSnap
 
 final class CoreTests: XCTestCase {
+    func testRecordingHUDDocksBelowTarget() {
+        let visible = CGRect(x: -1000, y: 20, width: 1000, height: 780)
+        let target = CGRect(x: -800, y: 250, width: 400, height: 200)
+        let hud = RecordingHUD.dockedFrame(hudSize: CGSize(width: 269, height: 44),
+                                            targetRect: target, visibleFrame: visible)
+        XCTAssertEqual(hud.midX, target.midX)
+        XCTAssertEqual(hud.maxY, target.minY - 12)
+    }
+
+    func testRecordingHUDFlipsAboveAndClampsAtScreenEdge() {
+        let visible = CGRect(x: 0, y: 48, width: 1000, height: 750)
+        let target = CGRect(x: 870, y: 72, width: 120, height: 160)
+        let hud = RecordingHUD.dockedFrame(hudSize: CGSize(width: 269, height: 44),
+                                            targetRect: target, visibleFrame: visible)
+        XCTAssertEqual(hud.minY, target.maxY + 12)
+        XCTAssertEqual(hud.maxX, visible.maxX - 12)
+    }
+
+    func testRecordingHUDFallsBackToBottomCenterForFullScreen() {
+        let visible = CGRect(x: -1000, y: 48, width: 1000, height: 730)
+        let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
+        let hud = RecordingHUD.dockedFrame(hudSize: CGSize(width: 269, height: 44),
+                                            targetRect: target, visibleFrame: visible)
+        XCTAssertEqual(hud.midX, visible.midX)
+        XCTAssertEqual(hud.minY, visible.minY + 12)
+        XCTAssertTrue(visible.insetBy(dx: 12, dy: 12).contains(hud))
+    }
+
+    func testClipFormatTogglesBetweenGIFAndMP4() {
+        XCTAssertEqual(ClipFormat.gif.toggled, .mp4)
+        XCTAssertEqual(ClipFormat.mp4.toggled, .gif)
+    }
+
     func testAutoTrimRemovesWhitespaceWithoutCuttingContent() throws {
         let image = try makeImage(width: 160, height: 140) { context in
             context.setFillColor(gray: 0, alpha: 1)
@@ -112,6 +146,167 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(decoded.width, width, preset.rawValue)
             XCTAssertEqual(decoded.height, height, preset.rawValue)
         }
+    }
+
+    func testSidebarCropDistinguishesLongConnectorsFromFullHeightDividersInBothModes() throws {
+        for darkMode in [false, true] {
+            for fullHeight in [false, true] {
+                let image = try makeImage(width: 640, height: 1200) { context in
+                    context.setFillColor(gray: darkMode ? 0.08 : 0.98, alpha: 1)
+                    context.fill(CGRect(x: 0, y: 0, width: 640, height: 1200))
+                    context.setFillColor(gray: darkMode ? 0.20 : 0.86, alpha: 1)
+                    context.fill(CGRect(x: 120, y: fullHeight ? 0 : 40,
+                                        width: 1, height: fullHeight ? 1200 : 1120))
+                }
+                XCTAssertEqual(PostCleaner.cropSidebarDividers(from: image).width, fullHeight ? 517 : 640,
+                               "darkMode=\(darkMode), fullHeight=\(fullHeight)")
+            }
+        }
+    }
+
+    func testSidebarCropPreservesThreadAvatarsAndRemovesFullHeightDivider() throws {
+        for withDivider in [false, true] {
+            let image = try makeImage(width: 640, height: 400) { context in
+                context.setFillColor(gray: 0.72, alpha: 1)
+                context.fill(CGRect(x: 128, y: 50, width: 2, height: 300))
+                context.setFillColor(red: 0.15, green: 0.37, blue: 0.75, alpha: 1)
+                context.fillEllipse(in: CGRect(x: 108, y: 9, width: 42, height: 42))
+                context.fillEllipse(in: CGRect(x: 108, y: 349, width: 42, height: 42))
+                if withDivider {
+                    context.setFillColor(gray: 0.82, alpha: 1)
+                    context.fill(CGRect(x: 54, y: 0, width: 1, height: 400))
+                }
+            }
+            let expectedLeft = withDivider ? 57 : 0
+            XCTAssertEqual(PostCleaner.cropSidebarDividers(from: image).width, 640 - expectedLeft)
+            XCTAssertEqual(PostCleaner.computeCleanCropRect(from: image, scaleFactor: 1),
+                           CGRect(x: expectedLeft, y: 0, width: 640 - expectedLeft, height: 400))
+        }
+    }
+
+    @MainActor
+    func testClipFormatPersistsAndDefaultsToGIF() throws {
+        let name = "ShotSnapTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let config = ConfigStore(defaults: defaults)
+        XCTAssertEqual(config.clipFormat, .gif)
+        config.clipFormat = .mp4
+        XCTAssertEqual(ConfigStore(defaults: defaults).snapshot().clipFormat, .mp4)
+    }
+
+    func testClipCompositorCapsDimensionsAndUsesOpaqueCleanBackdrop() throws {
+        let frame = try makeImage(width: 1601, height: 919) {
+            $0.setFillColor(gray: 0, alpha: 1)
+            $0.fill(CGRect(x: 0, y: 0, width: 1601, height: 919))
+        }
+        for (format, maxWidth) in [(ClipFormat.mp4, 1080), (.gif, 800)] {
+            var config = styleConfig
+            config.clipFormat = format
+            config.theme = .clean
+            let compositor = try XCTUnwrap(ClipFrameCompositor(firstFrame: frame, scaleFactor: 1, config: config))
+            let styled = try XCTUnwrap(compositor.renderFrame(frame))
+            XCTAssertEqual(styled.width, maxWidth)
+            XCTAssertEqual(styled.height, compositor.pixelHeight)
+            if format == .mp4 {
+                XCTAssertEqual(styled.width % 2, 0)
+                XCTAssertEqual(styled.height % 2, 0)
+            }
+            let sample = try makeContext(width: 1, height: 1)
+            let corner = try XCTUnwrap(styled.cropping(to: CGRect(x: 0, y: 0, width: 1, height: 1)))
+            sample.draw(corner, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            let bytes = try XCTUnwrap(sample.data).assumingMemoryBound(to: UInt8.self)
+            XCTAssertGreaterThan(bytes[0], 235)
+            XCTAssertEqual(bytes[3], 255)
+        }
+    }
+
+    func testClipCompositorKeepsFirstFrameCrop() throws {
+        let first = try makeImage(width: 600, height: 400) {
+            $0.setFillColor(gray: 0, alpha: 1)
+            $0.fill(CGRect(x: 90, y: 60, width: 420, height: 280))
+        }
+        let next = try makeImage(width: 600, height: 400)
+        var config = styleConfig
+        config.autoTrimMargins = true
+        let compositor = try XCTUnwrap(ClipFrameCompositor(firstFrame: first, scaleFactor: 1, config: config))
+        let nextStyled = try XCTUnwrap(compositor.renderFrame(next))
+        XCTAssertEqual(compositor.cropRect, CGRect(x: 80, y: 50, width: 440, height: 300))
+        XCTAssertEqual(nextStyled.width, 440)
+        XCTAssertEqual(nextStyled.height, 300)
+
+        let smaller = try makeImage(width: 300, height: 200)
+        let smallerStyled = try XCTUnwrap(compositor.renderFrame(smaller))
+        XCTAssertEqual(smallerStyled.width, nextStyled.width)
+        XCTAssertEqual(smallerStyled.height, nextStyled.height)
+    }
+
+    @MainActor
+    func testNativeGIFEncodesMultipleLoopingFrames() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let first = try makeImage(width: 96, height: 64)
+        let second = try makeImage(width: 96, height: 64) {
+            $0.setFillColor(gray: 0, alpha: 1)
+            $0.fill(CGRect(x: 0, y: 0, width: 96, height: 64))
+        }
+        try await ClipEncoder.encode(frames: [first, second], format: .gif, to: url)
+        let data = try Data(contentsOf: url)
+        XCTAssertEqual(String(decoding: data.prefix(6), as: UTF8.self), "GIF89a")
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        XCTAssertEqual(CGImageSourceGetCount(source), 2)
+        let metadata = CGImageSourceCopyProperties(source, nil) as? [String: Any]
+        let gif = metadata?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
+        XCTAssertEqual(gif?[kCGImagePropertyGIFLoopCount as String] as? Int, 0)
+    }
+
+    func testEncodedGIFStaysWithinFifteenSecondLimit() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).gif")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = try makeImage(width: 32, height: 32)
+        try ClipEncoder.writeGIF(to: url, frameTimes: [0, 14.90, 14.99], duration: 15) { _ in image }
+        let source = try XCTUnwrap(CGImageSourceCreateWithURL(url as CFURL, nil))
+        let totalCentiseconds = try (0..<CGImageSourceGetCount(source)).reduce(0) { total, index in
+            let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any]
+            let gif = properties?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
+            let delay = try XCTUnwrap(gif?[kCGImagePropertyGIFUnclampedDelayTime as String] as? Double)
+            XCTAssertGreaterThanOrEqual(delay, 0.02)
+            return total + Int((delay * 100).rounded())
+        }
+        XCTAssertEqual(CGImageSourceGetCount(source), 2)
+        XCTAssertEqual(totalCentiseconds, 1500)
+    }
+
+    @MainActor
+    func testNativeMP4EncodesPlayableH264Video() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = try makeImage(width: 128, height: 96)
+        try await ClipEncoder.encode(frames: Array(repeating: image, count: 6), format: .mp4, to: url)
+        let data = try Data(contentsOf: url)
+        XCTAssertGreaterThan(data.count, 0)
+        XCTAssertEqual(String(decoding: data.dropFirst(4).prefix(4), as: UTF8.self), "ftyp")
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.loadTracks(withMediaType: .video)
+        let track = try XCTUnwrap(tracks.first)
+        let size = try await track.load(.naturalSize)
+        XCTAssertEqual(size, CGSize(width: 128, height: 96))
+        let descriptions = try await track.load(.formatDescriptions)
+        XCTAssertEqual(descriptions.first.map(CMFormatDescriptionGetMediaSubType), kCMVideoCodecType_H264)
+        let duration = try await asset.load(.duration)
+        XCTAssertEqual(duration.seconds, 0.25, accuracy: 0.05)
+    }
+
+    @MainActor
+    func testMP4WriterHoldsStaticFrameUntilStop() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let image = try makeImage(width: 128, height: 96)
+        let writer = try MP4ClipWriter(url: url, width: 128, height: 96, fps: 24)
+        XCTAssertTrue(try writer.append(image, at: .zero))
+        try await writer.finish(at: CMTime(seconds: 2, preferredTimescale: 600))
+        let duration = try await AVURLAsset(url: url).load(.duration)
+        XCTAssertEqual(duration.seconds, 2, accuracy: 0.05)
     }
 
     func testPostCleanerDoesNotCropProse() throws {

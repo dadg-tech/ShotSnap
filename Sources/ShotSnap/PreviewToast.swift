@@ -10,16 +10,17 @@ import UniformTypeIdentifiers
 /// Tears down its panel and all image buffers completely on dismiss (zero idle RAM).
 @MainActor
 final class PreviewToast {
-    struct Actions {
-        var onSelectTheme: (BackgroundTheme) -> Void
-        var onToggleClean: () -> Void
+    @MainActor struct Actions {
+        var onSelectTheme: (BackgroundTheme) -> Void = { _ in }
+        var onToggleClean: () -> Void = {}
         var onSend: () -> Void
         var onCopy: () -> Void
         var onRevealInFinder: () -> Void
         var onOpenPreview: () -> Void
-        var onOCR: (@escaping @MainActor (Bool) -> Void) -> Void
-        var onPin: () -> Void
-        var onEdit: () -> Void
+        var onOCR: (@escaping @MainActor (Bool) -> Void) -> Void = { $0(false) }
+        var onPin: () -> Void = {}
+        var onEdit: () -> Void = {}
+        var onLive: (() -> Void)?
         var onDismiss: () -> Void
     }
 
@@ -40,9 +41,11 @@ final class PreviewToast {
         cleanEnabled: Bool,
         sendLabel: String,
         hasSavedFile: Bool = false,
+        clipURL: URL? = nil,
+        clipFormat: ClipFormat = .gif,
         actions: Actions
     ) {
-        if let existingPanel = panel, let existingView = contentView {
+        if let existingPanel = panel, let existingView = contentView, existingView.clipURL == clipURL {
             existingView.update(
                 pngData: pngData,
                 width: width,
@@ -51,8 +54,11 @@ final class PreviewToast {
                 currentTheme: currentTheme,
                 cleanEnabled: cleanEnabled,
                 sendLabel: sendLabel,
-                hasSavedFile: hasSavedFile
+                hasSavedFile: hasSavedFile,
+                actions: actions
             )
+            setClipFormat(clipFormat)
+            onCleanup = actions.onDismiss
             scheduleDismiss()
             existingPanel.orderFrontRegardless()
             return
@@ -95,6 +101,7 @@ final class PreviewToast {
             cleanEnabled: cleanEnabled,
             sendLabel: sendLabel,
             hasSavedFile: hasSavedFile,
+            clipURL: clipURL,
             actions: actions,
             onHoverChanged: { [weak self] hovering in
                 self?.isHovering = hovering
@@ -111,6 +118,7 @@ final class PreviewToast {
             }
         )
 
+        root.setClipFormat(clipFormat)
         p.contentView = root
         p.alphaValue = 0.0
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -145,6 +153,10 @@ final class PreviewToast {
         DispatchQueue.main.asyncAfter(deadline: .now() + autoDismissDelay, execute: work)
     }
 
+    func setClipFormat(_ format: ClipFormat) {
+        contentView?.setClipFormat(format)
+    }
+
     func dismiss() {
         dismissWork?.cancel()
         dismissWork = nil
@@ -153,6 +165,7 @@ final class PreviewToast {
         let cleanup = onCleanup
         onCleanup = nil
         if let p = panel {
+            contentView?.clearThumbnail()
             p.orderOut(nil)
             p.contentView = nil
             panel = nil
@@ -285,7 +298,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private var cleanEnabled: Bool
     private var sendLabel: String
     private var hasSavedFile: Bool
-    private let actions: PreviewToast.Actions
+    private var actions: PreviewToast.Actions
     private let onHoverChanged: (Bool) -> Void
     private let onOCRFeedbackChanged: (Bool) -> Void
 
@@ -306,6 +319,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let ocrButton: GlassButton
     private let pinButton: GlassButton
     private let editButton: GlassButton
+    private let liveButton: GlassButton
+    let clipURL: URL?
     private let revealButton: GlassButton
     private let copyButton: GlassButton
     private let sendButton: GlassButton
@@ -321,6 +336,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         cleanEnabled: Bool,
         sendLabel: String,
         hasSavedFile: Bool,
+        clipURL: URL?,
         actions: PreviewToast.Actions,
         onHoverChanged: @escaping (Bool) -> Void,
         onOCRFeedbackChanged: @escaping (Bool) -> Void
@@ -335,6 +351,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.sendLabel = sendLabel
         self.hasSavedFile = hasSavedFile
         self.actions = actions
+        self.clipURL = clipURL
         self.onHoverChanged = onHoverChanged
         self.onOCRFeedbackChanged = onOCRFeedbackChanged
 
@@ -389,6 +406,9 @@ private final class ToastContentView: NSView, NSDraggingSource {
             fontSize: 11,
             cornerRadius: 8
         )
+
+        self.liveButton = GlassButton(frame: .zero, symbolName: "record.circle",
+                                     style: .activeTint(.systemRed), fontSize: 11, cornerRadius: 8)
 
         let actionY: CGFloat = 14
         let actionH: CGFloat = 30
@@ -492,7 +512,14 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         thumbView.frame = thumbContainer.bounds.insetBy(dx: 4, dy: 4)
         thumbView.imageScaling = .scaleProportionallyUpOrDown
-        thumbView.image = previewImage
+        if let clipURL, clipURL.pathExtension.lowercased() == "gif",
+           let gif = NSImage(contentsOf: clipURL) {
+            thumbView.animates = true
+            thumbView.image = gif
+        } else {
+            thumbView.animates = false
+            thumbView.image = previewImage
+        }
         thumbContainer.addSubview(thumbView)
 
         // Theme gradient swatches row
@@ -537,13 +564,24 @@ private final class ToastContentView: NSView, NSDraggingSource {
         editButton.onClick = { [weak self] in self?.actions.onEdit() }
         addSubview(editButton)
 
+        liveButton.toolTip = "Record live clip of this area"
+        liveButton.onClick = { [weak self] in self?.actions.onLive?() }
+        addSubview(liveButton)
+        layoutTools()
+        if clipURL != nil {
+            for swatch in swatchButtons { swatch.isHidden = true }
+            thumbContainer.frame = CGRect(x: inset, y: 48, width: w - inset * 2, height: thumbTop - 48)
+            thumbView.frame = thumbContainer.bounds.insetBy(dx: 4, dy: 4)
+            dimensionLabel.isHidden = true
+        }
+
         // Bottom primary action row
         revealButton.toolTip = "Reveal in Finder"
         revealButton.isEnabled = hasSavedFile
         revealButton.onClick = { [weak self] in self?.actions.onRevealInFinder() }
         addSubview(revealButton)
 
-        copyButton.toolTip = "Copy PNG to clipboard"
+        copyButton.toolTip = clipURL == nil ? "Copy image to clipboard" : "Copy clip file to clipboard"
         copyButton.onClick = { [weak self] in self?.handleCopyClick() }
         addSubview(copyButton)
 
@@ -560,7 +598,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
         currentTheme: BackgroundTheme,
         cleanEnabled: Bool,
         sendLabel: String,
-        hasSavedFile: Bool
+        hasSavedFile: Bool,
+        actions: PreviewToast.Actions
     ) {
         self.pngData = pngData
         self.previewImage = NSImage(data: pngData)
@@ -572,7 +611,10 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.sendLabel = sendLabel
         self.hasSavedFile = hasSavedFile
 
-        thumbView.image = previewImage
+        self.actions = actions
+        layoutTools()
+
+        if !thumbView.animates { thumbView.image = previewImage }
         statusLabel.stringValue = statusText
         dimensionLabel.stringValue = "\(width)×\(height)"
         sendButton.title = sendLabel
@@ -584,6 +626,25 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         for sw in swatchButtons {
             sw.isSelected = (sw.theme == currentTheme)
+        }
+    }
+
+    func setClipFormat(_ format: ClipFormat) {
+        liveButton.title = format.rawValue.uppercased()
+    }
+
+    func clearThumbnail() {
+        thumbView.animates = false
+        thumbView.image = nil
+    }
+
+    private func layoutTools() {
+        let buttons = [cleanButton, ocrButton, pinButton, editButton, liveButton]
+        let visibleCount = actions.onLive == nil ? 4 : 5
+        let width = (bounds.width - 28 - CGFloat(visibleCount - 1) * 7) / CGFloat(visibleCount)
+        for (index, button) in buttons.enumerated() {
+            button.isHidden = clipURL != nil || index >= visibleCount
+            button.frame = CGRect(x: 14 + CGFloat(index) * (width + 7), y: 50, width: width, height: 26)
         }
     }
 
@@ -628,9 +689,14 @@ private final class ToastContentView: NSView, NSDraggingSource {
         let loc = convert(event.locationInWindow, from: nil)
         guard hypot(loc.x - start.x, loc.y - start.y) >= 5 else { return }
         didStartThumbDrag = true
-        let pbItem = NSPasteboardItem()
-        pbItem.setData(pngData, forType: .png)
-        let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
+        let draggingItem: NSDraggingItem
+        if let clipURL {
+            draggingItem = NSDraggingItem(pasteboardWriter: clipURL as NSURL)
+        } else {
+            let item = NSPasteboardItem()
+            item.setData(pngData, forType: .png)
+            draggingItem = NSDraggingItem(pasteboardWriter: item)
+        }
         draggingItem.setDraggingFrame(thumbContainer.frame, contents: previewImage)
         beginDraggingSession(with: [draggingItem], event: event, source: self)
     }

@@ -89,6 +89,14 @@ enum CaptureEngine {
     }
 
     static func capture(target: CaptureTarget, includeCursor: Bool) async throws -> CapturedShot {
+        let (filter, configuration, scale) = try await captureSettings(target: target, includeCursor: includeCursor)
+        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
+        return CapturedShot(image: image, scaleFactor: scale)
+    }
+
+    static func captureSettings(
+        target: CaptureTarget, includeCursor: Bool, excludeOwnWindow: Bool = false
+    ) async throws -> (SCContentFilter, SCStreamConfiguration, CGFloat) {
         let myPID = ProcessInfo.processInfo.processIdentifier
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
 
@@ -136,14 +144,12 @@ enum CaptureEngine {
             cfg.colorSpaceName = colorSpaceName(for: display.displayID)
             cfg.ignoreShadowsSingleWindow = true
 
-            let cgImage = try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: cfg
-            )
-            return CapturedShot(image: cgImage, scaleFactor: pixelScale)
+            return (filter, cfg, pixelScale)
 
         case let .window(windowID, scaleFactor):
-            guard let scWindow = content.windows.first(where: { $0.windowID == windowID }) else {
+            guard let scWindow = content.windows.first(where: {
+                $0.windowID == windowID && (!excludeOwnWindow || $0.owningApplication?.processID != myPID)
+            }) else {
                 throw CaptureError.windowNotFound
             }
 
@@ -169,11 +175,7 @@ enum CaptureEngine {
             cfg.colorSpaceName = windowDisplay.map { colorSpaceName(for: $0.displayID) } ?? CGColorSpace.sRGB
             cfg.ignoreShadowsSingleWindow = true
 
-            let cgImage = try await SCScreenshotManager.captureImage(
-                contentFilter: filter,
-                configuration: cfg
-            )
-            return CapturedShot(image: cgImage, scaleFactor: pixelScale)
+            return (filter, cfg, pixelScale)
         }
     }
 }

@@ -299,9 +299,24 @@ enum ScreenshotSaver {
         directory: URL,
         date: Date
     ) -> URL? {
+        publish(overwriting: existingURL, fileExtension: fileExtension, directory: directory, date: date) {
+            try pngData.write(to: $0, options: .atomic)
+        }
+    }
+
+    static func saveClip(from source: URL) -> URL? {
+        publish(fileExtension: source.pathExtension, directory: saveDirectory(), date: Date(), prefix: "Clip") {
+            try FileManager.default.copyItem(at: source, to: $0)
+        }
+    }
+
+    private static func publish(
+        overwriting existingURL: URL? = nil, fileExtension: String, directory: URL, date: Date,
+        prefix: String = "Screenshot", write: (URL) throws -> Void
+    ) -> URL? {
         do {
             if let existingURL, existingURL.pathExtension.caseInsensitiveCompare(fileExtension) == .orderedSame {
-                try pngData.write(to: existingURL, options: .atomic)
+                try write(existingURL)
                 return existingURL
             }
 
@@ -316,13 +331,13 @@ enum ScreenshotSaver {
                 let formatter = DateFormatter()
                 formatter.locale = Locale(identifier: "en_US_POSIX")
                 formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-                basename = "Screenshot \(formatter.string(from: date))"
+                basename = "\(prefix) \(formatter.string(from: date))"
             }
 
             // Publish the complete file without replacing a concurrent macOS or ShotSnap capture.
             let temporary = directory.appendingPathComponent(".shotsnap-\(UUID().uuidString)")
             defer { try? fileManager.removeItem(at: temporary) }
-            try pngData.write(to: temporary)
+            try write(temporary)
 
             var index = 1
             while true {
