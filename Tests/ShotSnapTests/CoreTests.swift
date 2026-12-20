@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 import XCTest
+import os
 @testable import ShotSnap
 
 final class CoreTests: XCTestCase {
@@ -134,6 +135,25 @@ final class CoreTests: XCTestCase {
         let cleaned = PostCleaner.cleanPost(from: image, scaleFactor: 1)
         XCTAssertEqual(cleaned.width, image.width)
         XCTAssertEqual(cleaned.height, image.height)
+    }
+
+    func testPostCleanerWarmUpNotifiesConcurrentAndLateCallers() {
+        let callbacks = [expectation(description: "First caller"), expectation(description: "Second caller")]
+        DispatchQueue.concurrentPerform(iterations: callbacks.count) { index in
+            PostCleaner.warmUp {
+                XCTAssertTrue(PostCleaner.isWarm)
+                callbacks[index].fulfill()
+            }
+        }
+        wait(for: callbacks, timeout: 10)
+        XCTAssertTrue(PostCleaner.isWarm)
+
+        let callbackRan = OSAllocatedUnfairLock(initialState: false)
+        PostCleaner.warmUp {
+            callbackRan.withLock { $0 = true }
+        }
+        XCTAssertTrue(callbackRan.withLock { $0 })
+        XCTAssertTrue(PostCleaner.isWarm)
     }
 
     func testAnnotationsModifyTheirRegionsWithoutResizing() throws {
