@@ -137,23 +137,44 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(cleaned.height, image.height)
     }
 
-    func testPostCleanerWarmUpNotifiesConcurrentAndLateCallers() {
-        let callbacks = [expectation(description: "First caller"), expectation(description: "Second caller")]
-        DispatchQueue.concurrentPerform(iterations: callbacks.count) { index in
-            PostCleaner.warmUp {
-                XCTAssertTrue(PostCleaner.isWarm)
-                callbacks[index].fulfill()
+    func testWarmupCoalescesAndNotifiesConcurrentAndLateCallers() {
+        let warmup = VisionWarmup()
+        let owners = OSAllocatedUnfairLock(initialState: 0)
+        let calls = OSAllocatedUnfairLock(initialState: 0)
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            let start = warmup.begin { success in
+                XCTAssertTrue(success && warmup.isReady)
+                calls.withLock { $0 += 1 }
             }
+            if start { owners.withLock { $0 += 1 } }
         }
-        wait(for: callbacks, timeout: 10)
-        XCTAssertTrue(PostCleaner.isWarm)
+        XCTAssertEqual(owners.withLock { $0 }, 1)
+        XCTAssertEqual(calls.withLock { $0 }, 0)
+        warmup.finish(success: true)
+        XCTAssertFalse(warmup.begin { _ in calls.withLock { $0 += 1 } })
+        XCTAssertEqual(calls.withLock { $0 }, 9)
+    }
 
-        let callbackRan = OSAllocatedUnfairLock(initialState: false)
-        PostCleaner.warmUp {
-            callbackRan.withLock { $0 = true }
-        }
-        XCTAssertTrue(callbackRan.withLock { $0 })
-        XCTAssertTrue(PostCleaner.isWarm)
+    func testFailureIsNotReadyAndNextCaptureCanRetryAfterCooldown() {
+        let warmup = VisionWarmup()
+        let now = ContinuousClock.now
+        XCTAssertTrue(warmup.begin({ XCTAssertFalse($0) }, now: now))
+        warmup.finish(success: false, now: now)
+        XCTAssertFalse(warmup.isReady)
+        XCTAssertFalse(warmup.begin({ XCTAssertFalse($0) }, now: now))
+        XCTAssertTrue(warmup.begin(nil, now: now.advanced(by: .seconds(6))))
+        warmup.finish(success: true)
+        XCTAssertTrue(warmup.isReady)
+    }
+
+    func testCleanupOnlyReplacesItsOwnClipboardAndNeverAutoPastesRaw() {
+        let clipboard = CaptureClipboard(generation: 3, changeCount: 17)
+        XCTAssertTrue(clipboard.owns(3, currentCount: 17))
+        XCTAssertFalse(clipboard.owns(2, currentCount: 17))
+        XCTAssertFalse(clipboard.owns(3, currentCount: 18))
+        XCTAssertFalse(CaptureClipboard.allowsAutoPaste(enabled: true, cleanupPending: true))
+        XCTAssertTrue(CaptureClipboard.allowsAutoPaste(enabled: true, cleanupPending: false))
+        XCTAssertFalse(CaptureClipboard.allowsAutoPaste(enabled: false, cleanupPending: false))
     }
 
     func testAnnotationsModifyTheirRegionsWithoutResizing() throws {
