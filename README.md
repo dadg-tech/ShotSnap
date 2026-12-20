@@ -78,6 +78,20 @@ ShotSnap eliminates every unnecessary hop:
 
 *\*Competitor rows reflect architectural categories and typical published packaging rather than local side-by-side binary measurements — only ShotSnap and Apple framework baselines below were measured directly on this machine.*
 
+### Comparison with Open-Source Alternatives
+
+| Feature | **ShotSnap** | **Flameshot** (Qt/C++) | **Ksnip** (Qt/C++) | **ShareX** (.NET) | **Ray.so / Carbon / Web Beautifiers** | **screencapture + ImageMagick** |
+| --- | :---: | :---: | :---: | :---: | :---: | :---: |
+| macOS native (Swift/AppKit) | **Yes** | No (Qt) | No (Qt) | Windows only | No (browser) | CLI only |
+| Zero third-party deps | **Yes** | No (Qt libs) | No (Qt libs) | No (.NET) | No (Node/browser) | No (ImageMagick) |
+| Auto-beautify (shadow, corners, gradient) | **Yes** | No | No | Basic borders | Yes (manual upload) | Scriptable |
+| Smart post UI cleanup (sidebars, banners, likes) | **Yes** (on-device Vision) | No | No | No | No | No |
+| Instant clipboard / target-app paste | **Yes** | Clipboard | Clipboard | Yes (Windows) | Manual download/copy | Scriptable |
+| Interactive annotation (arrows, blur, text) | Not yet | **Strong** | **Strong** | **Strong** | No | No |
+| Scrolling / full-page capture | Not yet | No | No | **Yes** (Windows) | No | No |
+| Built-in OCR text copy | Not yet (uses Vision internally) | No | No | **Yes** (Windows) | No | No |
+| Pin screenshot on top of screen | Preview pill (5 s) | **Yes** | **Yes** | **Yes** | No | No |
+
 ---
 
 ## Benchmark Analysis
