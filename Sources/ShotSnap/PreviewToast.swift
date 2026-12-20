@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// Interactive floating preview pill.
 /// Supports hover-to-pause, live theme swatch switching, live Clean/Raw toggle,
-/// one-click Copy / Send to target app, and drag-out PNG export.
+/// one-click Copy, Send, or Reveal in Finder, and drag-out PNG export.
 /// Destroys its panel and all image references immediately on dismiss (zero idle RAM).
 @MainActor
 final class PreviewToast {
@@ -14,6 +14,7 @@ final class PreviewToast {
         var onToggleClean: () -> Void
         var onSend: () -> Void
         var onCopy: () -> Void
+        var onRevealInFinder: () -> Void
         var onDismiss: () -> Void
     }
 
@@ -32,6 +33,7 @@ final class PreviewToast {
         currentTheme: BackgroundTheme,
         cleanEnabled: Bool,
         sendLabel: String,
+        hasSavedFile: Bool = false,
         actions: Actions
     ) {
         if let existingPanel = panel, let existingView = contentView {
@@ -43,8 +45,11 @@ final class PreviewToast {
                 statusText: statusText,
                 currentTheme: currentTheme,
                 cleanEnabled: cleanEnabled,
-                sendLabel: sendLabel
+                sendLabel: sendLabel,
+                hasSavedFile: hasSavedFile,
+                actions: actions
             )
+            onCleanup = actions.onDismiss
             scheduleDismiss()
             existingPanel.orderFrontRegardless()
             return
@@ -85,6 +90,7 @@ final class PreviewToast {
             currentTheme: currentTheme,
             cleanEnabled: cleanEnabled,
             sendLabel: sendLabel,
+            hasSavedFile: hasSavedFile,
             actions: actions,
             onHoverChanged: { [weak self] hovering in
                 self?.isHovering = hovering
@@ -148,14 +154,16 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private var currentTheme: BackgroundTheme
     private var cleanEnabled: Bool
     private var sendLabel: String
-    private let actions: PreviewToast.Actions
+    private var actions: PreviewToast.Actions
     private let onHoverChanged: (Bool) -> Void
 
     private var trackingAreaRef: NSTrackingArea?
+    private var copyFeedbackReset: DispatchWorkItem?
 
     private let thumbView = NSImageView()
     private let statusLabel = NSTextField(labelWithString: "")
     private let cleanButton = NSButton()
+    private let revealButton = NSButton()
     private let copyButton = NSButton()
     private let sendButton = NSButton()
     private let closeButton = NSButton()
@@ -170,6 +178,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         currentTheme: BackgroundTheme,
         cleanEnabled: Bool,
         sendLabel: String,
+        hasSavedFile: Bool,
         actions: PreviewToast.Actions,
         onHoverChanged: @escaping (Bool) -> Void
     ) {
@@ -185,6 +194,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.onHoverChanged = onHoverChanged
         super.init(frame: frame)
         setupUI()
+        revealButton.isEnabled = hasSavedFile
     }
 
     @available(*, unavailable)
@@ -254,21 +264,39 @@ private final class ToastContentView: NSView, NSDraggingSource {
         updateCleanButton()
         addSubview(cleanButton)
 
-        // Bottom action buttons: Copy & Send
-        copyButton.frame = NSRect(x: 12, y: 12, width: 86, height: 26)
+        // Fixed widths keep Copy feedback from shifting the action row.
+        let actionInset: CGFloat = 12
+        let actionY: CGFloat = 12
+        let actionHeight: CGFloat = 26
+        let actionGap: CGFloat = 6
+
+        let revealTitle = "Reveal in Finder"
+        revealButton.frame = NSRect(x: actionInset, y: actionY, width: 34, height: actionHeight)
+        revealButton.bezelStyle = .rounded
+        revealButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: revealTitle)
+        revealButton.imagePosition = .imageOnly
+        revealButton.toolTip = revealTitle
+        revealButton.setAccessibilityLabel(revealTitle)
+        revealButton.target = self
+        revealButton.action = #selector(revealClicked)
+        addSubview(revealButton)
+
+        copyButton.frame = NSRect(x: revealButton.frame.maxX + actionGap, y: actionY, width: 74, height: actionHeight)
         copyButton.bezelStyle = .rounded
-        copyButton.title = "Copy"
-        copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy")
         copyButton.imagePosition = .imageLeading
         copyButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
         copyButton.target = self
         copyButton.action = #selector(copyClicked)
+        updateCopyButton(isCopied: false)
         addSubview(copyButton)
 
-        sendButton.frame = NSRect(x: 104, y: 12, width: bounds.width - 116, height: 26)
+        let sendX = copyButton.frame.maxX + actionGap
+        sendButton.frame = NSRect(x: sendX, y: actionY, width: bounds.width - sendX - actionInset, height: actionHeight)
         sendButton.bezelStyle = .rounded
         sendButton.bezelColor = NSColor.systemBlue
         sendButton.title = sendLabel
+        sendButton.toolTip = sendLabel
+        sendButton.cell?.lineBreakMode = .byTruncatingTail
         sendButton.image = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "Send")
         sendButton.imagePosition = .imageLeading
         sendButton.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
@@ -304,6 +332,14 @@ private final class ToastContentView: NSView, NSDraggingSource {
         cleanButton.bezelColor = cleanEnabled ? NSColor.systemTeal : nil
     }
 
+    private func updateCopyButton(isCopied: Bool) {
+        copyButton.title = isCopied ? "Copied" : "Copy"
+        copyButton.image = NSImage(
+            systemSymbolName: isCopied ? "checkmark" : "doc.on.doc",
+            accessibilityDescription: nil
+        )
+    }
+
     func update(
         pngData: Data,
         width: Int,
@@ -311,7 +347,9 @@ private final class ToastContentView: NSView, NSDraggingSource {
         statusText: String,
         currentTheme: BackgroundTheme,
         cleanEnabled: Bool,
-        sendLabel: String
+        sendLabel: String,
+        hasSavedFile: Bool = false,
+        actions: PreviewToast.Actions
     ) {
         self.pngData = pngData
         self.previewImage = NSImage(data: pngData)
@@ -321,10 +359,13 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.currentTheme = currentTheme
         self.cleanEnabled = cleanEnabled
         self.sendLabel = sendLabel
+        self.actions = actions
 
         thumbView.image = previewImage
         statusLabel.stringValue = statusText
         sendButton.title = sendLabel
+        sendButton.toolTip = sendLabel
+        revealButton.isEnabled = hasSavedFile
         updateCleanButton()
         for (theme, btn) in swatchButtons {
             styleSwatch(btn, theme: theme, selected: theme == currentTheme)
@@ -371,7 +412,20 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     @objc private func cleanClicked() { actions.onToggleClean() }
-    @objc private func copyClicked() { actions.onCopy() }
+    @objc private func revealClicked() { actions.onRevealInFinder() }
+
+    @objc private func copyClicked() {
+        actions.onCopy()
+        updateCopyButton(isCopied: true)
+        copyFeedbackReset?.cancel()
+        let reset = DispatchWorkItem { [weak self] in
+            self?.updateCopyButton(isCopied: false)
+            self?.copyFeedbackReset = nil
+        }
+        copyFeedbackReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: reset)
+    }
+
     @objc private func sendClicked() { actions.onSend() }
     @objc private func closeClicked() { actions.onDismiss() }
 

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import os
 import Vision
 
 /// On-device, zero-idle-RAM social post cleaner (Twitter/X, Threads, etc.).
@@ -16,6 +17,38 @@ enum PostCleaner {
         "translate post", "show more", "show this thread", "post your reply",
         "read more", "copy link", "перевести пост", "показать больше"
     ]
+
+    private static let warmUpLock = OSAllocatedUnfairLock()
+    // Access only while holding warmUpLock.
+    nonisolated(unsafe) private static var didWarmUp = false
+
+    /// Starts one background OCR request without blocking the selection overlay.
+    static func warmUp() {
+        let shouldWarmUp = warmUpLock.withLock {
+            guard !didWarmUp else { return false }
+            didWarmUp = true
+            return true
+        }
+        guard shouldWarmUp else { return }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            autoreleasepool {
+                guard let context = CGContext(
+                    data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+                ) else { return }
+                context.setFillColor(gray: 1, alpha: 1)
+                context.fill(CGRect(x: 0, y: 0, width: 64, height: 32))
+                guard let image = context.makeImage() else { return }
+
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.recognitionLanguages = ["ru-RU", "en-US"]
+                request.usesLanguageCorrection = false
+                try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+            }
+        }
+    }
 
     /// True if an observation looks like a compact social counter, optionally prefixed by a
     /// misread icon glyph (e.g. "42", "1.2K", "O 42", "t7 12", "© 757", "042", "75T").

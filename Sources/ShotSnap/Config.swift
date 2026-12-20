@@ -117,6 +117,8 @@ struct StyleConfig: Sendable {
     var includeCursor: Bool
     var autoPaste: Bool
     var showPreview: Bool
+    var playSound: Bool = true
+    var saveToDisk: Bool = true
     var interceptShortcut: Bool
     var autoTrimMargins: Bool
     var stripPostUI: Bool
@@ -137,6 +139,8 @@ final class ConfigStore {
         static let includeCursor = "shotsnap.includeCursor"
         static let autoPaste = "shotsnap.autoPaste"
         static let showPreview = "shotsnap.showPreview"
+        static let playSound = "shotsnap.playSound"
+        static let saveToDisk = "shotsnap.saveToDisk"
         static let hotkeyPreset = "shotsnap.hotkeyPreset"
         static let autoTrimMargins = "shotsnap.autoTrimMargins"
         static let stripPostUI = "shotsnap.stripPostUI"
@@ -188,6 +192,22 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Key.showPreview) }
     }
 
+    var playSound: Bool {
+        get {
+            if defaults.object(forKey: Key.playSound) == nil { return true }
+            return defaults.bool(forKey: Key.playSound)
+        }
+        set { defaults.set(newValue, forKey: Key.playSound) }
+    }
+
+    var saveToDisk: Bool {
+        get {
+            if defaults.object(forKey: Key.saveToDisk) == nil { return true }
+            return defaults.bool(forKey: Key.saveToDisk)
+        }
+        set { defaults.set(newValue, forKey: Key.saveToDisk) }
+    }
+
     var hotkeyPreset: HotkeyPreset {
         get {
             defaults.string(forKey: Key.hotkeyPreset).flatMap(HotkeyPreset.init(rawValue:)) ?? .cmdShift2
@@ -236,6 +256,8 @@ final class ConfigStore {
             includeCursor: includeCursor,
             autoPaste: autoPaste,
             showPreview: showPreview,
+            playSound: playSound,
+            saveToDisk: saveToDisk,
             interceptShortcut: interceptShortcut,
             autoTrimMargins: autoTrimMargins,
             stripPostUI: stripPostUI,

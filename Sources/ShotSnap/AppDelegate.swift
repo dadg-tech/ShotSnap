@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Retained ONLY while the interactive preview pill is visible; cleared immediately on dismiss.
     private var lastShot: CapturedShot?
     private var lastStyledPNG: Data?
+    private var lastSavedURL: URL?
     private var lastCleanEnabled: Bool = true
     private var renderGeneration: Int = 0
 
@@ -141,6 +142,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         toast.dismiss()
+        if config.stripPostUI {
+            // Warm Vision lazily while the user drags so post cleaning feels instant with 0 idle RAM.
+            Task.detached(priority: .utility) { PostCleaner.warmUp() }
+        }
         hotkey.isCaptureActive = true
         overlay.begin()
     }
@@ -149,6 +154,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isCapturing = true
         let snapshot = config.snapshot()
         let t0 = DispatchTime.now().uptimeNanoseconds
+
+        if snapshot.playSound {
+            SoundEffects.playShutter()
+        }
 
         Task { [weak self] in
             defer {
@@ -162,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     includeCursor: snapshot.includeCursor
                 )
 
-                // Offload compositing + PNG encoding off main thread.
+                // Offload cleaning + compositing + PNG encoding off main thread.
                 let styled = await Task.detached(priority: .userInitiated) {
                     ImageStyler.styleAndEncode(
                         image: shot.image,
@@ -172,6 +181,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }.value
 
                 guard let styled else { return }
+                let savedURL: URL? = snapshot.saveToDisk
+                    ? await Task.detached(priority: .userInitiated) {
+                        ScreenshotSaver.save(pngData: styled.pngData)
+                    }.value
+                    : nil
                 let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
 
                 let targetBundleID = snapshot.pasteTargetBundleID
@@ -184,7 +198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     pb.setData(styled.pngData, forType: .png)
                 }
 
-                var statusText = String(format: "Copied • %.0f ms", elapsedMs)
+                var statusText = savedURL != nil
+                    ? String(format: "Saved & Copied • %.0f ms", elapsedMs)
+                    : String(format: "Copied • %.0f ms", elapsedMs)
                 if canAutoPaste {
                     if targetBundleID.isEmpty {
                         await MainActor.run { HotkeyMonitor.postPasteCommand() }
@@ -205,12 +221,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         guard let self else { return }
                         self.lastShot = shot
                         self.lastStyledPNG = styled.pngData
+                        self.lastSavedURL = savedURL
                         self.lastCleanEnabled = snapshot.stripPostUI
                         self.presentPreviewToast(
                             styled: styled,
                             statusText: statusText,
                             theme: snapshot.theme,
-                            cleanEnabled: snapshot.stripPostUI
+                            cleanEnabled: snapshot.stripPostUI,
+                            hasSavedFile: savedURL != nil
                         )
                     }
                 }
@@ -226,7 +244,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         styled: ImageStyler.StyledResult,
         statusText: String,
         theme: BackgroundTheme,
-        cleanEnabled: Bool
+        cleanEnabled: Bool,
+        hasSavedFile: Bool
     ) {
         let sendLabel = config.pasteTargetName.isEmpty ? "Paste" : "Send → \(config.pasteTargetName)"
         toast.show(
@@ -237,16 +256,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             currentTheme: theme,
             cleanEnabled: cleanEnabled,
             sendLabel: sendLabel,
+            hasSavedFile: hasSavedFile,
             actions: PreviewToast.Actions(
                 onSelectTheme: { [weak self] newTheme in
                     guard let self else { return }
                     self.config.theme = newTheme
+                    if self.config.playSound { SoundEffects.playTick() }
                     self.rerenderLastShot()
                 },
                 onToggleClean: { [weak self] in
                     guard let self else { return }
                     self.lastCleanEnabled.toggle()
                     self.config.stripPostUI = self.lastCleanEnabled
+                    if self.config.playSound { SoundEffects.playTick() }
                     self.rerenderLastShot()
                 },
                 onSend: { [weak self] in
@@ -254,6 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setData(data, forType: .png)
+                    if self.config.playSound { SoundEffects.playTick() }
                     let targetID = self.config.pasteTargetBundleID
                     Task { @MainActor in
                         if targetID.isEmpty {
@@ -268,11 +291,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setData(data, forType: .png)
+                    if self.config.playSound { SoundEffects.playTick() }
+                },
+                onRevealInFinder: { [weak self] in
+                    guard let url = self?.lastSavedURL else { return }
+                    NSWorkspace.shared.activateFileViewerSelecting([url])
                 },
                 onDismiss: { [weak self] in
-                    guard let self, self.lastShot != nil else { return }
+                    guard let self, self.lastShot != nil || self.lastSavedURL != nil else { return }
                     self.lastShot = nil
                     self.lastStyledPNG = nil
+                    self.lastSavedURL = nil
                     self.renderGeneration += 1
                     self.toast.dismiss()
                 }
@@ -284,6 +313,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         renderGeneration += 1
         guard let shot = lastShot else { return }
         let gen = renderGeneration
+        let existingURL = lastSavedURL
         var mutableSnapshot = config.snapshot()
         mutableSnapshot.stripPostUI = lastCleanEnabled
         mutableSnapshot.autoTrimMargins = lastCleanEnabled
@@ -299,11 +329,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 )
             }.value
             guard let styled else { return }
+            let updatedURL: URL? = snapshot.saveToDisk
+                ? await Task.detached(priority: .userInitiated) {
+                    ScreenshotSaver.save(pngData: styled.pngData, overwriting: existingURL)
+                }.value
+                : existingURL
             let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
 
             await MainActor.run { [weak self] in
                 guard let self, self.renderGeneration == gen, self.lastShot != nil else { return }
                 self.lastStyledPNG = styled.pngData
+                self.lastSavedURL = updatedURL
                 let pb = NSPasteboard.general
                 pb.clearContents()
                 pb.setData(styled.pngData, forType: .png)
@@ -312,7 +348,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     styled: styled,
                     statusText: String(format: "%@ • %.0f ms", label, ms),
                     theme: snapshot.theme,
-                    cleanEnabled: self.lastCleanEnabled
+                    cleanEnabled: self.lastCleanEnabled,
+                    hasSavedFile: updatedURL != nil
                 )
             }
         }
@@ -542,6 +579,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action: #selector(toggleAutoPaste)
         ))
         menu.addItem(toggleItem(
+            title: "Save Copy (Same Folder as ⌘⇧4)",
+            isOn: config.saveToDisk,
+            action: #selector(toggleSaveToDisk)
+        ))
+        menu.addItem(toggleItem(
+            title: "Shutter Sound",
+            isOn: config.playSound,
+            action: #selector(togglePlaySound)
+        ))
+        menu.addItem(toggleItem(
             title: "Show Preview Pill",
             isOn: config.showPreview,
             action: #selector(togglePreview)
@@ -551,6 +598,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             isOn: config.includeCursor,
             action: #selector(toggleCursor)
         ))
+
+        let openFolderItem = NSMenuItem(
+            title: "Open Screenshots Folder…",
+            action: #selector(openScreenshotsFolder),
+            keyEquivalent: ""
+        )
+        openFolderItem.target = self
+        menu.addItem(openFolderItem)
 
         let loginEnabled = (SMAppService.mainApp.status == .enabled)
         menu.addItem(toggleItem(
@@ -676,6 +731,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleAutoPaste() {
         config.autoPaste.toggle()
+    }
+
+    @objc private func toggleSaveToDisk() {
+        config.saveToDisk.toggle()
+    }
+
+    @objc private func togglePlaySound() {
+        config.playSound.toggle()
+    }
+
+    @objc private func openScreenshotsFolder() {
+        let dir = ScreenshotSaver.saveDirectory()
+        NSWorkspace.shared.open(dir)
     }
 
     @objc private func togglePreview() {

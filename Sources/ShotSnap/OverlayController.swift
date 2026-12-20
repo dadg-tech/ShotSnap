@@ -16,6 +16,7 @@ final class OverlayController {
     var onCancel: (() -> Void)?
 
     private var panels: [OverlayPanel] = []
+    private weak var hintView: OverlayView?
     private var windows: [WindowCandidate] = []
     private(set) var isActive: Bool = false
     private(set) var isWindowMode: Bool = false
@@ -36,6 +37,7 @@ final class OverlayController {
             created.append(panel)
         }
         panels = created
+        moveHint(to: hintView(at: NSEvent.mouseLocation))
         NSCursor.crosshair.push()
     }
 
@@ -46,6 +48,18 @@ final class OverlayController {
         for panel in panels {
             panel.overlayView.setWindowMode(isWindowMode, cursorGlobal: mouse)
         }
+        moveHint(to: hintView(at: mouse))
+    }
+
+    private func hintView(at point: NSPoint) -> OverlayView? {
+        (panels.first { $0.frame.contains(point) } ?? panels.first)?.overlayView
+    }
+
+    fileprivate func moveHint(to view: OverlayView?) {
+        guard hintView !== view else { return }
+        hintView?.showsHint = false
+        hintView = view
+        view?.showsHint = true
     }
 
     func cancel() {
@@ -55,11 +69,45 @@ final class OverlayController {
         callback?()
     }
 
-    fileprivate func complete(with target: CaptureTarget) {
+    fileprivate func complete(with target: CaptureTarget, flashRect: NSRect) {
         guard isActive else { return }
         let callback = onSelect
         teardown()
+        Self.flashRect(flashRect)
         callback?(target)
+    }
+
+    private static func flashRect(_ appKitRect: NSRect) {
+        let panel = NSPanel(
+            contentRect: appKitRect,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .screenSaver
+        panel.backgroundColor = .white
+        panel.hasShadow = false
+        panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
+
+        // CaptureEngine excludes ShotSnap from display captures and isolates window captures.
+        let peakAlpha: CGFloat = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.25 : 0.65
+        panel.alphaValue = peakAlpha
+        panel.orderFrontRegardless()
+
+        let startedAt = ProcessInfo.processInfo.systemUptime
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { timer in
+            let elapsed = ProcessInfo.processInfo.systemUptime - startedAt
+            if elapsed >= 0.18 {
+                timer.invalidate()
+                MainActor.assumeIsolated { panel.orderOut(nil) }
+            } else {
+                let remaining = min(1, (0.18 - elapsed) / 0.12)
+                MainActor.assumeIsolated { panel.alphaValue = peakAlpha * CGFloat(remaining) }
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     fileprivate func windowCandidate(atGlobalAppKitPoint point: NSPoint) -> WindowCandidate? {
@@ -72,6 +120,7 @@ final class OverlayController {
     private func teardown() {
         isActive = false
         isWindowMode = false
+        hintView = nil
         NSCursor.pop()
         for panel in panels {
             panel.orderOut(nil)
@@ -148,6 +197,13 @@ private final class OverlayView: NSView {
     private unowned let controller: OverlayController
     private let screenFrame: NSRect
     private let scaleFactor: CGFloat
+    private let hintTopInset: CGFloat
+
+    var showsHint = false {
+        didSet {
+            if showsHint != oldValue { setNeedsDisplay(hintRect()) }
+        }
+    }
 
     private var dragStart: NSPoint?
     private var currentRect: NSRect = .null
@@ -165,10 +221,22 @@ private final class OverlayView: NSView {
         .foregroundColor: NSColor.white
     ]
 
+    private static let hintAttributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+        .foregroundColor: NSColor.white
+    ]
+    private static let regionHint = NSAttributedString(
+        string: "Drag a post  •  Space: Window  •  Esc: Cancel", attributes: hintAttributes
+    )
+    private static let windowHint = NSAttributedString(
+        string: "Click a window  •  Space: Region  •  Esc: Cancel", attributes: hintAttributes
+    )
+
     init(frame: NSRect, screen: NSScreen, controller: OverlayController) {
         self.controller = controller
         self.screenFrame = screen.frame
         self.scaleFactor = screen.backingScaleFactor
+        self.hintTopInset = max(40, screen.safeAreaInsets.top + 12)
         super.init(frame: frame)
         wantsLayer = false
     }
@@ -183,7 +251,7 @@ private final class OverlayView: NSView {
         }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseMoved, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -199,7 +267,9 @@ private final class OverlayView: NSView {
 
     func setWindowMode(_ enabled: Bool, cursorGlobal: NSPoint) {
         let old = activeDisplayRect()
+        if showsHint { setNeedsDisplay(hintRect()) }
         windowMode = enabled
+        if showsHint { setNeedsDisplay(hintRect()) }
         dragStart = nil
         currentRect = .null
         hoveredWindow = enabled ? controller.windowCandidate(atGlobalAppKitPoint: cursorGlobal) : nil
@@ -207,7 +277,12 @@ private final class OverlayView: NSView {
         invalidate(old: old, new: activeDisplayRect())
     }
 
+    override func mouseEntered(with event: NSEvent) {
+        mouseMoved(with: event)
+    }
+
     override func mouseMoved(with event: NSEvent) {
+        controller.moveHint(to: self)
         guard windowMode else { return }
         let old = activeDisplayRect()
         let global = convertPointToGlobal(event.locationInWindow)
@@ -219,17 +294,9 @@ private final class OverlayView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if windowMode {
-            let global = convertPointToGlobal(event.locationInWindow)
-            if let candidate = controller.windowCandidate(atGlobalAppKitPoint: global) {
-                controller.complete(with: CaptureTarget(kind: .window(windowID: candidate.windowID, scaleFactor: scaleFactor)))
-            } else {
-                controller.cancel()
-            }
-            return
-        }
-        let pt = event.locationInWindow
-        dragStart = pt
+        dragStart = event.locationInWindow
+        guard !windowMode, let pt = dragStart else { return }
+        controller.moveHint(to: nil)
         let old = currentRect
         currentRect = NSRect(origin: pt, size: .zero)
         invalidate(old: old, new: currentRect)
@@ -249,8 +316,20 @@ private final class OverlayView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard !windowMode, dragStart != nil else { return }
+        guard let start = dragStart else { return }
         dragStart = nil
+        if windowMode {
+            let global = convertPointToGlobal(start)
+            if let candidate = controller.windowCandidate(atGlobalAppKitPoint: global) {
+                controller.complete(
+                    with: CaptureTarget(kind: .window(windowID: candidate.windowID, scaleFactor: scaleFactor)),
+                    flashRect: candidate.appKitFrame
+                )
+            } else {
+                controller.cancel()
+            }
+            return
+        }
         let local = currentRect.standardized
         if local.width < 4 || local.height < 4 {
             controller.cancel()
@@ -263,7 +342,10 @@ private final class OverlayView: NSView {
             height: local.height
         )
         let quartz = CaptureEngine.appKitToQuartz(globalAppKit)
-        controller.complete(with: CaptureTarget(kind: .region(quartzRect: quartz, scaleFactor: scaleFactor)))
+        controller.complete(
+            with: CaptureTarget(kind: .region(quartzRect: quartz, scaleFactor: scaleFactor)),
+            flashRect: globalAppKit
+        )
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -285,7 +367,7 @@ private final class OverlayView: NSView {
 
                 if !localWin.isNull && !localWin.isEmpty {
                     ctx.beginPath()
-                    ctx.addRect(dirtyRect)
+                    ctx.addRect(bounds)
                     ctx.addRect(localWin)
                     ctx.fillPath(using: .evenOdd)
 
@@ -294,11 +376,12 @@ private final class OverlayView: NSView {
                     ctx.setStrokeColor(Self.windowHighlightStroke)
                     ctx.setLineWidth(2.0)
                     ctx.stroke(localWin.insetBy(dx: 1, dy: 1))
-                    drawBadge(text: "Click window  •  Space: Region", anchor: localWin, in: ctx)
+                    drawHint(in: ctx)
                     return
                 }
             }
             ctx.fill(dirtyRect)
+            drawHint(in: ctx)
             return
         }
 
@@ -306,7 +389,7 @@ private final class OverlayView: NSView {
         ctx.setFillColor(Self.dimColor)
         if !currentRect.isNull && currentRect.width >= 1 && currentRect.height >= 1 {
             ctx.beginPath()
-            ctx.addRect(dirtyRect)
+            ctx.addRect(bounds)
             ctx.addRect(currentRect)
             ctx.fillPath(using: .evenOdd)
 
@@ -319,7 +402,32 @@ private final class OverlayView: NSView {
             drawBadge(text: "\(pxW) × \(pxH)", anchor: currentRect, in: ctx)
         } else {
             ctx.fill(dirtyRect)
+            if dragStart == nil { drawHint(in: ctx) }
         }
+    }
+
+    private var hintText: NSAttributedString {
+        windowMode ? Self.windowHint : Self.regionHint
+    }
+
+    private func hintRect() -> NSRect {
+        let textSize = hintText.size()
+        let width = ceil(textSize.width) + 32
+        let height = ceil(textSize.height) + 14
+        return NSRect(x: floor(bounds.midX - width / 2), y: bounds.maxY - hintTopInset - height,
+                      width: width, height: height)
+    }
+
+    private func drawHint(in ctx: CGContext) {
+        guard showsHint else { return }
+        let pill = hintRect()
+        guard ctx.boundingBoxOfClipPath.intersects(pill) else { return }
+        let radius = pill.height / 2
+        let path = CGPath(roundedRect: pill, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        ctx.setFillColor(Self.badgeBackground)
+        ctx.addPath(path)
+        ctx.fillPath()
+        hintText.draw(at: NSPoint(x: pill.minX + 16, y: pill.minY + 7))
     }
 
     private func drawBadge(text: String, anchor: NSRect, in ctx: CGContext) {
