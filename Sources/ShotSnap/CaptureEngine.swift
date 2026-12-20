@@ -1,7 +1,8 @@
 import AppKit
 import CoreGraphics
 import Foundation
-import ScreenCaptureKit
+// The macOS 15 SDK does not annotate ScreenCaptureKit's shareable-content snapshot as Sendable.
+@preconcurrency import ScreenCaptureKit
 
 enum CaptureError: Error, LocalizedError {
     case noDisplay
