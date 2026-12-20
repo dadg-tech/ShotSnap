@@ -27,7 +27,11 @@ private final class CaptureSaveSession {
     var savedRenderGen: Int?
     var lastTask: Task<URL?, Never>?
 
-    init(captureID: Int) {
+    // Element cleanup is opt-in per capture, including after the toast disappears.
+    var elementCleanup: Bool?
+
+    init(captureID: Int, isElement: Bool) {
+        elementCleanup = isElement ? false : nil
         self.captureID = captureID
     }
 }
@@ -236,7 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         toast.dismiss()
-        if config.stripPostUI {
+        if !element && config.stripPostUI {
             // Warm Vision lazily while the user drags so post cleaning feels instant with 0 idle RAM.
             PostCleaner.warmUp()
         }
@@ -258,18 +262,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         renderGeneration += 1
         let myCaptureID = captureID
         let gen = renderGeneration
-        let session = CaptureSaveSession(captureID: myCaptureID)
+        let session = CaptureSaveSession(captureID: myCaptureID, isElement: target.isElement)
         saveSession = session
         publishedRenderGeneration = nil
         session.clipboard.generation = gen
         isOCRActive = false
         pendingVisionRerender = nil
 
-        if case let .region(rect, scale) = target.kind {
+        switch target.kind {
+        case let .region(rect, scale), let .element(rect, scale):
+            config.lastRegionIsElement = target.isElement
             config.lastRegionRect = rect
             config.lastRegionScale = scale
+        case .window: break
         }
-        let snapshot = config.snapshot()
+        let snapshot = config.snapshot(forElement: target.isElement)
         let t0 = DispatchTime.now().uptimeNanoseconds
 
         if snapshot.playSound {
@@ -421,7 +428,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !shouldDeferAutomaticRerender, let pending = pendingVisionRerender else { return }
         pendingVisionRerender = nil
         if pending.captureID == captureID, pending.generation == renderGeneration,
-           lastShot != nil, lastCleanEnabled, config.stripPostUI {
+           lastShot != nil, lastCleanEnabled, pending.session.elementCleanup ?? config.stripPostUI {
             rerenderLastShot(isAutomatic: true, overrideSnapshot: pending.snapshot)
         } else {
             finishDismissedCleanup(pending)
@@ -429,7 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func finishDismissedCleanup(_ pending: PendingVisionRerender) {
-        guard config.stripPostUI else { return }
+        guard pending.session.elementCleanup ?? config.stripPostUI else { return }
         let needsSave = pending.snapshot.saveToDisk && pending.saveGen == pending.session.latestSaveGen
         guard needsSave || canUpdateClipboard(pending.session, generation: pending.generation) else { return }
         var cleanConfig = pending.snapshot
@@ -458,7 +465,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func canUpdateClipboard(_ session: CaptureSaveSession, generation: Int) -> Bool {
-        session === saveSession && !shouldDeferAutomaticRerender && config.stripPostUI &&
+        session === saveSession && !shouldDeferAutomaticRerender && (session.elementCleanup ?? config.stripPostUI) &&
             session.clipboard.owns(generation, currentCount: NSPasteboard.general.changeCount)
     }
 
@@ -546,7 +553,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 if self.captureID == pending.captureID, self.renderGeneration == pending.generation,
-                   self.lastShot != nil, self.lastCleanEnabled, self.config.stripPostUI {
+                   self.lastShot != nil, self.lastCleanEnabled, session.elementCleanup ?? self.config.stripPostUI {
                     if self.shouldDeferAutomaticRerender {
                         self.pendingVisionRerender = pending
                     } else {
@@ -608,7 +615,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self else { return }
                     self.lastCleanEnabled.toggle()
                     self.lastCaptureTrimEnabled = self.lastCleanEnabled
-                    self.config.stripPostUI = self.lastCleanEnabled
+                    if let session = self.saveSession, session.elementCleanup != nil {
+                        session.elementCleanup = self.lastCleanEnabled
+                    } else {
+                        self.config.stripPostUI = self.lastCleanEnabled
+                    }
                     if self.config.playSound { SoundEffects.playTick() }
                     self.rerenderLastShot()
                 },
@@ -1300,11 +1311,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             CGRequestScreenCaptureAccess()
             return
         }
-        if config.stripPostUI {
+        if !config.lastRegionIsElement && config.stripPostUI {
             PostCleaner.warmUp()
         }
         let scale = max(1.0, config.lastRegionScale)
-        performCapture(target: CaptureTarget(kind: .region(quartzRect: rect, scaleFactor: scale)))
+        let kind: CaptureTarget.Kind = config.lastRegionIsElement
+            ? .element(quartzRect: rect, scaleFactor: scale)
+            : .region(quartzRect: rect, scaleFactor: scale)
+        performCapture(target: CaptureTarget(kind: kind))
     }
 
     @objc private func openRecentCapture(_ sender: NSMenuItem) {

@@ -59,7 +59,7 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.shotsnap.app.pli
 | --- | --- |
 | **`⌘⇧2`** *(default)* | Styled capture (`⌥⇧4`, `⌃⇧4`, `⌘⇧4` override, or Off in menu) |
 | **`⌘⌥⇧2`** | Capture Element • hover and click a highlighted item |
-| **`↑` / `↓` in Element** | Expand to parent / return to child |
+| **Scroll or `↑` / `↓` in Element** | Expand to a parent or return to the child under the pointer |
 | **`Space` in Element** | Switch to manual region selection |
 | **`Space` / `Esc`** | Toggle region ↔ window snap / Cancel |
 | **Click / drag thumbnail** | Open in **Preview.app** / Drag PNG directly into chat |
@@ -69,8 +69,10 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.shotsnap.app.pli
 **Capture Element** also runs from the menu bar. Grant Accessibility and Screen Recording.
 ShotSnap uses the app's accessibility tree, so available blocks vary by site and browser.
 Only the highlighted rectangle on the current display is captured, including any overlapping windows.
-There is no scrolling. If no block appears, use Space to drag a region or right-click to cancel.
-Your usual cleanup, save, and auto-paste settings apply.
+The wheel or trackpad changes the selection depth. The page stays in place.
+If no element or only the full area is available, press Space to drag a region or right-click to cancel.
+Element captures skip automatic margin trimming and post cleanup. Click Raw in the preview to apply
+cleanup to that shot, or OCR to copy text. Your usual save and auto-paste settings still apply.
 
 **Automation:** `open "shotsnap://capture?theme=ocean&ratio=16:9&clean=1"`
 

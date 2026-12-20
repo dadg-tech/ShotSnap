@@ -9,7 +9,9 @@ struct ElementPath: Sendable {
     }
 
     let frames: [CGRect]
+    let onlyContainer: Bool
     private(set) var index = 0
+    private var holdingParent = false
     var selected: CGRect? { frames.indices.contains(index) ? frames[index] : nil }
 
     init(nodes: [Node] = [], point: CGPoint = .zero, bounds: CGRect = .zero) {
@@ -26,10 +28,23 @@ struct ElementPath: Sendable {
             result.append(visible)
         }
         frames = result
+        onlyContainer = result.count == 1 && result.first == clip
+    }
+
+    /// A different child can be under the pointer while the selected parent stays put.
+    func preservingParent(from previous: ElementPath) -> ElementPath {
+        guard previous.holdingParent, let selected = previous.selected,
+              let newIndex = frames.firstIndex(of: selected) else { return self }
+        var updated = self
+        updated.index = newIndex
+        updated.holdingParent = true
+        return updated
     }
 
     mutating func move(by step: Int) {
-        if frames.indices.contains(index + step) { index += step }
+        guard frames.indices.contains(index + step) else { return }
+        index += step
+        holdingParent = index > 0
     }
 }
 
@@ -67,5 +82,26 @@ actor ElementPicker {
             current = (values[3] as! AXUIElement)
         }
         return ElementPath(nodes: nodes, point: point, bounds: bounds)
+    }
+}
+
+/// A mouse detent is one step. Accumulate precise trackpad deltas and discard inertia.
+struct ElementScroll {
+    private var distance: CGFloat = 0
+    private var lastTime: TimeInterval = -.infinity
+    private var lastStep: TimeInterval = -.infinity
+
+    mutating func step(delta: CGFloat, precise: Bool, time: TimeInterval) -> Int? {
+        guard delta != 0 else { return nil }
+        let direction = delta > 0 ? 1 : -1
+        guard precise else { return direction }
+        if time - lastTime > 0.25 || delta * distance < 0 { distance = 0 }
+        lastTime = time
+        guard time - lastStep >= 0.14 else { return nil }
+        distance += delta
+        guard abs(distance) >= 24 else { return nil }
+        distance = 0
+        lastStep = time
+        return direction
     }
 }

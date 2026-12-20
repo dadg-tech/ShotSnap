@@ -25,6 +25,8 @@ final class OverlayController {
     private let picker = ElementPicker()
     private var trackingTask: Task<Void, Never>?
     private var path = ElementPath()
+    private var selectedWindow: CGWindowID?
+    private var scroll = ElementScroll()
     fileprivate private(set) var elementMode = false
 
     func begin(element: Bool = false) {
@@ -65,16 +67,24 @@ final class OverlayController {
         let view = hintView(at: point)
         moveHint(to: view)
         let location = CaptureEngine.appKitToQuartz(CGRect(origin: point, size: .zero)).origin
-        if let selected = path.selected, !selected.contains(location) {
-            showElement(ElementPath())
-        }
         guard let candidate = windowCandidate(atGlobalAppKitPoint: point),
-              let screen = panels.first(where: { $0.frame.contains(point) }) else { return }
+              let screen = panels.first(where: { $0.frame.contains(point) }) else {
+            selectedWindow = nil
+            showElement(ElementPath())
+            return
+        }
         let bounds = candidate.quartzFrame.intersection(CaptureEngine.appKitToQuartz(screen.frame))
         let result = await picker.pick(pid: candidate.pid, point: location, bounds: bounds)
         guard !Task.isCancelled, elementMode, NSEvent.mouseLocation == point else { return }
-        // Keep the chosen ancestor when the pointer shifts within the same leaf.
-        if result.frames != path.frames { showElement(result) }
+        let next = selectedWindow == candidate.windowID ? result.preservingParent(from: path) : result
+        selectedWindow = candidate.windowID
+        showElement(next)
+    }
+
+    fileprivate func scrollElement(delta: CGFloat, precise: Bool, time: TimeInterval) {
+        guard elementMode, path.selected != nil,
+              let step = scroll.step(delta: delta, precise: precise, time: time) else { return }
+        stepElement(by: step)
     }
 
     func stepElement(by step: Int) {
@@ -85,16 +95,22 @@ final class OverlayController {
     }
 
     private func showElement(_ selection: ElementPath) {
+        if path.frames != selection.frames { scroll = ElementScroll() }
         path = selection
         let rect = selection.selected.map { CaptureEngine.quartzToAppKit($0) }
-        for panel in panels { panel.overlayView.highlight(rect) }
+        for panel in panels {
+            panel.overlayView.highlight(rect, onlyContainer: selection.onlyContainer)
+        }
     }
 
     private func stopPicking() {
         trackingTask?.cancel()
         trackingTask = nil
         elementMode = false
+        selectedWindow = nil
+        scroll = ElementScroll()
         path = ElementPath()
+        for panel in panels { panel.overlayView.stopAnimation() }
     }
 
     func toggleWindowMode() {
@@ -270,6 +286,10 @@ private final class OverlayView: NSView {
         }
     }
 
+    // Only the drawn frame interpolates. Hit testing and capture always use the AX frame.
+    private var animation: Task<Void, Never>?
+    private var animatedRect: CGRect?
+    private var elementHintText = OverlayView.elementHint
     private var pressedElement: CGRect?
     private var dragStart: NSPoint?
     private var currentRect: NSRect = .null
@@ -295,8 +315,14 @@ private final class OverlayView: NSView {
         string: "Drag a post  •  Space: Window  •  Esc: Cancel", attributes: hintAttributes
     )
     private static let elementHint = NSAttributedString(
-        string: "Click element  •  ↑ Parent  ↓ Child  •  Space: Region  •  Right-click: Cancel",
+        string: "Click element  •  Scroll or ↑ ↓ to resize selection  •  Space for region  •  Esc to cancel",
         attributes: hintAttributes
+    )
+    private static let unavailableHint = NSAttributedString(
+        string: "No accessible element here  •  Space to select a region  •  Esc to cancel", attributes: hintAttributes
+    )
+    private static let containerHint = NSAttributedString(
+        string: "Only the full area is available  •  Click to capture  •  Space to select a region", attributes: hintAttributes
     )
     private static let windowHint = NSAttributedString(
         string: "Click a window  •  Space: Region  •  Esc: Cancel", attributes: hintAttributes
@@ -363,16 +389,68 @@ private final class OverlayView: NSView {
         }
     }
 
-    func highlight(_ global: CGRect?) {
-        let old = currentRect
-        currentRect = global?.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
+    override func scrollWheel(with event: NSEvent) {
+        guard controller.elementMode else {
+            super.scrollWheel(with: event)
+            return
+        }
+        guard dragStart == nil, event.momentumPhase.isEmpty,
+              abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return }
+        controller.scrollElement(delta: event.scrollingDeltaY,
+                                 precise: event.hasPreciseScrollingDeltas, time: event.timestamp)
+    }
+
+    func stopAnimation() {
+        animation?.cancel()
+        animation = nil
+        animatedRect = nil
+    }
+
+    func highlight(_ global: CGRect?, onlyContainer: Bool) {
+        let hint = global == nil ? Self.unavailableHint : (onlyContainer ? Self.containerHint : Self.elementHint)
+        if elementHintText !== hint {
+            if showsHint { setNeedsDisplay(hintRect()) }
+            elementHintText = hint
+            if showsHint { setNeedsDisplay(hintRect()) }
+        }
+        let target = global?.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
             .intersection(bounds) ?? .null
-        invalidate(old: old, new: currentRect)
+        guard target != currentRect else { return }
+        let from = animatedRect ?? currentRect
+        stopAnimation()
+        currentRect = target
+        guard !from.isEmpty, !target.isEmpty, from.intersects(target),
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            invalidate(old: from, new: target)
+            return
+        }
+        animatedRect = from
+        let start = ProcessInfo.processInfo.systemUptime
+        animation = Task { [weak self] in
+            while !Task.isCancelled, let self {
+                let t = min(1, (ProcessInfo.processInfo.systemUptime - start) / 0.105)
+                let remaining = (1 - t) * (1 - t) * (1 - t)
+                let next = CGRect(
+                    x: target.minX + (from.minX - target.minX) * remaining,
+                    y: target.minY + (from.minY - target.minY) * remaining,
+                    width: target.width + (from.width - target.width) * remaining,
+                    height: target.height + (from.height - target.height) * remaining
+                )
+                self.invalidate(old: self.animatedRect ?? from, new: next)
+                self.animatedRect = t < 1 ? next : nil
+                if t >= 1 { break }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
         if controller.elementMode {
             guard currentRect.contains(event.locationInWindow) else { return }
+            if let drawn = animatedRect {
+                stopAnimation()
+                invalidate(old: drawn, new: currentRect)
+            }
             pressedElement = currentRect
             dragStart = event.locationInWindow
             return
@@ -435,8 +513,11 @@ private final class OverlayView: NSView {
             height: snappedLocal.height
         )
         let quartz = CaptureEngine.appKitToQuartz(globalAppKit)
+        let kind: CaptureTarget.Kind = controller.elementMode
+            ? .element(quartzRect: quartz, scaleFactor: scaleFactor)
+            : .region(quartzRect: quartz, scaleFactor: scaleFactor)
         controller.complete(
-            with: CaptureTarget(kind: .region(quartzRect: quartz, scaleFactor: scaleFactor)),
+            with: CaptureTarget(kind: kind),
             flashRect: globalAppKit
         )
     }
@@ -480,20 +561,21 @@ private final class OverlayView: NSView {
 
         // Region mode: single even-odd fill cuts out the selected rect cleanly.
         ctx.setFillColor(Self.dimColor)
-        if !currentRect.isNull && currentRect.width >= 1 && currentRect.height >= 1 {
+        let displayRect = animatedRect ?? currentRect
+        if !displayRect.isNull && displayRect.width >= 1 && displayRect.height >= 1 {
             ctx.beginPath()
             ctx.addRect(bounds)
-            ctx.addRect(currentRect)
+            ctx.addRect(displayRect)
             ctx.fillPath(using: .evenOdd)
 
             if controller.elementMode {
                 ctx.setFillColor(Self.windowHighlightFill)
-                ctx.fill(currentRect)
+                ctx.fill(displayRect)
                 drawHint(in: ctx)
             }
             ctx.setStrokeColor(Self.strokeColor)
             ctx.setLineWidth(1.0)
-            ctx.stroke(currentRect.insetBy(dx: 0.5, dy: 0.5))
+            ctx.stroke(displayRect.insetBy(dx: 0.5, dy: 0.5))
 
             let snapped = CaptureEngine.snapRectToPixels(
                 currentRect,
@@ -502,7 +584,7 @@ private final class OverlayView: NSView {
             )
             let pxW = Int(round(snapped.width * scaleFactor))
             let pxH = Int(round(snapped.height * scaleFactor))
-            drawBadge(text: "\(pxW) × \(pxH)", anchor: currentRect, in: ctx)
+            drawBadge(text: "\(pxW) × \(pxH)", anchor: displayRect, in: ctx)
         } else {
             ctx.fill(dirtyRect)
             if dragStart == nil { drawHint(in: ctx) }
@@ -510,7 +592,7 @@ private final class OverlayView: NSView {
     }
 
     private var hintText: NSAttributedString {
-        if controller.elementMode { return Self.elementHint }
+        if controller.elementMode { return elementHintText }
         return windowMode ? Self.windowHint : Self.regionHint
     }
 
