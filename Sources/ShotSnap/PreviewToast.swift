@@ -42,6 +42,7 @@ final class PreviewToast {
     private let autoDismissDelay: TimeInterval = 5.0
 
     func show(
+        displayID: CGDirectDisplayID?,
         pngData: Data,
         width: Int,
         height: Int,
@@ -58,6 +59,7 @@ final class PreviewToast {
     ) {
         if let existingPanel = panel, let existingView = contentView,
            (existingView.clipURL == nil) == (clipURL == nil) {
+            existingView.refreshWallpaper(displayID: displayID)
             existingView.update(
                 pngData: pngData,
                 width: width,
@@ -145,6 +147,7 @@ final class PreviewToast {
         )
 
         root.setClipFormat(clipFormat)
+        root.refreshWallpaper(displayID: displayID)
         p.contentView = root
         p.alphaValue = 0.0
         let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -243,13 +246,15 @@ private final class ThemeSwatchButton: NSView {
         dotLayer.startPoint = CGPoint(x: 0, y: 1)
         dotLayer.endPoint = CGPoint(x: 1, y: 0)
 
-        if theme.isTransparent {
+        layer?.addSublayer(dotLayer)
+        if theme.isTransparent || theme.usesWallpaper {
             dotLayer.colors = [
                 NSColor(calibratedWhite: 0.30, alpha: 1).cgColor,
                 NSColor(calibratedWhite: 0.20, alpha: 1).cgColor
             ]
             checkIcon.frame = dotRect.insetBy(dx: 2.5, dy: 2.5)
-            checkIcon.image = NSImage(systemSymbolName: "checkerboard.rectangle", accessibilityDescription: "Clean")
+            let symbol = theme.isTransparent ? "checkerboard.rectangle" : "photo.fill"
+            checkIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: theme.title)
             checkIcon.contentTintColor = NSColor(calibratedWhite: 0.92, alpha: 0.95)
             checkIcon.imageScaling = .scaleProportionallyDown
             addSubview(checkIcon)
@@ -263,15 +268,23 @@ private final class ThemeSwatchButton: NSView {
         }
         dotLayer.borderWidth = 0.5
         dotLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.22).cgColor
-        layer?.addSublayer(dotLayer)
-        if !theme.isTransparent {
-            checkIcon.isHidden = true
-        }
         updateRing()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    func setWallpaper(_ image: CGImage?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        checkIcon.isHidden = image != nil
+        dotLayer.colors = nil
+        dotLayer.backgroundColor = NSColor.darkGray.cgColor
+        dotLayer.contents = image
+        dotLayer.contentsGravity = .resizeAspectFill
+        dotLayer.masksToBounds = true
+        CATransaction.commit()
+    }
 
     private func updateRing() {
         if isSelected {
@@ -366,6 +379,22 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let copyButton: GlassButton
     private let sendButton: GlassButton
     private var swatchButtons: [ThemeSwatchButton] = []
+    private var wallpaperTask: Task<Void, Never>?
+
+    func refreshWallpaper(displayID: CGDirectDisplayID?) {
+        wallpaperTask?.cancel()
+        let source = DesktopWallpaper.current(displayID: displayID)
+        wallpaperTask = Task { [weak self] in
+            let (plain, blurred) = await Task.detached(priority: .utility) {
+                let image = source.image(maxSize: 128, preview: true)
+                return (image, image.flatMap { ImageStyler.blurWallpaper($0, strength: 0.14) })
+            }.value
+            guard let self, !Task.isCancelled else { return }
+            for button in swatchButtons where button.theme.usesWallpaper {
+                button.setWallpaper(button.theme == .wallpaper ? plain : blurred)
+            }
+        }
+    }
 
     init(
         frame: NSRect,
@@ -567,7 +596,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         // Theme gradient swatches row
         let swatchY: CGFloat = 84
         let swatchSize: CGFloat = 22
-        let swatchGap: CGFloat = 7
+        let swatchGap: CGFloat = 5
         for (i, theme) in BackgroundTheme.allCases.enumerated() {
             let sw = ThemeSwatchButton(
                 frame: NSRect(x: inset + CGFloat(i) * (swatchSize + swatchGap), y: swatchY, width: swatchSize, height: swatchSize),

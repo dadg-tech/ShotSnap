@@ -29,6 +29,15 @@ struct CaptureTarget: Sendable {
 struct CapturedShot: Sendable {
     let image: CGImage
     let scaleFactor: CGFloat
+    let displayID: CGDirectDisplayID?
+
+    @MainActor
+    func resolveWallpaper(in config: StyleConfig) -> StyleConfig {
+        guard config.theme.usesWallpaper else { return config }
+        var result = config
+        result.wallpaper = .current(displayID: displayID)
+        return result
+    }
 }
 
 enum CaptureEngine {
@@ -91,15 +100,15 @@ enum CaptureEngine {
 
     @MainActor
     static func capture(target: CaptureTarget, includeCursor: Bool) async throws -> CapturedShot {
-        let (filter, configuration, scale) = try await captureSettings(target: target, includeCursor: includeCursor)
+        let (filter, configuration, scale, displayID) = try await captureSettings(target: target, includeCursor: includeCursor)
         let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration)
-        return CapturedShot(image: image, scaleFactor: scale)
+        return CapturedShot(image: image, scaleFactor: scale, displayID: displayID)
     }
 
     @MainActor
     static func captureSettings(
         target: CaptureTarget, includeCursor: Bool, excludeOwnWindow: Bool = false
-    ) async throws -> (SCContentFilter, SCStreamConfiguration, CGFloat) {
+    ) async throws -> (SCContentFilter, SCStreamConfiguration, CGFloat, CGDirectDisplayID?) {
         let myPID = ProcessInfo.processInfo.processIdentifier
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
 
@@ -147,7 +156,7 @@ enum CaptureEngine {
             cfg.colorSpaceName = colorSpaceName(for: display.displayID)
             cfg.ignoreShadowsSingleWindow = true
 
-            return (filter, cfg, pixelScale)
+            return (filter, cfg, pixelScale, display.displayID)
 
         case let .window(windowID, scaleFactor):
             guard let scWindow = content.windows.first(where: {
@@ -178,7 +187,7 @@ enum CaptureEngine {
             cfg.colorSpaceName = windowDisplay.map { colorSpaceName(for: $0.displayID) } ?? CGColorSpace.sRGB
             cfg.ignoreShadowsSingleWindow = true
 
-            return (filter, cfg, pixelScale)
+            return (filter, cfg, pixelScale, windowDisplay?.displayID)
         }
     }
 }

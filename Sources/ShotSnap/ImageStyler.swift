@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreImage
 import Foundation
 import ImageIO
 import UniformTypeIdentifiers
@@ -17,8 +18,28 @@ enum ImageStyler {
         var pngData: Data { data }
     }
 
-    /// Pure CoreGraphics composite + ImageIO encode.
-    /// Zero CoreImage/Metal contexts, zero intermediate NSImage/NSBitmapImageRep copies.
+    // CIContext is documented thread-safe for concurrent rendering; macOS 15 SDK does not mark it Sendable.
+    private final class BlurContextBox: @unchecked Sendable {
+        let context = CIContext(options: [.cacheIntermediates: false])
+    }
+    private static let blurContextBox = BlurContextBox()
+    private static var blurContext: CIContext { blurContextBox.context }
+
+    private static func wallpaper(_ config: StyleConfig, canvas: CGRect) -> CGImage? {
+        guard config.theme.usesWallpaper, let wallpaper = config.wallpaper else { return nil }
+        let blurred = config.theme == .blurredWallpaper
+        let size = blurred ? 1024 : Int(max(canvas.width, canvas.height))
+        guard let image = wallpaper.image(maxSize: size) else { return nil }
+        return blurred ? blurWallpaper(image) : image
+    }
+
+    static func blurWallpaper(_ image: CGImage, strength: CGFloat = 0.045) -> CGImage? {
+        let input = CIImage(cgImage: image)
+        let radius = min(input.extent.width, input.extent.height) * strength
+        let output = input.clampedToExtent().applyingGaussianBlur(sigma: radius)
+        return blurContext.createCGImage(output, from: input.extent)
+    }
+
     static func styleAndEncode(
         image: CGImage,
         scaleFactor: CGFloat,
@@ -150,7 +171,7 @@ enum ImageStyler {
             ctx.fill(fullRect)
         }
 
-        // 1. Optional background gradient (clipped to subtle outer rounded rect).
+        // 1. Optional background (clipped to subtle outer rounded rect).
         if !config.theme.isTransparent {
             if roundBackground {
                 let outerPath = CGPath(
@@ -162,25 +183,37 @@ enum ImageStyler {
                 ctx.addPath(outerPath)
                 ctx.clip()
             }
-            let colors = config.theme.gradientColors
-            let cgColors = [
-                CGColor(
-                    colorSpace: srgbSpace,
-                    components: [colors.start.0, colors.start.1, colors.start.2, 1.0]
-                )!,
-                CGColor(
-                    colorSpace: srgbSpace,
-                    components: [colors.end.0, colors.end.1, colors.end.2, 1.0]
-                )!
-            ] as CFArray
-            var locations: [CGFloat] = [0.0, 1.0]
-            if let gradient = CGGradient(colorsSpace: srgbSpace, colors: cgColors, locations: &locations) {
-                ctx.drawLinearGradient(
-                    gradient,
-                    start: CGPoint(x: 0, y: fullRect.height),
-                    end: CGPoint(x: fullRect.width, y: 0),
-                    options: []
-                )
+            if let background = wallpaper(config, canvas: fullRect) {
+                let width = CGFloat(background.width)
+                let height = CGFloat(background.height)
+                let fill = max(fullRect.width / width, fullRect.height / height)
+                ctx.draw(background, in: CGRect(
+                    x: (fullRect.width - width * fill) / 2,
+                    y: (fullRect.height - height * fill) / 2,
+                    width: width * fill, height: height * fill
+                ))
+            } else {
+                // Wallpaper themes fall back to Graphite when macOS supplies no readable image.
+                let colors = config.theme.gradientColors
+                let cgColors = [
+                    CGColor(
+                        colorSpace: srgbSpace,
+                        components: [colors.start.0, colors.start.1, colors.start.2, 1.0]
+                    )!,
+                    CGColor(
+                        colorSpace: srgbSpace,
+                        components: [colors.end.0, colors.end.1, colors.end.2, 1.0]
+                    )!
+                ] as CFArray
+                var locations: [CGFloat] = [0.0, 1.0]
+                if let gradient = CGGradient(colorsSpace: srgbSpace, colors: cgColors, locations: &locations) {
+                    ctx.drawLinearGradient(
+                        gradient,
+                        start: CGPoint(x: 0, y: fullRect.height),
+                        end: CGPoint(x: fullRect.width, y: 0),
+                        options: []
+                    )
+                }
             }
             ctx.resetClip()
         }

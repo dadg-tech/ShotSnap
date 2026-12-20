@@ -9,6 +9,8 @@ enum BackgroundTheme: String, CaseIterable, Sendable {
     case sunset
     case aurora
     case light
+    case wallpaper
+    case blurredWallpaper = "wallpaper-blur"
 
     var title: String {
         switch self {
@@ -18,16 +20,19 @@ enum BackgroundTheme: String, CaseIterable, Sendable {
         case .sunset: return "Sunset"
         case .aurora: return "Aurora"
         case .light: return "Minimal Light"
+        case .wallpaper: return "Wallpaper"
+        case .blurredWallpaper: return "Wallpaper (Blurred)"
         }
     }
 
+    var usesWallpaper: Bool { self == .wallpaper || self == .blurredWallpaper }
     var isTransparent: Bool { self == .clean }
 
     var gradientColors: (start: (CGFloat, CGFloat, CGFloat), end: (CGFloat, CGFloat, CGFloat)) {
         switch self {
         case .clean:
             return ((0, 0, 0), (0, 0, 0))
-        case .graphite:
+        case .graphite, .wallpaper, .blurredWallpaper:
             return ((0.13, 0.14, 0.17), (0.05, 0.06, 0.08))
         case .ocean:
             return ((0.09, 0.25, 0.48), (0.04, 0.56, 0.62))
@@ -43,7 +48,7 @@ enum BackgroundTheme: String, CaseIterable, Sendable {
     var borderIsLight: Bool {
         switch self {
         case .clean, .light: return false
-        case .graphite, .ocean, .sunset, .aurora: return true
+        case .graphite, .ocean, .sunset, .aurora, .wallpaper, .blurredWallpaper: return true
         }
     }
 }
@@ -173,6 +178,7 @@ enum HotkeyPreset: String, CaseIterable, Sendable {
 
 struct StyleConfig: Sendable {
     var theme: BackgroundTheme
+    var wallpaper: DesktopWallpaper?
     var padding: PaddingPreset
     var aspectRatio: AspectRatioPreset
     var exportFormat: ExportFormat = .png
