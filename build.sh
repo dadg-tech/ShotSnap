@@ -11,6 +11,10 @@ CONTENTS="${APP_BUNDLE}/Contents"
 MACOS_DIR="${CONTENTS}/MacOS"
 RESOURCES_DIR="${CONTENTS}/Resources"
 
+RAW_VERSION="${SHOTSNAP_VERSION:-$(git describe --tags --abbrev=0 2>/dev/null || echo "1.0.0")}"
+APP_VERSION="${RAW_VERSION#v}"
+BUILD_NUMBER="${SHOTSNAP_BUILD_NUMBER:-$(git rev-list --count HEAD 2>/dev/null || echo "1")}"
+
 swift build -c release --disable-sandbox
 
 rm -rf "${APP_BUNDLE}"
@@ -51,9 +55,9 @@ cat > "${CONTENTS}/Info.plist" <<EOF
         </dict>
     </array>
     <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>

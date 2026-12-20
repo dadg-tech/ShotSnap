@@ -18,6 +18,7 @@ Requires **macOS 14.0+** (Apple Silicon).
 
 ```bash
 brew install --cask dadg-tech/tap/shotsnap
+xattr -cr /Applications/ShotSnap.app   # release builds are ad-hoc signed (unnotarized)
 open /Applications/ShotSnap.app
 ```
 

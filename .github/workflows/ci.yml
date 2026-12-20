@@ -27,6 +27,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build and package ShotSnap
+        env:
+          SHOTSNAP_VERSION: ${{ github.ref_name }}
+          SHOTSNAP_BUILD_NUMBER: ${{ github.run_number }}
         run: |
           ./build.sh
           ditto -c -k --sequesterRsrc --keepParent ShotSnap.app ShotSnap-macOS-arm64.zip
