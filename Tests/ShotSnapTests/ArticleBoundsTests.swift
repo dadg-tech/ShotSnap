@@ -235,3 +235,48 @@ extension ArticleBoundsTests {
         }
     }
 }
+
+extension ArticleBoundsTests {
+    func testFindsFollowingRowAcrossRetainedFeedPages() {
+        let feed = Array(0..<200)
+        for row in [0, 62, 63, 64, 127, 180, 198, 199, 250] {
+            let next = ArticleBounds.sibling(onlyOther: false, matches: { $0 == row }) { start, count in
+                Array(feed.dropFirst(start).prefix(count))
+            }
+            XCTAssertEqual(next, row < 199 ? row + 1 : nil, "row \(row)")
+        }
+    }
+
+    func testPageBoundaryRejectsShiftedOrUnavailableRows() {
+        for pair: [Int]? in [nil, [63], [64, 65]] {
+            let next = ArticleBounds.sibling(onlyOther: false, matches: { $0 == 63 }) { start, count in
+                if start == 0 { return Array(0..<count) }
+                XCTAssertEqual(start, 63)
+                XCTAssertEqual(count, 2)
+                return pair
+            }
+            XCTAssertNil(next)
+        }
+    }
+
+    func testSiblingLookupStopsWhenPageBudgetExpires() {
+        var reads = 0
+        let next = ArticleBounds.sibling(onlyOther: false, matches: { $0 == 180 }) { start, count -> [Int]? in
+            reads += 1
+            guard reads == 1 else { return nil }
+            return Array(start..<(start + count))
+        }
+        XCTAssertNil(next)
+        XCTAssertEqual(reads, 2)
+    }
+
+    func testOnlyOtherRequiresExactlyTwoChildren() {
+        for children in [[1], [1, 2], [2, 1], [1, 2, 3]] {
+            let other = ArticleBounds.sibling(onlyOther: true, matches: { $0 == 1 }) { start, count in
+                XCTAssertEqual(start, 0)
+                return Array(children.prefix(count))
+            }
+            XCTAssertEqual(other, children.count == 2 ? 2 : nil)
+        }
+    }
+}

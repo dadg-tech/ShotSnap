@@ -27,6 +27,29 @@ struct ArticleBounds {
         self.row = row
     }
 
+    /// Read bounded pages until the caller stops supplying them. When the
+    /// match ends a page, re-read the pair together in case the feed shifted.
+    static func sibling<Row>(onlyOther: Bool, matches: (Row) -> Bool,
+                             page: (Int, Int) -> [Row]?) -> Row? {
+        let count = onlyOther ? 3 : 64
+        var offset = 0
+        while let rows = page(offset, count) {
+            if onlyOther {
+                guard rows.count == 2, let index = rows.firstIndex(where: matches) else { return nil }
+                return rows[1 - index]
+            }
+            if let index = rows.firstIndex(where: matches) {
+                if index + 1 < rows.count { return rows[index + 1] }
+                guard rows.count == count, let pair = page(offset + index, 2),
+                      pair.count == 2, matches(pair[0]) else { return nil }
+                return pair[1]
+            }
+            guard rows.count == count else { return nil }
+            offset += count
+        }
+        return nil
+    }
+
     private static func aligned(_ a: CGRect, _ b: CGRect) -> Bool {
         abs(a.minX - b.minX) <= 4 && abs(a.maxX - b.maxX) <= 4
     }
@@ -187,15 +210,16 @@ extension ElementPicker {
     private func nextSibling(of element: AXUIElement, in parent: AXUIElement, onlyOther: Bool = false) -> ElementPath.Node? {
         guard !Task.isCancelled else { return nil }
         AXUIElementSetMessagingTimeout(parent, 0.012)
-        var output: CFArray?
-        // Limit IPC on large lists. If the current row isn't present, leave AX geometry alone.
-        guard AXUIElementCopyAttributeValues(parent, kAXChildrenAttribute as CFString, 0, 64, &output) == .success,
-              let rows = output as? [AnyObject],
-              let index = rows.firstIndex(where: { CFEqual($0, element) }),
-              !Task.isCancelled, !onlyOther || rows.count == 2 else { return nil }
-        let target = onlyOther ? 1 - index : index + 1
-        guard rows.indices.contains(target), CFGetTypeID(rows[target]) == AXUIElementGetTypeID() else { return nil }
-        let next = rows[target] as! AXUIElement
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(22))
+        let sibling: AnyObject? = ArticleBounds.sibling(onlyOther: onlyOther, matches: { CFEqual($0, element) }) { offset, count in
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { return nil }
+            var output: CFArray?
+            guard AXUIElementCopyAttributeValues(parent, kAXChildrenAttribute as CFString,
+                                                 offset, count, &output) == .success else { return nil }
+            return output as? [AnyObject]
+        }
+        guard let sibling, !Task.isCancelled, CFGetTypeID(sibling) == AXUIElementGetTypeID() else { return nil }
+        let next = sibling as! AXUIElement
         AXUIElementSetMessagingTimeout(next, 0.012)
         let keys = [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
         var attributes: CFArray?
