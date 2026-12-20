@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let overlay = OverlayController()
     private let toast = PreviewToast()
     private var isCapturing = false
+    private var permissionPollTimer: Timer?
 
     private static let knownChatApps: [(name: String, bundleID: String)] = [
         ("Telegram", "ru.keepcoder.Telegram"),
@@ -27,10 +28,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if config.interceptShortcut {
             startHotkeyIfPermitted()
+            if !hotkey.isRunning {
+                startPermissionPolling()
+            }
         }
+        updateStatusIcon()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopPermissionPolling()
         hotkey.stop()
         toast.dismiss()
     }
@@ -77,10 +83,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func updateStatusIcon() {
+        guard let button = statusItem?.button else { return }
+        let ready = CGPreflightScreenCaptureAccess() && (!config.interceptShortcut || hotkey.isRunning)
+        let symbol = ready ? "camera.viewfinder" : "exclamationmark.triangle"
+        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: ready ? "ShotSnap Ready" : "ShotSnap Needs Permissions")
+        icon?.isTemplate = true
+        button.image = icon
+        button.toolTip = ready
+            ? "ShotSnap — ⌘⇧4 active"
+            : "ShotSnap — click to finish permissions"
+    }
+
     private func startHotkeyIfPermitted() {
-        guard AXIsProcessTrusted() else { return }
+        guard AXIsProcessTrusted() else {
+            updateStatusIcon()
+            return
+        }
         hotkey.isEnabled = config.interceptShortcut
-        _ = hotkey.start()
+        if hotkey.start() {
+            stopPermissionPolling()
+        }
+        updateStatusIcon()
+    }
+
+    /// Polls every 1.5s ONLY while permissions/event tap are missing, then stops completely (0% idle CPU).
+    private func startPermissionPolling() {
+        guard permissionPollTimer == nil else { return }
+        permissionPollTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.config.interceptShortcut && !self.hotkey.isRunning {
+                    self.startHotkeyIfPermitted()
+                } else {
+                    self.stopPermissionPolling()
+                    self.updateStatusIcon()
+                }
+            }
+        }
+    }
+
+    private func stopPermissionPolling() {
+        permissionPollTimer?.invalidate()
+        permissionPollTimer = nil
     }
 
     @objc private func beginCapture() {
@@ -212,8 +257,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let state = WaitState()
 
-            @MainActor
-            func finish(_ success: Bool) {
+            let finish: @MainActor @Sendable (Bool) -> Void = { success in
                 guard !state.resumed else { return }
                 state.resumed = true
                 if let observer = state.observer {
@@ -249,6 +293,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if config.interceptShortcut && !hotkey.isRunning {
             startHotkeyIfPermitted()
         }
+
+        let hasScreenNow = CGPreflightScreenCaptureAccess()
+        let hasAXNow = AXIsProcessTrusted()
+        let tapActive = hotkey.isRunning
+        let statusLine: String
+        if !hasScreenNow && !hasAXNow {
+            statusLine = "Status: Needs Screen Recording & Accessibility"
+        } else if !hasScreenNow {
+            statusLine = "Status: Needs Screen Recording"
+        } else if !hasAXNow {
+            statusLine = "Status: Needs Accessibility (for ⌘⇧4)"
+        } else if config.interceptShortcut && !tapActive {
+            statusLine = "Status: ⌘⇧4 Tap Blocked (check Input Monitoring)"
+        } else if config.interceptShortcut {
+            statusLine = "Status: Ready — ⌘⇧4 Active"
+        } else {
+            statusLine = "Status: Ready (⌘⇧4 Intercept Off)"
+        }
+        let statusItem = NSMenuItem(title: statusLine, action: nil, keyEquivalent: "")
+        statusItem.isEnabled = false
+        menu.addItem(statusItem)
+        menu.addItem(.separator())
 
         let captureItem = NSMenuItem(
             title: "Capture Styled Screenshot",
@@ -378,8 +444,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
 
         // Permissions status
-        let hasScreen = CGPreflightScreenCaptureAccess()
-        let hasAX = AXIsProcessTrusted()
+        let hasScreen = hasScreenNow
+        let hasAX = hasAXNow
 
         if !hasScreen {
             let item = NSMenuItem(
@@ -394,6 +460,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let item = NSMenuItem(
                 title: "Grant Accessibility (⌘⇧4 & Paste)…",
                 action: #selector(openAccessibilitySettings),
+                keyEquivalent: ""
+            )
+            item.target = self
+            menu.addItem(item)
+        }
+        if hasAX && config.interceptShortcut && !tapActive {
+            let item = NSMenuItem(
+                title: "Grant Input Monitoring…",
+                action: #selector(openInputMonitoringSettings),
                 keyEquivalent: ""
             )
             item.target = self
@@ -437,9 +512,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkey.isEnabled = config.interceptShortcut
         if config.interceptShortcut {
             startHotkeyIfPermitted()
+            if !hotkey.isRunning { startPermissionPolling() }
         } else {
+            stopPermissionPolling()
             hotkey.stop()
         }
+        updateStatusIcon()
     }
 
     @objc private func selectPasteTarget(_ sender: NSMenuItem) {
@@ -511,6 +589,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         AXIsProcessTrustedWithOptions(opts)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func openInputMonitoringSettings() {
+        CGRequestListenEventAccess()
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
             NSWorkspace.shared.open(url)
         }
     }

@@ -46,8 +46,15 @@ cat > "${CONTENTS}/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad-hoc sign so TCC permissions stay tied to a stable bundle structure.
-codesign --force --deep --sign - "${APP_BUNDLE}"
+# Prefer a real Apple Development identity so macOS TCC permissions survive rebuilds.
+SIGN_ID="${SHOTSNAP_CODESIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^[[:space:]]*[0-9]*) \([0-9A-F]\{40\}\) "Apple Development:.*/\1/p' | head -n 1 || true)}"
+if [ -z "${SIGN_ID}" ]; then
+    SIGN_ID="-"
+    echo "Signing ad-hoc (no Apple Development identity found; TCC grants may reset on rebuild)"
+else
+    echo "Signing with Apple Development identity ${SIGN_ID} (TCC grants persist across rebuilds)"
+fi
+codesign --force --deep --sign "${SIGN_ID}" "${APP_BUNDLE}"
 
 echo "Built ${APP_BUNDLE}"
 du -sh "${APP_BUNDLE}"
