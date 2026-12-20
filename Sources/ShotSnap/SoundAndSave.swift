@@ -34,21 +34,40 @@ enum ScreenshotSaver {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true)
     }
 
-    static func save(pngData: Data, overwriting existingURL: URL? = nil) -> URL? {
+    static func save(
+        pngData: Data,
+        overwriting existingURL: URL? = nil,
+        fileExtension: String = "png"
+    ) -> URL? {
+        save(
+            pngData: pngData,
+            overwriting: existingURL,
+            fileExtension: fileExtension,
+            directory: existingURL?.deletingLastPathComponent() ?? saveDirectory(),
+            date: Date()
+        )
+    }
+
+    static func save(
+        pngData: Data,
+        overwriting existingURL: URL? = nil,
+        fileExtension: String = "png",
+        directory: URL,
+        date: Date
+    ) -> URL? {
         do {
-            if let existingURL {
+            if let existingURL, existingURL.pathExtension.caseInsensitiveCompare(fileExtension) == .orderedSame {
                 try pngData.write(to: existingURL, options: .atomic)
                 return existingURL
             }
 
-            let directory = saveDirectory()
             let fileManager = FileManager.default
             try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
 
             let formatter = DateFormatter()
             formatter.locale = Locale(identifier: "en_US_POSIX")
             formatter.dateFormat = "yyyy-MM-dd 'at' HH.mm.ss"
-            let basename = "Screenshot \(formatter.string(from: Date()))"
+            let basename = "Screenshot \(formatter.string(from: date))"
 
             // Publish the complete file without replacing a concurrent macOS or ShotSnap capture.
             let temporary = directory.appendingPathComponent(".shotsnap-\(UUID().uuidString)")
@@ -58,7 +77,7 @@ enum ScreenshotSaver {
             var index = 1
             while true {
                 let suffix = index == 1 ? "" : " \(index)"
-                let destination = directory.appendingPathComponent("\(basename)\(suffix).png")
+                let destination = directory.appendingPathComponent("\(basename)\(suffix).\(fileExtension)")
                 let result = temporary.withUnsafeFileSystemRepresentation { source in
                     destination.withUnsafeFileSystemRepresentation { target in
                         guard let source, let target else { return EINVAL }

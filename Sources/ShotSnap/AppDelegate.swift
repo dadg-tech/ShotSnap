@@ -191,6 +191,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func performCapture(target: CaptureTarget) {
         isCapturing = true
+        if case let .region(rect, scale) = target.kind {
+            config.lastRegionRect = rect
+            config.lastRegionScale = scale
+        }
         let snapshot = config.snapshot()
         let t0 = DispatchTime.now().uptimeNanoseconds
 
@@ -222,9 +226,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let styled else { return }
                 let savedURL: URL? = snapshot.saveToDisk
                     ? await Task.detached(priority: .userInitiated) {
-                        ScreenshotSaver.save(pngData: styled.pngData)
+                        ScreenshotSaver.save(pngData: styled.data, fileExtension: snapshot.exportFormat.fileExtension)
                     }.value
                     : nil
+                if let savedURL {
+                    await MainActor.run { [weak self] in
+                        self?.config.addRecentFilePath(savedURL.path)
+                    }
+                }
                 let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
 
                 let targetBundleID = snapshot.pasteTargetBundleID
@@ -355,15 +364,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                     self.toast.dismiss()
                 },
-                onOCR: { [weak self] in
-                    guard let self, let shot = self.lastShot else { return false }
-                    let text = TextOCR.extractText(from: shot.image)
-                    guard !text.isEmpty else { return false }
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(text, forType: .string)
-                    if self.config.playSound { SoundEffects.playTick() }
-                    return true
+                onOCR: { [weak self] completion in
+                    guard let self, let shot = self.lastShot else {
+                        completion(false)
+                        return
+                    }
+                    let img = shot.image
+                    Task.detached(priority: .userInitiated) {
+                        let text = TextOCR.extractText(from: img)
+                        await MainActor.run { [weak self] in
+                            guard !text.isEmpty else {
+                                completion(false)
+                                return
+                            }
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.setString(text, forType: .string)
+                            if self?.config.playSound == true { SoundEffects.playTick() }
+                            completion(true)
+                        }
+                    }
                 },
                 onPin: { [weak self] in
                     guard let self, let data = self.lastStyledPNG else { return }
@@ -439,7 +459,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let styled else { return }
             let updatedURL: URL? = snapshot.saveToDisk
                 ? await Task.detached(priority: .userInitiated) {
-                    ScreenshotSaver.save(pngData: styled.pngData, overwriting: existingURL)
+                    ScreenshotSaver.save(
+                        pngData: styled.data,
+                        overwriting: existingURL,
+                        fileExtension: snapshot.exportFormat.fileExtension
+                    )
                 }.value
                 : existingURL
             let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
@@ -578,10 +602,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .optShift4: captureItem.keyEquivalentModifierMask = [.option, .shift]
         case .ctrlShift4: captureItem.keyEquivalentModifierMask = [.control, .shift]
         case .cmdShift2, .cmdShift4: captureItem.keyEquivalentModifierMask = [.command, .shift]
-        case .disabled: captureItem.keyEquivalentModifierMask = []
+        case .disabled, .custom: captureItem.keyEquivalentModifierMask = []
         }
         captureItem.target = self
         menu.addItem(captureItem)
+
+        if config.lastRegionRect != nil {
+            let repeatItem = NSMenuItem(
+                title: "Capture Last Region",
+                action: #selector(captureLastRegion),
+                keyEquivalent: ""
+            )
+            repeatItem.target = self
+            menu.addItem(repeatItem)
+        }
+
+        // Disk-backed recent captures submenu (0 MB retained PNGs in RAM)
+        let recentPaths = config.recentFilePaths.filter { FileManager.default.fileExists(atPath: $0) }
+        if !recentPaths.isEmpty {
+            let recentMenu = NSMenu()
+            for path in recentPaths {
+                let url = URL(fileURLWithPath: path)
+                let item = NSMenuItem(title: url.lastPathComponent, action: #selector(openRecentCapture(_:)), keyEquivalent: "")
+                item.representedObject = path
+                item.target = self
+                recentMenu.addItem(item)
+            }
+            let recentRoot = NSMenuItem(title: "Recent Captures", action: nil, keyEquivalent: "")
+            recentRoot.submenu = recentMenu
+            menu.addItem(recentRoot)
+        }
 
         menu.addItem(.separator())
 
@@ -623,6 +673,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ratioRoot = NSMenuItem(title: "Framing", action: nil, keyEquivalent: "")
         ratioRoot.submenu = ratioMenu
         menu.addItem(ratioRoot)
+
+        // Export format submenu (PNG lossless vs compact JPEG)
+        let formatMenu = NSMenu()
+        for fmt in ExportFormat.allCases {
+            let item = NSMenuItem(title: fmt.title, action: #selector(selectExportFormat(_:)), keyEquivalent: "")
+            item.representedObject = fmt.rawValue
+            item.state = (config.exportFormat == fmt) ? .on : .off
+            item.target = self
+            formatMenu.addItem(item)
+        }
+        let formatRoot = NSMenuItem(title: "Format: \(config.exportFormat == .png ? "PNG" : "JPEG")", action: nil, keyEquivalent: "")
+        formatRoot.submenu = formatMenu
+        menu.addItem(formatRoot)
 
         menu.addItem(.separator())
 
@@ -770,8 +833,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item)
         }
         if hasScreen && hasAX {
-            let rss = String(format: "Memory: %.1f MB", ImageStyler.currentResidentMB())
-            let memItem = NSMenuItem(title: rss, action: nil, keyEquivalent: "")
+            let fp = ImageStyler.currentPhysicalFootprintMB()
+            let memText = fp > 0
+                ? String(format: "Footprint: %.1f MB", fp)
+                : String(format: "RSS: %.1f MB", ImageStyler.currentResidentMB())
+            let memItem = NSMenuItem(title: memText, action: nil, keyEquivalent: "")
             memItem.isEnabled = false
             menu.addItem(memItem)
         }
@@ -809,11 +875,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func selectExportFormat(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String,
+           let fmt = ExportFormat(rawValue: raw) {
+            config.exportFormat = fmt
+        }
+    }
+
+    @objc private func captureLastRegion() {
+        guard !isCapturing, let rect = config.lastRegionRect else { return }
+        guard CGPreflightScreenCaptureAccess() else {
+            CGRequestScreenCaptureAccess()
+            return
+        }
+        let scale = max(1.0, config.lastRegionScale)
+        performCapture(target: CaptureTarget(kind: .region(quartzRect: rect, scaleFactor: scale)))
+    }
+
+    @objc private func openRecentCapture(_ sender: NSMenuItem) {
+        guard let path = sender.representedObject as? String else { return }
+        let url = URL(fileURLWithPath: path)
+        NSWorkspace.shared.open(url)
+    }
+
     @objc private func selectHotkeyPreset(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let preset = HotkeyPreset(rawValue: raw) else { return }
         config.hotkeyPreset = preset
-        hotkey.configure(preset: preset)
+        if preset == .custom {
+            let code = config.customKeyCode
+            hotkey.configure(keyCode: code >= 0 ? code : nil, flags: CGEventFlags(rawValue: config.customModifiers))
+        } else {
+            hotkey.configure(preset: preset)
+        }
         if preset != .disabled {
             startHotkeyIfPermitted()
             if !hotkey.isRunning { startPermissionPolling() }

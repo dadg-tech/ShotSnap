@@ -8,12 +8,15 @@ enum ImageStyler {
     private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     struct StyledResult: Sendable {
-        let pngData: Data
+        let data: Data
+        let mimeType: UTType
         let pixelWidth: Int
         let pixelHeight: Int
+
+        var pngData: Data { data }
     }
 
-    /// Pure CoreGraphics composite + ImageIO PNG encode.
+    /// Pure CoreGraphics composite + ImageIO encode.
     /// Zero CoreImage/Metal contexts, zero intermediate NSImage/NSBitmapImageRep copies.
     static func styleAndEncode(
         image: CGImage,
@@ -67,6 +70,8 @@ enum ImageStyler {
                 innerOrigin = CGPoint(x: pad, y: pad)
             }
             let bytesPerRow = outW * 4
+            let isJPEG = config.exportFormat == .jpeg
+            let alphaInfo: CGImageAlphaInfo = isJPEG ? .noneSkipLast : .premultipliedLast
 
             // Allocate a single bitmap backing buffer via CoreGraphics.
             guard let ctx = CGContext(
@@ -76,7 +81,7 @@ enum ImageStyler {
                 bitsPerComponent: 8,
                 bytesPerRow: bytesPerRow,
                 space: srgbSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                bitmapInfo: alphaInfo.rawValue
             ) else {
                 return nil
             }
@@ -88,10 +93,20 @@ enum ImageStyler {
             let fullRect = CGRect(x: 0, y: 0, width: CGFloat(outW), height: CGFloat(outH))
             let innerRect = CGRect(origin: innerOrigin, size: CGSize(width: imgW, height: imgH))
 
+            let outerR = min(config.outerRadius * scale, min(fullRect.width, fullRect.height) * 0.25)
+            let roundBackground = pad > 0 && outerR > 0
+            if isJPEG && (config.theme.isTransparent || roundBackground) {
+                if config.theme.borderIsLight {
+                    ctx.setFillColor(red: 20.0 / 255, green: 22.0 / 255, blue: 26.0 / 255, alpha: 1)
+                } else {
+                    ctx.setFillColor(gray: 1, alpha: 1)
+                }
+                ctx.fill(fullRect)
+            }
+
             // 1. Optional background gradient (clipped to subtle outer rounded rect).
             if !config.theme.isTransparent {
-                let outerR = min(config.outerRadius * scale, min(fullRect.width, fullRect.height) * 0.25)
-                if pad > 0 && outerR > 0 {
+                if roundBackground {
                     let outerPath = CGPath(
                         roundedRect: fullRect,
                         cornerWidth: outerR,
@@ -187,9 +202,10 @@ enum ImageStyler {
             // Pre-allocates capacity without imposing CFDataCreateMutable's hard cap.
             let estimatedBytes = max(65_536, (outW * outH) / 4)
             let mutableData = NSMutableData(capacity: estimatedBytes) ?? NSMutableData()
+            let mimeType: UTType = isJPEG ? .jpeg : .png
             guard let destination = CGImageDestinationCreateWithData(
                 mutableData as CFMutableData,
-                UTType.png.identifier as CFString,
+                mimeType.identifier as CFString,
                 1,
                 nil
             ) else {
@@ -197,15 +213,18 @@ enum ImageStyler {
             }
 
             let dpi = 72.0 * Double(scale)
-            let properties: CFDictionary = [
+            var properties = [
                 kCGImagePropertyDPIWidth: dpi,
                 kCGImagePropertyDPIHeight: dpi
-            ] as CFDictionary
+            ]
+            if isJPEG {
+                properties[kCGImageDestinationLossyCompressionQuality] = 0.86
+            }
 
-            CGImageDestinationAddImage(destination, outputCGImage, properties)
+            CGImageDestinationAddImage(destination, outputCGImage, properties as CFDictionary)
             guard CGImageDestinationFinalize(destination) else { return nil }
 
-            return StyledResult(pngData: mutableData as Data, pixelWidth: outW, pixelHeight: outH)
+            return StyledResult(data: mutableData as Data, mimeType: mimeType, pixelWidth: outW, pixelHeight: outH)
         }
     }
 
@@ -219,6 +238,20 @@ enum ImageStyler {
         }
         guard result == KERN_SUCCESS else { return -1 }
         return Double(info.resident_size) / (1024.0 * 1024.0)
+    }
+
+    static func currentPhysicalFootprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size
+        )
+        let result = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return -1 }
+        return Double(info.phys_footprint) / (1024.0 * 1024.0)
     }
 
     /// Runs a headless benchmark verifying output correctness, latency, and RSS.
@@ -259,6 +292,7 @@ enum ImageStyler {
                 theme: theme,
                 padding: .balanced,
                 aspectRatio: .auto,
+                exportFormat: .png,
                 cornerRadius: 12,
                 outerRadius: 16,
                 includeCursor: false,
@@ -307,6 +341,7 @@ enum ImageStyler {
             theme: .ocean,
             padding: .none,
             aspectRatio: .auto,
+            exportFormat: .png,
             cornerRadius: 0,
             outerRadius: 0,
             includeCursor: false,

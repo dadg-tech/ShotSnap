@@ -13,7 +13,9 @@ final class HotkeyMonitor: @unchecked Sendable {
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
 
-    // Atomic flags read on the event tap thread without locking.
+    private static let shortcutModifierMask: CGEventFlags = [.maskCommand, .maskShift, .maskControl, .maskAlternate]
+
+    // The event tap takes a consistent snapshot under the lock.
     private var _isEnabled: Bool = true
     private var _isCaptureActive: Bool = false
     private var _targetKeyCode: Int = kVK_ANSI_2
@@ -59,11 +61,15 @@ final class HotkeyMonitor: @unchecked Sendable {
     var isRunning: Bool { eventTap != nil }
 
     func configure(preset: HotkeyPreset) {
+        configure(keyCode: preset.keyCode, flags: preset.flags)
+    }
+
+    func configure(keyCode: Int?, flags: CGEventFlags) {
         os_unfair_lock_lock(lock)
-        if let code = preset.keyCode {
+        if let keyCode {
             _isEnabled = true
-            _targetKeyCode = code
-            _targetFlags = preset.flags
+            _targetKeyCode = keyCode
+            _targetFlags = flags.intersection(Self.shortcutModifierMask)
         } else {
             _isEnabled = false
         }
@@ -154,8 +160,7 @@ final class HotkeyMonitor: @unchecked Sendable {
             return Unmanaged.passUnretained(event)
         }
 
-        let relevantMask: CGEventFlags = [.maskCommand, .maskShift, .maskControl, .maskAlternate]
-        let flags = event.flags.intersection(relevantMask)
+        let flags = event.flags.intersection(Self.shortcutModifierMask)
         if flags == targetFlags {
             onTriggerCapture?()
             return nil

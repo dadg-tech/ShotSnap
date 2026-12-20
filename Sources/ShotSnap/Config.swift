@@ -89,11 +89,31 @@ enum AspectRatioPreset: String, CaseIterable, Sendable {
     }
 }
 
+enum ExportFormat: String, CaseIterable, Sendable {
+    case png
+    case jpeg
+
+    var title: String {
+        switch self {
+        case .png: return "PNG (Lossless)"
+        case .jpeg: return "JPEG (Compact)"
+        }
+    }
+
+    var fileExtension: String {
+        switch self {
+        case .png: return "png"
+        case .jpeg: return "jpg"
+        }
+    }
+}
+
 enum HotkeyPreset: String, CaseIterable, Sendable {
     case cmdShift2
     case optShift4
     case ctrlShift4
     case cmdShift4
+    case custom
     case disabled
 
     var title: String {
@@ -102,6 +122,7 @@ enum HotkeyPreset: String, CaseIterable, Sendable {
         case .optShift4: return "⌥⇧4  (Option + Shift + 4)"
         case .ctrlShift4: return "⌃⇧4  (Control + Shift + 4)"
         case .cmdShift4: return "⌘⇧4  (Override macOS)"
+        case .custom: return "Custom Shortcut…"
         case .disabled: return "Disabled (Menu Bar Only)"
         }
     }
@@ -112,6 +133,7 @@ enum HotkeyPreset: String, CaseIterable, Sendable {
         case .ctrlShift4: return "⌃⇧4"
         case .cmdShift2: return "⌘⇧2"
         case .cmdShift4: return "⌘⇧4"
+        case .custom: return "Custom"
         case .disabled: return "Off"
         }
     }
@@ -120,7 +142,7 @@ enum HotkeyPreset: String, CaseIterable, Sendable {
         switch self {
         case .optShift4, .ctrlShift4, .cmdShift4: return kVK_ANSI_4
         case .cmdShift2: return kVK_ANSI_2
-        case .disabled: return nil
+        case .custom, .disabled: return nil
         }
     }
 
@@ -129,7 +151,7 @@ enum HotkeyPreset: String, CaseIterable, Sendable {
         case .optShift4: return [.maskAlternate, .maskShift]
         case .ctrlShift4: return [.maskControl, .maskShift]
         case .cmdShift2, .cmdShift4: return [.maskCommand, .maskShift]
-        case .disabled: return []
+        case .custom, .disabled: return []
         }
     }
 }
@@ -138,6 +160,7 @@ struct StyleConfig: Sendable {
     var theme: BackgroundTheme
     var padding: PaddingPreset
     var aspectRatio: AspectRatioPreset
+    var exportFormat: ExportFormat = .png
     var cornerRadius: CGFloat
     var outerRadius: CGFloat
     var includeCursor: Bool
@@ -157,11 +180,13 @@ final class ConfigStore {
     static let shared = ConfigStore()
 
     private let defaults = UserDefaults.standard
+    private static let recentFileLimit = 10
 
     private enum Key {
         static let theme = "shotsnap.theme"
         static let padding = "shotsnap.padding"
         static let aspectRatio = "shotsnap.aspectRatio"
+        static let exportFormat = "shotsnap.exportFormat"
         static let cornerRadius = "shotsnap.cornerRadius"
         static let includeCursor = "shotsnap.includeCursor"
         static let autoPaste = "shotsnap.autoPaste"
@@ -169,6 +194,11 @@ final class ConfigStore {
         static let playSound = "shotsnap.playSound"
         static let saveToDisk = "shotsnap.saveToDisk"
         static let hotkeyPreset = "shotsnap.hotkeyPreset"
+        static let customKeyCode = "shotsnap.customKeyCode"
+        static let customModifiers = "shotsnap.customModifiers"
+        static let recentFilePaths = "shotsnap.recentFilePaths"
+        static let lastRegionRect = "shotsnap.lastRegionRect"
+        static let lastRegionScale = "shotsnap.lastRegionScale"
         static let autoTrimMargins = "shotsnap.autoTrimMargins"
         static let stripPostUI = "shotsnap.stripPostUI"
         static let pasteTargetBundleID = "shotsnap.pasteTargetBundleID"
@@ -195,6 +225,13 @@ final class ConfigStore {
             defaults.string(forKey: Key.aspectRatio).flatMap(AspectRatioPreset.init(rawValue:)) ?? .auto
         }
         set { defaults.set(newValue.rawValue, forKey: Key.aspectRatio) }
+    }
+
+    var exportFormat: ExportFormat {
+        get {
+            defaults.string(forKey: Key.exportFormat).flatMap(ExportFormat.init(rawValue:)) ?? .png
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.exportFormat) }
     }
 
     var cornerRadius: CGFloat {
@@ -249,6 +286,58 @@ final class ConfigStore {
         set { defaults.set(newValue.rawValue, forKey: Key.hotkeyPreset) }
     }
 
+    var customKeyCode: Int {
+        get { (defaults.object(forKey: Key.customKeyCode) as? NSNumber)?.intValue ?? -1 }
+        set { defaults.set(newValue, forKey: Key.customKeyCode) }
+    }
+
+    var customModifiers: UInt64 {
+        get { (defaults.object(forKey: Key.customModifiers) as? NSNumber)?.uint64Value ?? 0 }
+        set { defaults.set(NSNumber(value: newValue), forKey: Key.customModifiers) }
+    }
+
+    var recentFilePaths: [String] {
+        get {
+            let paths = defaults.stringArray(forKey: Key.recentFilePaths) ?? []
+            return paths.count <= Self.recentFileLimit ? paths : Array(paths.prefix(Self.recentFileLimit))
+        }
+        set {
+            let paths = newValue.count <= Self.recentFileLimit ? newValue : Array(newValue.prefix(Self.recentFileLimit))
+            defaults.set(paths, forKey: Key.recentFilePaths)
+        }
+    }
+
+    func addRecentFilePath(_ path: String) {
+        var paths = recentFilePaths
+        paths.removeAll { $0 == path }
+        paths.insert(path, at: 0)
+        if paths.count > Self.recentFileLimit { paths.removeLast() }
+        recentFilePaths = paths
+    }
+
+    var lastRegionRect: CGRect? {
+        get {
+            guard let values = defaults.array(forKey: Key.lastRegionRect) as? [Double],
+                  values.count == 4 else { return nil }
+            return CGRect(x: values[0], y: values[1], width: values[2], height: values[3])
+        }
+        set {
+            guard let rect = newValue else {
+                defaults.removeObject(forKey: Key.lastRegionRect)
+                return
+            }
+            defaults.set(
+                [Double(rect.origin.x), Double(rect.origin.y), Double(rect.size.width), Double(rect.size.height)],
+                forKey: Key.lastRegionRect
+            )
+        }
+    }
+
+    var lastRegionScale: CGFloat {
+        get { (defaults.object(forKey: Key.lastRegionScale) as? NSNumber).map { CGFloat($0.doubleValue) } ?? 1 }
+        set { defaults.set(Double(newValue), forKey: Key.lastRegionScale) }
+    }
+
     var interceptShortcut: Bool {
         get { hotkeyPreset != .disabled }
         set { hotkeyPreset = newValue ? .cmdShift2 : .disabled }
@@ -286,6 +375,7 @@ final class ConfigStore {
             theme: theme,
             padding: padding,
             aspectRatio: aspectRatio,
+            exportFormat: exportFormat,
             cornerRadius: cornerRadius,
             outerRadius: 16,
             includeCursor: includeCursor,

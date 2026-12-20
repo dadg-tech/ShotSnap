@@ -15,7 +15,9 @@ enum PostCleaner {
 
     private static let footerLabels: Set<String> = [
         "translate post", "show more", "show this thread", "post your reply",
-        "read more", "copy link", "перевести пост", "показать больше"
+        "read more", "copy link", "перевести пост", "показать больше",
+        "upvote", "downvote", "repost", "share", "send", "comment", "comments",
+        "insights", "see more", "поделиться", "комментировать", "нравится"
     ]
 
     private static let warmUpLock = OSAllocatedUnfairLock()
@@ -88,7 +90,7 @@ enum PostCleaner {
     private static func isFooterKeywordLine(_ text: String) -> Bool {
         let lower = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if footerLabels.contains(lower) { return true }
-        let statPattern = #"^\d[\d.,\s]*[kmb]?\s+(?:views?|likes?|reposts?|retweets?|quotes?|bookmarks?|просмотр\w*|лайк\w*|репост\w*|цитат\w*|заклад\w*|ответ\w*)\b"#
+        let statPattern = #"^\d[\d.,\s]*[kmb]?\s+(?:views?|likes?|reposts?|retweets?|quotes?|bookmarks?|comments?|upvotes?|shares?|impressions?|reactions?|просмотр\w*|лайк\w*|репост\w*|цитат\w*|заклад\w*|ответ\w*|комментари\w*|реакци\w*|поделил\w*)\b"#
         if lower.range(of: statPattern, options: .regularExpression) != nil { return true }
         return lower.contains("·")
             && lower.range(of: #"(?:\b(?:am|pm)\b|\d:\d\d)"#, options: .regularExpression) != nil
@@ -136,7 +138,8 @@ enum PostCleaner {
                 let c = lum(x, y)
                 let l = lum(x - 2, y)
                 let r = lum(x + 2, y)
-                // A divider contrasts with a matching background on both sides.
+                // Light-mode dividers are darker than their surroundings; dark-mode
+                // dividers are lighter. Require a consistent polarity across rows.
                 if abs(l - r) <= 8 {
                     if l - c >= 3 && r - c >= 3 {
                         darkerHits += 1

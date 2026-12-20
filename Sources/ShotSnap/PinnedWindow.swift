@@ -27,19 +27,36 @@ final class PinnedWindowManager: NSObject, NSWindowDelegate {
             defer: false
         )
         panel.title = "Pinned Screenshot"
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.hasShadow = true
-        panel.isMovableByWindowBackground = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.contentAspectRatio = NSSize(width: sizing.aspect, height: 1)
-        panel.contentView = PinnedContentView(
-            frame: NSRect(origin: .zero, size: size),
+        let glass = NSVisualEffectView(frame: NSRect(origin: .zero, size: size))
+        glass.material = .hudWindow
+        glass.blendingMode = .behindWindow
+        glass.state = .active
+        glass.appearance = panel.appearance
+        glass.wantsLayer = true
+        glass.layer?.cornerRadius = 12
+        glass.layer?.cornerCurve = .continuous
+        glass.layer?.masksToBounds = true
+        glass.layer?.borderWidth = 0.5
+        glass.layer?.borderColor = NSColor(white: 1, alpha: 0.24).cgColor
+
+        let content = PinnedContentView(
+            frame: glass.bounds,
             pngData: pngData,
             thumbnail: thumbnail,
             sizing: sizing
         )
+        content.autoresizingMask = [.width, .height]
+        glass.addSubview(content)
+        panel.contentView = glass
         panel.delegate = self
         panels[ObjectIdentifier(panel)] = panel
         panel.orderFrontRegardless()
@@ -54,7 +71,6 @@ final class PinnedWindowManager: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let panel = notification.object as? PinnedPanel else { return }
-        (panel.contentView as? PinnedContentView)?.discardScreenshot()
         panel.contentView = nil
         panels[ObjectIdentifier(panel)] = nil
         if panels.isEmpty { panels = [:] }
@@ -137,10 +153,13 @@ private final class PinnedContentView: NSView {
         let thumbnail: CGImage
     }
 
-    private var screenshot: Screenshot?
+    private let screenshot: Screenshot
     private let sizing: PinSizing
-    private let copyButton = PinButton()
-    private let closeButton = PinButton()
+    private let controls = NSView()
+    private let copyButton = GlassButton(frame: NSRect(x: 2, y: 2, width: 32, height: 28),
+                                         symbolName: "doc.on.doc", style: .iconOnly, cornerRadius: 14)
+    private let closeButton = GlassButton(frame: NSRect(x: 38, y: 2, width: 32, height: 28),
+                                          symbolName: "xmark", style: .iconOnly, cornerRadius: 14)
     private let resizeGrip: PinResizeGrip
     private var copyFeedbackReset: DispatchWorkItem?
 
@@ -150,17 +169,15 @@ private final class PinnedContentView: NSView {
         resizeGrip = PinResizeGrip(sizing: sizing)
         super.init(frame: frame)
 
-        let buttonSize = NSSize(width: 32, height: 28)
-        let inset: CGFloat = 6
-        closeButton.frame = NSRect(
-            x: bounds.maxX - buttonSize.width - inset,
-            y: bounds.maxY - buttonSize.height - inset,
-            width: buttonSize.width,
-            height: buttonSize.height
-        )
-        copyButton.frame = closeButton.frame.offsetBy(dx: -(buttonSize.width + 4), dy: 0)
-        configure(copyButton, symbol: "doc.on.doc", label: "Copy Screenshot", action: #selector(copyScreenshot))
-        configure(closeButton, symbol: "xmark.circle.fill", label: "Close Pin", action: #selector(closePin))
+        controls.frame = NSRect(x: bounds.maxX - 78, y: bounds.maxY - 38, width: 72, height: 32)
+        controls.autoresizingMask = [.minXMargin, .minYMargin]
+        controls.wantsLayer = true
+        controls.layer?.cornerRadius = 16
+        controls.layer?.backgroundColor = NSColor(white: 0, alpha: 0.72).cgColor
+        controls.isHidden = true
+        configure(copyButton, label: "Copy Screenshot") { [weak self] in self?.copyScreenshot() }
+        configure(closeButton, label: "Close Pin") { [weak self] in self?.window?.close() }
+        addSubview(controls)
 
         resizeGrip.frame = NSRect(x: bounds.maxX - 28, y: 4, width: 24, height: 24)
         resizeGrip.autoresizingMask = [.minXMargin]
@@ -177,14 +194,15 @@ private final class PinnedContentView: NSView {
 
     required init?(coder: NSCoder) { return nil }
 
-    override var isOpaque: Bool { true }
-    override var mouseDownCanMoveWindow: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
+    override func mouseDown(with event: NSEvent) {
+        window?.performDrag(with: event)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
-        NSColor.windowBackgroundColor.setFill()
-        dirtyRect.fill()
-        guard let image = screenshot?.thumbnail, let context = NSGraphicsContext.current?.cgContext else { return }
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let image = screenshot.thumbnail
         let width = CGFloat(image.width)
         let height = CGFloat(image.height)
         let scale = min(bounds.width / width, bounds.height / height)
@@ -214,54 +232,33 @@ private final class PinnedContentView: NSView {
         setHover(bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil)))
     }
 
-    func discardScreenshot() {
-        screenshot = nil
-        copyFeedbackReset?.cancel()
-        copyFeedbackReset = nil
-    }
-
     private func setHover(_ hovering: Bool) {
-        copyButton.isHidden = !hovering
-        closeButton.isHidden = !hovering
+        controls.isHidden = !hovering
         resizeGrip.isHidden = !hovering && !resizeGrip.isResizing
     }
 
-    private func configure(_ button: PinButton, symbol: String, label: String, action: Selector) {
-        button.autoresizingMask = [.minXMargin, .minYMargin]
-        button.bezelStyle = .rounded
-        button.appearance = NSAppearance(named: .darkAqua)
-        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        button.imagePosition = .imageOnly
+    private func configure(_ button: GlassButton, label: String, action: @escaping () -> Void) {
         button.toolTip = label
+        button.setAccessibilityRole(.button)
         button.setAccessibilityLabel(label)
-        button.target = self
-        button.action = action
-        button.isHidden = true
-        addSubview(button)
+        button.onClick = action
+        controls.addSubview(button)
     }
 
-    @objc private func closePin() { window?.close() }
-
-    @objc private func copyScreenshot() {
-        guard let screenshot else { return }
+    private func copyScreenshot() {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         guard pasteboard.setData(screenshot.pngData, forType: .png) else { return }
 
-        copyButton.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
+        copyButton.symbolName = "checkmark"
         copyFeedbackReset?.cancel()
         let reset = DispatchWorkItem { [weak self] in
-            self?.copyButton.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil)
+            self?.copyButton.symbolName = "doc.on.doc"
             self?.copyFeedbackReset = nil
         }
         copyFeedbackReset = reset
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: reset)
     }
-}
-
-private final class PinButton: NSButton {
-    override var mouseDownCanMoveWindow: Bool { false }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
 private final class PinResizeGrip: NSView {

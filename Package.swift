@@ -27,6 +27,7 @@ let package = Package(
                 .linkedFramework("Carbon"),
                 .linkedFramework("Vision")
             ]
-        )
+        ),
+        .testTarget(name: "ShotSnapTests", dependencies: ["ShotSnap"], path: "Tests/ShotSnapTests")
     ]
 )

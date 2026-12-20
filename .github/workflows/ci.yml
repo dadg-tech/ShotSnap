@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift build -c release
+      - run: swift test
+      - run: .build/release/ShotSnap --self-test
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build-and-test
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and package ShotSnap
+        run: |
+          ./build.sh
+          ditto -c -k --sequesterRsrc --keepParent ShotSnap.app ShotSnap-macOS-arm64.zip
+          shasum -a 256 ShotSnap-macOS-arm64.zip > ShotSnap-macOS-arm64.zip.sha256
+      - uses: softprops/action-gh-release@v2
+        with:
+          fail_on_unmatched_files: true
+          files: |
+            ShotSnap-macOS-arm64.zip
+            ShotSnap-macOS-arm64.zip.sha256

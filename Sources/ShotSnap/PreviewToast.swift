@@ -17,7 +17,7 @@ final class PreviewToast {
         var onCopy: () -> Void
         var onRevealInFinder: () -> Void
         var onOpenPreview: () -> Void
-        var onOCR: () -> Bool
+        var onOCR: (@escaping @MainActor (Bool) -> Void) -> Void
         var onPin: () -> Void
         var onEdit: () -> Void
         var onDismiss: () -> Void
@@ -28,6 +28,7 @@ final class PreviewToast {
     private var dismissWork: DispatchWorkItem?
     private var onCleanup: (() -> Void)?
     private var isHovering = false
+    private var isShowingOCRFeedback = false
     private let autoDismissDelay: TimeInterval = 5.0
 
     func show(
@@ -103,6 +104,10 @@ final class PreviewToast {
                 } else {
                     self?.scheduleDismiss()
                 }
+            },
+            onOCRFeedbackChanged: { [weak self] isShowing in
+                self?.isShowingOCRFeedback = isShowing
+                self?.scheduleDismiss()
             }
         )
 
@@ -132,7 +137,7 @@ final class PreviewToast {
     private func scheduleDismiss() {
         dismissWork?.cancel()
         dismissWork = nil
-        guard !isHovering else { return }
+        guard !isHovering, !isShowingOCRFeedback else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.dismiss()
         }
@@ -144,6 +149,7 @@ final class PreviewToast {
         dismissWork?.cancel()
         dismissWork = nil
         isHovering = false
+        isShowingOCRFeedback = false
         let cleanup = onCleanup
         onCleanup = nil
         if let p = panel {
@@ -153,245 +159,6 @@ final class PreviewToast {
             contentView = nil
             cleanup?()
         }
-    }
-}
-
-/// Custom Apple-HIG translucent glass button with immediate pointer-down response,
-/// crisp hover luminance lift, SF Symbol alignment, and zero jarring Light-Mode bezels.
-final class GlassButton: NSView {
-    enum Style {
-        case secondary
-        case activeTint(NSColor)
-        case primary
-        case iconOnly
-    }
-
-    var title: String {
-        didSet { updateAppearance() }
-    }
-    var symbolName: String? {
-        didSet { updateAppearance() }
-    }
-    var style: Style {
-        didSet { updateAppearance() }
-    }
-    var isEnabled: Bool = true {
-        didSet {
-            alphaValue = isEnabled ? 1.0 : 0.36
-            updateAppearance()
-        }
-    }
-    var fontSize: CGFloat = 11.5
-    var cornerRadius: CGFloat = 8
-    var onClick: (() -> Void)?
-
-    private var isHovered = false
-    private var isPressed = false
-    private var trackingAreaRef: NSTrackingArea?
-
-    private let contentStack = NSStackView()
-    private let iconView = NSImageView()
-    private let titleLabel = NSTextField(labelWithString: "")
-
-    init(
-        frame: NSRect,
-        title: String = "",
-        symbolName: String? = nil,
-        style: Style = .secondary,
-        fontSize: CGFloat = 11.5,
-        cornerRadius: CGFloat = 8
-    ) {
-        self.title = title
-        self.symbolName = symbolName
-        self.style = style
-        self.fontSize = fontSize
-        self.cornerRadius = cornerRadius
-        super.init(frame: frame)
-
-        wantsLayer = true
-        layer?.cornerRadius = cornerRadius
-        layer?.cornerCurve = .continuous
-        layer?.borderWidth = 0.5
-
-        contentStack.orientation = .horizontal
-        contentStack.alignment = .centerY
-        contentStack.spacing = 4.5
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.alignment = .center
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        contentStack.addArrangedSubview(iconView)
-        contentStack.addArrangedSubview(titleLabel)
-        addSubview(contentStack)
-
-        NSLayoutConstraint.activate([
-            contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 6),
-            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
-            iconView.widthAnchor.constraint(lessThanOrEqualToConstant: 14),
-            iconView.heightAnchor.constraint(lessThanOrEqualToConstant: 14)
-        ])
-
-        updateAppearance()
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    private func updateAppearance() {
-        let weight: NSFont.Weight = {
-            if case .primary = style { return .semibold }
-            return .medium
-        }()
-        titleLabel.stringValue = title
-        titleLabel.font = NSFont.systemFont(ofSize: fontSize, weight: weight)
-        titleLabel.isHidden = title.isEmpty
-
-        if let symbolName {
-            let cfg = NSImage.SymbolConfiguration(pointSize: fontSize - 0.5, weight: weight)
-            iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
-                .withSymbolConfiguration(cfg)
-            iconView.isHidden = false
-        } else {
-            iconView.image = nil
-            iconView.isHidden = true
-        }
-
-        let fg: NSColor
-        let bg: NSColor
-        let border: NSColor
-
-        switch style {
-        case .primary:
-            fg = .white
-            if isPressed {
-                bg = NSColor(calibratedRed: 0.04, green: 0.42, blue: 0.90, alpha: 1.0)
-            } else if isHovered {
-                bg = NSColor(calibratedRed: 0.14, green: 0.56, blue: 1.0, alpha: 1.0)
-            } else {
-                bg = NSColor(calibratedRed: 0.08, green: 0.49, blue: 0.98, alpha: 0.96)
-            }
-            border = NSColor(calibratedWhite: 1.0, alpha: 0.24)
-
-        case .activeTint(let tint):
-            fg = .white
-            if isPressed {
-                bg = tint.withAlphaComponent(0.42)
-            } else if isHovered {
-                bg = tint.withAlphaComponent(0.36)
-            } else {
-                bg = tint.withAlphaComponent(0.28)
-            }
-            border = tint.withAlphaComponent(0.55)
-
-        case .secondary:
-            fg = NSColor(calibratedWhite: 0.95, alpha: 0.96)
-            if isPressed {
-                bg = NSColor(calibratedWhite: 1.0, alpha: 0.20)
-            } else if isHovered {
-                bg = NSColor(calibratedWhite: 1.0, alpha: 0.14)
-            } else {
-                bg = NSColor(calibratedWhite: 1.0, alpha: 0.085)
-            }
-            border = NSColor(calibratedWhite: 1.0, alpha: isHovered ? 0.18 : 0.10)
-
-        case .iconOnly:
-            fg = NSColor(calibratedWhite: 0.86, alpha: 0.92)
-            if isPressed {
-                bg = NSColor(calibratedWhite: 1.0, alpha: 0.20)
-            } else if isHovered {
-                bg = NSColor(calibratedWhite: 1.0, alpha: 0.13)
-            } else {
-                bg = NSColor(calibratedWhite: 1.0, alpha: 0.07)
-            }
-            border = NSColor(calibratedWhite: 1.0, alpha: isHovered ? 0.18 : 0.08)
-        }
-
-        titleLabel.textColor = fg
-        iconView.contentTintColor = fg
-        layer?.backgroundColor = bg.cgColor
-        layer?.borderColor = border.cgColor
-    }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = trackingAreaRef { removeTrackingArea(existing) }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
-    }
-
-    override func resetCursorRects() {
-        if isEnabled {
-            addCursorRect(bounds, cursor: .pointingHand)
-        }
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        guard isEnabled else { return }
-        isHovered = true
-        updateAppearance()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        if isPressed {
-            isPressed = false
-            animateScale(1.0)
-        }
-        updateAppearance()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
-        isPressed = true
-        updateAppearance()
-        animateScale(0.965)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard isEnabled else { return }
-        let wasPressed = isPressed
-        isPressed = false
-        animateScale(1.0)
-        updateAppearance()
-        let pt = convert(event.locationInWindow, from: nil)
-        if wasPressed && bounds.contains(pt) {
-            onClick?()
-        }
-    }
-
-    private func animateScale(_ scale: CGFloat) {
-        guard let layer else { return }
-        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            layer.transform = CATransform3DIdentity
-            return
-        }
-        let cx = bounds.midX
-        let cy = bounds.midY
-        var t = CATransform3DIdentity
-        t = CATransform3DTranslate(t, cx, cy, 0)
-        t = CATransform3DScale(t, scale, scale, 1)
-        t = CATransform3DTranslate(t, -cx, -cy, 0)
-
-        let anim = CABasicAnimation(keyPath: "transform")
-        anim.fromValue = layer.presentation()?.transform ?? layer.transform
-        anim.toValue = t
-        anim.duration = scale < 1.0 ? 0.08 : 0.14
-        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.transform = t
-        layer.add(anim, forKey: "press")
     }
 }
 
@@ -520,10 +287,12 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private var hasSavedFile: Bool
     private let actions: PreviewToast.Actions
     private let onHoverChanged: (Bool) -> Void
+    private let onOCRFeedbackChanged: (Bool) -> Void
 
     private var trackingAreaRef: NSTrackingArea?
     private var copyFeedbackReset: DispatchWorkItem?
     private var ocrFeedbackReset: DispatchWorkItem?
+    private var isReading = false
     private var thumbMouseDownPoint: NSPoint?
     private var didStartThumbDrag = false
 
@@ -553,7 +322,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
         sendLabel: String,
         hasSavedFile: Bool,
         actions: PreviewToast.Actions,
-        onHoverChanged: @escaping (Bool) -> Void
+        onHoverChanged: @escaping (Bool) -> Void,
+        onOCRFeedbackChanged: @escaping (Bool) -> Void
     ) {
         self.pngData = pngData
         self.previewImage = NSImage(data: pngData)
@@ -566,6 +336,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.hasSavedFile = hasSavedFile
         self.actions = actions
         self.onHoverChanged = onHoverChanged
+        self.onOCRFeedbackChanged = onOCRFeedbackChanged
 
         let inset: CGFloat = 14
         let gap: CGFloat = 7
@@ -877,8 +648,21 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     private func handleOCRClick() {
+        guard !isReading else { return }
         ocrFeedbackReset?.cancel()
-        let found = actions.onOCR()
+        ocrFeedbackReset = nil
+        isReading = true
+        ocrButton.title = "Reading…"
+        ocrButton.symbolName = "ellipsis"
+        ocrButton.style = .secondary
+        onOCRFeedbackChanged(true)
+        actions.onOCR { [weak self] found in
+            self?.showOCRResult(found)
+        }
+    }
+
+    private func showOCRResult(_ found: Bool) {
+        isReading = false
         ocrButton.title = found ? "Copied" : "No Text"
         ocrButton.symbolName = found ? "checkmark" : "exclamationmark.circle"
         ocrButton.style = found ? .activeTint(.systemGreen) : .secondary
@@ -887,6 +671,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
             self?.ocrButton.symbolName = "text.viewfinder"
             self?.ocrButton.style = .secondary
             self?.ocrFeedbackReset = nil
+            self?.onOCRFeedbackChanged(false)
         }
         ocrFeedbackReset = reset
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: reset)
