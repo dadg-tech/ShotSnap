@@ -69,7 +69,9 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.shotsnap.app.pli
 **Capture Element** also runs from the menu bar. Grant Accessibility and Screen Recording.
 ShotSnap uses the app's accessibility tree, so available blocks vary by site and browser.
 Only the highlighted rectangle on the current display is captured, including any overlapping windows.
-The wheel or trackpad changes the selection depth. The page stays in place.
+Smart selects the nearest suitable article or a high-confidence card. Otherwise it starts at the item under the pointer.
+Scroll or use the arrow keys to change levels while the page stays in place. Nearly identical frames
+and oversized wrappers that extend far outside their parent are skipped.
 If no element or only the full area is available, press Space to drag a region or right-click to cancel.
 Element captures skip automatic margin trimming and post cleanup. Click Raw in the preview to apply
 cleanup to that shot, or OCR to copy text. Your usual save and auto-paste settings still apply.

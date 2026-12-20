@@ -6,45 +6,58 @@ struct ElementPath: Sendable {
     struct Node {
         let role: String
         let frame: CGRect?
+        var subrole: String? = nil
+        var children: Int? = nil
+        var mixedChildren: Bool? = nil
+        var peerWidth: Bool? = nil
+
+        var article: Bool { subrole == "AXDocumentArticle" || role == "AXArticle" }
+        var viewport: Bool { ["AXScrollArea", "AXWebArea", "AXWindow"].contains(role) }
     }
 
+    let depths: [Int]
+    var selectedDepth: Int? { depths.indices.contains(index) ? depths[index] : nil }
     let frames: [CGRect]
     let onlyContainer: Bool
     private(set) var index = 0
-    private var holdingParent = false
+    private(set) var manual = false
+    let smartDepth: Int?
     var selected: CGRect? { frames.indices.contains(index) ? frames[index] : nil }
 
     init(nodes: [Node] = [], point: CGPoint = .zero, bounds: CGRect = .zero) {
         var clip = bounds
-        for node in nodes where ["AXScrollArea", "AXWebArea", "AXWindow"].contains(node.role) {
+        for node in nodes where node.viewport {
             if let frame = node.frame, frame.contains(point) { clip = clip.intersection(frame) }
         }
-        var result = [CGRect]()
-        for node in nodes {
-            guard let frame = node.frame else { continue }
-            let visible = frame.intersection(clip)
-            guard visible.contains(point), visible.width >= 4, visible.height >= 4,
-                  !result.contains(visible) else { continue }
-            result.append(visible)
+        let selection = ElementRanking(nodes: nodes, point: point, clip: clip)
+        depths = selection.levels.map(\.depth)
+        frames = selection.levels.map(\.rect)
+        smartDepth = selection.smartDepth
+        onlyContainer = frames.count == 1 && frames.first == clip
+    }
+
+    func choosingSmart() -> ElementPath {
+        var updated = self
+        if let smartDepth, let position = depths.firstIndex(of: smartDepth) {
+            updated.index = position
         }
-        frames = result
-        onlyContainer = result.count == 1 && result.first == clip
+        return updated
     }
 
     /// A different child can be under the pointer while the selected parent stays put.
     func preservingParent(from previous: ElementPath) -> ElementPath {
-        guard previous.holdingParent, let selected = previous.selected,
+        guard previous.manual, let selected = previous.selected,
               let newIndex = frames.firstIndex(of: selected) else { return self }
         var updated = self
         updated.index = newIndex
-        updated.holdingParent = true
+        updated.manual = true
         return updated
     }
 
     mutating func move(by step: Int) {
         guard frames.indices.contains(index + step) else { return }
         index += step
-        holdingParent = index > 0
+        manual = true
     }
 }
 
@@ -58,9 +71,10 @@ actor ElementPicker {
         else { return ElementPath() }
 
         var nodes = [ElementPath.Node]()
+        var elements = [AXUIElement]()
         while let element = current, nodes.count < 40, !Task.isCancelled {
             AXUIElementSetMessagingTimeout(element, 0.15)
-            let keys = [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXParentAttribute]
+            let keys = [kAXRoleAttribute, kAXPositionAttribute, kAXSizeAttribute, kAXParentAttribute, kAXSubroleAttribute]
             var output: CFArray?
             guard AXUIElementCopyMultipleAttributeValues(element, keys as CFArray, [], &output) == .success,
                   let values = output as? [AnyObject], values.count == keys.count else { break }
@@ -77,11 +91,63 @@ actor ElementPicker {
                size.width > 0, size.height > 0 {
                 frame = CGRect(origin: origin, size: size)
             }
-            nodes.append(.init(role: role, frame: frame))
+            let subrole = values[4] as? String
+            var count = 0
+            let known = AXUIElementGetAttributeValueCount(element, kAXChildrenAttribute as CFString, &count) == .success
+            elements.append(element)
+            nodes.append(.init(role: role, frame: frame, subrole: subrole, children: known ? count : nil))
             guard role != kAXWindowRole, CFGetTypeID(values[3]) == AXUIElementGetTypeID() else { break }
             current = (values[3] as! AXUIElement)
         }
-        return ElementPath(nodes: nodes, point: point, bounds: bounds)
+        // Articles need no additional cross-process calls. Bound fallback sampling on busy pages.
+        if !nodes.contains(where: \.article) {
+            let deadline = ContinuousClock.now.advanced(by: .milliseconds(22))
+            var sampled = 0
+            for i in nodes.indices {
+                guard sampled < 3, !Task.isCancelled, ContinuousClock.now < deadline else { break }
+                guard ["AXGroup", "AXCell", "AXRow"].contains(nodes[i].role),
+                      nodes[i].subrole?.hasPrefix("AXLandmark") != true,
+                      let rect = nodes[i].frame, rect.contains(point), rect.width >= 180,
+                      rect.height >= 54, rect.height <= bounds.height * 2,
+                      (2...30).contains(nodes[i].children ?? 0) else { continue }
+                sampled += 1
+                let children = sample(elements[i], deadline: deadline)
+                nodes[i].mixedChildren = Set(children.map { $0.role }.filter { !$0.isEmpty }).count > 1
+                if i + 1 < nodes.count, (nodes[i + 1].children ?? 0) >= 2 {
+                    let siblings = sample(elements[i + 1], deadline: deadline)
+                    nodes[i].peerWidth = siblings.contains {
+                        !CFEqual(elements[i], $0.element) && $0.role == nodes[i].role &&
+                        abs($0.size.width - rect.width) <= rect.width * 0.08 && $0.size.height >= 54
+                    }
+                }
+            }
+        }
+        return ElementPath(nodes: nodes, point: point, bounds: bounds).choosingSmart()
+    }
+
+    private func sample(_ parent: AXUIElement, deadline: ContinuousClock.Instant)
+        -> [(element: AXUIElement, role: String, size: CGSize)] {
+        guard !Task.isCancelled, ContinuousClock.now < deadline else { return [] }
+        AXUIElementSetMessagingTimeout(parent, 0.012)
+        var output: CFArray?
+        guard AXUIElementCopyAttributeValues(parent, kAXChildrenAttribute as CFString, 0, 5, &output) == .success,
+              let children = output as? [AnyObject] else { return [] }
+        var result = [(AXUIElement, String, CGSize)]()
+        for object in children where CFGetTypeID(object) == AXUIElementGetTypeID() {
+            guard !Task.isCancelled, ContinuousClock.now < deadline else { break }
+            let child = object as! AXUIElement
+            AXUIElementSetMessagingTimeout(child, 0.012)
+            var values: CFArray?
+            let keys = [kAXRoleAttribute, kAXSizeAttribute] as CFArray
+            guard AXUIElementCopyMultipleAttributeValues(child, keys, [], &values) == .success,
+                  let pair = values as? [AnyObject], pair.count == 2, let role = pair[0] as? String else { continue }
+            var size = CGSize.zero
+            if CFGetTypeID(pair[1]) == AXValueGetTypeID() {
+                _ = AXValueGetValue(pair[1] as! AXValue, .cgSize, &size)
+            }
+            result.append((child, role, size))
+        }
+        return result
     }
 }
 

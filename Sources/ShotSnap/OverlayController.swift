@@ -315,7 +315,7 @@ private final class OverlayView: NSView {
         string: "Drag a post  •  Space: Window  •  Esc: Cancel", attributes: hintAttributes
     )
     private static let elementHint = NSAttributedString(
-        string: "Click element  •  Scroll or ↑ ↓ to resize selection  •  Space for region  •  Esc to cancel",
+        string: "Smart  •  Scroll or ↑ ↓ to change level  •  Space for region  •  Esc to cancel",
         attributes: hintAttributes
     )
     private static let unavailableHint = NSAttributedString(
