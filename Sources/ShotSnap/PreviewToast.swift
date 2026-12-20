@@ -1,12 +1,13 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import QuartzCore
 import UniformTypeIdentifiers
 
-/// Interactive floating preview pill.
-/// Supports hover-to-pause, live theme swatch switching, live Clean/Raw toggle,
-/// one-click Copy, OCR, Pin, Edit, Send, or Reveal in Finder, and drag-out PNG export.
-/// Destroys its panel and all image references immediately on dismiss (zero idle RAM).
+/// Native macOS-styled interactive floating preview pill (Control Center / HUD glass aesthetic).
+/// Supports hover-to-pause, click-to-open-in-Preview, drag-to-share, live gradient theme swatches,
+/// Clean/Raw toggle, OCR, Pin, Edit, Finder, Copy, and Send.
+/// Tears down its panel and all image buffers completely on dismiss (zero idle RAM).
 @MainActor
 final class PreviewToast {
     struct Actions {
@@ -41,7 +42,6 @@ final class PreviewToast {
         actions: Actions
     ) {
         if let existingPanel = panel, let existingView = contentView {
-            // Live update in-place when switching themes or Clean/Raw toggle!
             existingView.update(
                 pngData: pngData,
                 width: width,
@@ -50,10 +50,8 @@ final class PreviewToast {
                 currentTheme: currentTheme,
                 cleanEnabled: cleanEnabled,
                 sendLabel: sendLabel,
-                hasSavedFile: hasSavedFile,
-                actions: actions
+                hasSavedFile: hasSavedFile
             )
-            onCleanup = actions.onDismiss
             scheduleDismiss()
             existingPanel.orderFrontRegardless()
             return
@@ -62,10 +60,10 @@ final class PreviewToast {
         dismiss()
 
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        let panelW: CGFloat = 340
-        let panelH: CGFloat = 274
+        let panelW: CGFloat = 344
+        let panelH: CGFloat = 282
         let margin: CGFloat = 18
-        let frame = NSRect(
+        let targetFrame = NSRect(
             x: screen.visibleFrame.maxX - panelW - margin,
             y: screen.visibleFrame.minY + margin,
             width: panelW,
@@ -73,11 +71,12 @@ final class PreviewToast {
         )
 
         let p = NSPanel(
-            contentRect: frame,
+            contentRect: targetFrame,
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
+        p.appearance = NSAppearance(named: .darkAqua)
         p.level = .floating
         p.isOpaque = false
         p.backgroundColor = .clear
@@ -86,7 +85,7 @@ final class PreviewToast {
         p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
 
         let root = ToastContentView(
-            frame: NSRect(origin: .zero, size: frame.size),
+            frame: NSRect(origin: .zero, size: targetFrame.size),
             pngData: pngData,
             width: width,
             height: height,
@@ -109,14 +108,22 @@ final class PreviewToast {
 
         p.contentView = root
         p.alphaValue = 0.0
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        if !reduceMotion {
+            p.setFrame(targetFrame.offsetBy(dx: 0, dy: -8), display: false)
+        }
         p.orderFrontRegardless()
         panel = p
         contentView = root
         onCleanup = actions.onDismiss
 
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.14
+            ctx.duration = reduceMotion ? 0.12 : 0.22
+            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             p.animator().alphaValue = 1.0
+            if !reduceMotion {
+                p.animator().setFrame(targetFrame, display: true)
+            }
         }
 
         scheduleDismiss()
@@ -149,267 +156,316 @@ final class PreviewToast {
     }
 }
 
-private final class PassiveImageView: NSImageView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
+/// Custom Apple-HIG translucent glass button with immediate pointer-down response,
+/// crisp hover luminance lift, SF Symbol alignment, and zero jarring Light-Mode bezels.
+private final class GlassButton: NSView {
+    enum Style {
+        case secondary
+        case activeTint(NSColor)
+        case primary
+        case iconOnly
+    }
 
-private final class ToastContentView: NSView, NSDraggingSource {
-    private var pngData: Data
-    private var previewImage: NSImage?
-    private var statusText: String
-    private var currentTheme: BackgroundTheme
-    private var cleanEnabled: Bool
-    private var sendLabel: String
-    private var actions: PreviewToast.Actions
-    private let onHoverChanged: (Bool) -> Void
+    var title: String {
+        didSet { updateAppearance() }
+    }
+    var symbolName: String? {
+        didSet { updateAppearance() }
+    }
+    var style: Style {
+        didSet { updateAppearance() }
+    }
+    var isEnabled: Bool = true {
+        didSet {
+            alphaValue = isEnabled ? 1.0 : 0.36
+            updateAppearance()
+        }
+    }
+    var fontSize: CGFloat = 11.5
+    var cornerRadius: CGFloat = 8
+    var onClick: (() -> Void)?
 
+    private var isHovered = false
+    private var isPressed = false
     private var trackingAreaRef: NSTrackingArea?
-    private var copyFeedbackReset: DispatchWorkItem?
-    private var ocrFeedbackReset: DispatchWorkItem?
-    private var thumbMouseDownPoint: NSPoint?
-    private var didStartThumbDrag = false
 
-    private let thumbView = PassiveImageView()
-    private let statusLabel = NSTextField(labelWithString: "")
-    private let dimensionLabel = NSTextField(labelWithString: "")
-    private let cleanButton = NSButton()
-    private let ocrButton = NSButton()
-    private let pinButton = NSButton()
-    private let editButton = NSButton()
-    private let revealButton = NSButton()
-    private let copyButton = NSButton()
-    private let sendButton = NSButton()
-    private let closeButton = NSButton()
-    private var swatchButtons: [(BackgroundTheme, NSButton)] = []
+    private let contentStack = NSStackView()
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
 
     init(
         frame: NSRect,
-        pngData: Data,
-        width: Int,
-        height: Int,
-        statusText: String,
-        currentTheme: BackgroundTheme,
-        cleanEnabled: Bool,
-        sendLabel: String,
-        hasSavedFile: Bool,
-        actions: PreviewToast.Actions,
-        onHoverChanged: @escaping (Bool) -> Void
+        title: String = "",
+        symbolName: String? = nil,
+        style: Style = .secondary,
+        fontSize: CGFloat = 11.5,
+        cornerRadius: CGFloat = 8
     ) {
-        self.pngData = pngData
-        self.previewImage = NSImage(data: pngData)
-        self.statusText = statusText
-        self.currentTheme = currentTheme
-        self.cleanEnabled = cleanEnabled
-        self.sendLabel = sendLabel
-        self.actions = actions
-        self.onHoverChanged = onHoverChanged
+        self.title = title
+        self.symbolName = symbolName
+        self.style = style
+        self.fontSize = fontSize
+        self.cornerRadius = cornerRadius
         super.init(frame: frame)
-        setupUI()
-        dimensionLabel.stringValue = "\(width)×\(height)"
-        revealButton.isEnabled = hasSavedFile
+
+        wantsLayer = true
+        layer?.cornerRadius = cornerRadius
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0.5
+
+        contentStack.orientation = .horizontal
+        contentStack.alignment = .centerY
+        contentStack.spacing = 4.5
+        contentStack.translatesAutoresizingMaskIntoConstraints = false
+
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+
+        titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.alignment = .center
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+
+        contentStack.addArrangedSubview(iconView)
+        contentStack.addArrangedSubview(titleLabel)
+        addSubview(contentStack)
+
+        NSLayoutConstraint.activate([
+            contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 6),
+            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
+            iconView.widthAnchor.constraint(lessThanOrEqualToConstant: 14),
+            iconView.heightAnchor.constraint(lessThanOrEqualToConstant: 14)
+        ])
+
+        updateAppearance()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    private func setupUI() {
-        wantsLayer = true
-        layer?.cornerRadius = 14
-        layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.94).cgColor
-        layer?.borderWidth = 1.0
-        layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.15).cgColor
+    private func updateAppearance() {
+        let weight: NSFont.Weight = {
+            if case .primary = style { return .semibold }
+            return .medium
+        }()
+        titleLabel.stringValue = title
+        titleLabel.font = NSFont.systemFont(ofSize: fontSize, weight: weight)
+        titleLabel.isHidden = title.isEmpty
 
-        // Top row: status label + close button
-        statusLabel.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        statusLabel.textColor = NSColor(calibratedWhite: 0.94, alpha: 0.95)
-        statusLabel.lineBreakMode = .byTruncatingTail
-        statusLabel.frame = NSRect(x: 12, y: bounds.height - 27, width: bounds.width - 42, height: 18)
-        statusLabel.stringValue = statusText
-        addSubview(statusLabel)
-
-        closeButton.frame = NSRect(x: bounds.width - 28, y: bounds.height - 28, width: 20, height: 20)
-        closeButton.isBordered = false
-        closeButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Close")
-        closeButton.contentTintColor = NSColor(calibratedWhite: 0.72, alpha: 0.9)
-        closeButton.target = self
-        closeButton.action = #selector(closeClicked)
-        addSubview(closeButton)
-
-        // Draggable thumbnail preview area
-        let thumbnailY: CGFloat = 102
-        thumbView.frame = NSRect(x: 12, y: thumbnailY, width: bounds.width - 24, height: bounds.height - 34 - thumbnailY)
-        thumbView.imageScaling = .scaleProportionallyUpOrDown
-        thumbView.image = previewImage
-        thumbView.wantsLayer = true
-        thumbView.layer?.cornerRadius = 8
-        thumbView.layer?.masksToBounds = true
-        thumbView.layer?.backgroundColor = NSColor(calibratedWhite: 0.05, alpha: 0.5).cgColor
-        thumbView.toolTip = "Click to open in Preview • Drag to share"
-        addSubview(thumbView)
-
-        let inset: CGFloat = 12
-
-        // Center the swatches in the space left of the dimensions.
-        let themes = BackgroundTheme.allCases
-        let swatchSize: CGFloat = 18
-        let gap: CGFloat = 8
-        let swatchY: CGFloat = 76
-        let dimensionWidth: CGFloat = 84
-        let dimensionX = bounds.width - inset - dimensionWidth
-        let swatchWidth = CGFloat(themes.count) * (swatchSize + gap) - gap
-        let swatchAreaWidth = dimensionX - inset - gap
-        let startX = inset + floor((swatchAreaWidth - swatchWidth) / 2)
-        for (i, theme) in themes.enumerated() {
-            let btn = NSButton(frame: NSRect(x: startX + CGFloat(i) * (swatchSize + gap), y: swatchY, width: swatchSize, height: swatchSize))
-            btn.isBordered = false
-            btn.title = ""
-            btn.tag = i
-            btn.toolTip = theme.title
-            btn.setAccessibilityLabel(theme.title)
-            btn.wantsLayer = true
-            btn.layer?.cornerRadius = swatchSize * 0.5
-            btn.target = self
-            btn.action = #selector(swatchClicked(_:))
-            styleSwatch(btn, theme: theme, selected: theme == currentTheme)
-            addSubview(btn)
-            swatchButtons.append((theme, btn))
-        }
-
-        dimensionLabel.frame = NSRect(x: dimensionX, y: swatchY + 2, width: dimensionWidth, height: 14)
-        dimensionLabel.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
-        dimensionLabel.textColor = NSColor(calibratedWhite: 0.68, alpha: 1)
-        dimensionLabel.alignment = .right
-        addSubview(dimensionLabel)
-
-        // Fixed widths keep OCR and Copy feedback from shifting neighboring controls.
-        let actionGap: CGFloat = 6
-        let toolsY: CGFloat = 46
-        let feedbackButtonWidth: CGFloat = 84
-        let compactButtonWidth = (bounds.width - 2 * inset - 3 * actionGap - 2 * feedbackButtonWidth) / 2
-        let tools: [(NSButton, String, CGFloat, Selector)] = [
-            (cleanButton, "", feedbackButtonWidth, #selector(cleanClicked)),
-            (ocrButton, "OCR", feedbackButtonWidth, #selector(ocrClicked)),
-            (pinButton, "Pin", compactButtonWidth, #selector(pinClicked)),
-            (editButton, "Edit", compactButtonWidth, #selector(editClicked))
-        ]
-        var toolX = inset
-        for (button, title, width, action) in tools {
-            button.frame = NSRect(x: toolX, y: toolsY, width: width, height: 22)
-            button.bezelStyle = .rounded
-            button.controlSize = .small
-            button.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-            button.title = title
-            button.target = self
-            button.action = action
-            addSubview(button)
-            toolX += width + actionGap
-        }
-        ocrButton.toolTip = "Copy text from screenshot"
-        pinButton.toolTip = "Pin screenshot on screen"
-        editButton.toolTip = "Edit screenshot"
-        updateCleanButton()
-
-        let actionY: CGFloat = 12
-        let actionHeight: CGFloat = 26
-
-        let revealTitle = "Reveal in Finder"
-        revealButton.frame = NSRect(x: inset, y: actionY, width: 32, height: actionHeight)
-        revealButton.bezelStyle = .rounded
-        revealButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: revealTitle)
-        revealButton.imagePosition = .imageOnly
-        revealButton.toolTip = revealTitle
-        revealButton.setAccessibilityLabel(revealTitle)
-        revealButton.target = self
-        revealButton.action = #selector(revealClicked)
-        addSubview(revealButton)
-
-        copyButton.frame = NSRect(x: revealButton.frame.maxX + actionGap, y: actionY, width: 72, height: actionHeight)
-        copyButton.bezelStyle = .rounded
-        copyButton.imagePosition = .imageLeading
-        copyButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
-        copyButton.target = self
-        copyButton.action = #selector(copyClicked)
-        updateCopyButton(isCopied: false)
-        addSubview(copyButton)
-
-        let sendX = copyButton.frame.maxX + actionGap
-        sendButton.frame = NSRect(x: sendX, y: actionY, width: bounds.width - sendX - inset, height: actionHeight)
-        sendButton.bezelStyle = .rounded
-        sendButton.bezelColor = NSColor.systemBlue
-        sendButton.title = sendLabel
-        sendButton.toolTip = sendLabel
-        sendButton.cell?.lineBreakMode = .byTruncatingTail
-        sendButton.image = NSImage(systemSymbolName: "paperplane.fill", accessibilityDescription: "Send")
-        sendButton.imagePosition = .imageLeading
-        sendButton.font = NSFont.systemFont(ofSize: 11.5, weight: .semibold)
-        sendButton.target = self
-        sendButton.action = #selector(sendClicked)
-        addSubview(sendButton)
-    }
-
-    private func styleSwatch(_ btn: NSButton, theme: BackgroundTheme, selected: Bool) {
-        if theme.isTransparent {
-            btn.layer?.backgroundColor = NSColor(calibratedWhite: 0.25, alpha: 1.0).cgColor
-            btn.image = NSImage(systemSymbolName: "checkerboard.rectangle", accessibilityDescription: "Clean")
-            btn.contentTintColor = .white
+        if let symbolName {
+            let cfg = NSImage.SymbolConfiguration(pointSize: fontSize - 0.5, weight: weight)
+            iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
+                .withSymbolConfiguration(cfg)
+            iconView.isHidden = false
         } else {
-            let c = theme.gradientColors.start
-            let e = theme.gradientColors.end
-            btn.layer?.backgroundColor = NSColor(
-                calibratedRed: (c.0 + e.0) * 0.5,
-                green: (c.1 + e.1) * 0.5,
-                blue: (c.2 + e.2) * 0.5,
-                alpha: 1.0
-            ).cgColor
-            btn.image = nil
+            iconView.image = nil
+            iconView.isHidden = true
         }
-        btn.layer?.borderWidth = selected ? 2.5 : 1.0
-        btn.layer?.borderColor = selected
-            ? NSColor.white.cgColor
-            : NSColor(calibratedWhite: 1.0, alpha: 0.25).cgColor
+
+        let fg: NSColor
+        let bg: NSColor
+        let border: NSColor
+
+        switch style {
+        case .primary:
+            fg = .white
+            if isPressed {
+                bg = NSColor(calibratedRed: 0.04, green: 0.42, blue: 0.90, alpha: 1.0)
+            } else if isHovered {
+                bg = NSColor(calibratedRed: 0.14, green: 0.56, blue: 1.0, alpha: 1.0)
+            } else {
+                bg = NSColor(calibratedRed: 0.08, green: 0.49, blue: 0.98, alpha: 0.96)
+            }
+            border = NSColor(calibratedWhite: 1.0, alpha: 0.24)
+
+        case .activeTint(let tint):
+            fg = .white
+            if isPressed {
+                bg = tint.withAlphaComponent(0.42)
+            } else if isHovered {
+                bg = tint.withAlphaComponent(0.36)
+            } else {
+                bg = tint.withAlphaComponent(0.28)
+            }
+            border = tint.withAlphaComponent(0.55)
+
+        case .secondary:
+            fg = NSColor(calibratedWhite: 0.95, alpha: 0.96)
+            if isPressed {
+                bg = NSColor(calibratedWhite: 1.0, alpha: 0.20)
+            } else if isHovered {
+                bg = NSColor(calibratedWhite: 1.0, alpha: 0.14)
+            } else {
+                bg = NSColor(calibratedWhite: 1.0, alpha: 0.085)
+            }
+            border = NSColor(calibratedWhite: 1.0, alpha: isHovered ? 0.18 : 0.10)
+
+        case .iconOnly:
+            fg = NSColor(calibratedWhite: 0.86, alpha: 0.92)
+            if isPressed {
+                bg = NSColor(calibratedWhite: 1.0, alpha: 0.20)
+            } else if isHovered {
+                bg = NSColor(calibratedWhite: 1.0, alpha: 0.13)
+            } else {
+                bg = NSColor(calibratedWhite: 1.0, alpha: 0.07)
+            }
+            border = NSColor(calibratedWhite: 1.0, alpha: isHovered ? 0.18 : 0.08)
+        }
+
+        titleLabel.textColor = fg
+        iconView.contentTintColor = fg
+        layer?.backgroundColor = bg.cgColor
+        layer?.borderColor = border.cgColor
     }
 
-    private func updateCleanButton() {
-        cleanButton.title = cleanEnabled ? "✂ Clean" : "Raw"
-        cleanButton.bezelColor = cleanEnabled ? NSColor.systemTeal : nil
-    }
-
-    private func updateCopyButton(isCopied: Bool) {
-        copyButton.title = isCopied ? "Copied" : "Copy"
-        copyButton.image = NSImage(
-            systemSymbolName: isCopied ? "checkmark" : "doc.on.doc",
-            accessibilityDescription: nil
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef { removeTrackingArea(existing) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
         )
+        addTrackingArea(area)
+        trackingAreaRef = area
     }
 
-    func update(
-        pngData: Data,
-        width: Int,
-        height: Int,
-        statusText: String,
-        currentTheme: BackgroundTheme,
-        cleanEnabled: Bool,
-        sendLabel: String,
-        hasSavedFile: Bool = false,
-        actions: PreviewToast.Actions
-    ) {
-        self.pngData = pngData
-        self.previewImage = NSImage(data: pngData)
-        self.statusText = statusText
-        self.currentTheme = currentTheme
-        self.cleanEnabled = cleanEnabled
-        self.sendLabel = sendLabel
-        self.actions = actions
+    override func resetCursorRects() {
+        if isEnabled {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
 
-        thumbView.image = previewImage
-        statusLabel.stringValue = statusText
-        dimensionLabel.stringValue = "\(width)×\(height)"
-        sendButton.title = sendLabel
-        sendButton.toolTip = sendLabel
-        revealButton.isEnabled = hasSavedFile
-        updateCleanButton()
-        for (theme, btn) in swatchButtons {
-            styleSwatch(btn, theme: theme, selected: theme == currentTheme)
+    override func mouseEntered(with event: NSEvent) {
+        guard isEnabled else { return }
+        isHovered = true
+        updateAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        if isPressed {
+            isPressed = false
+            animateScale(1.0)
+        }
+        updateAppearance()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        isPressed = true
+        updateAppearance()
+        animateScale(0.965)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isEnabled else { return }
+        let wasPressed = isPressed
+        isPressed = false
+        animateScale(1.0)
+        updateAppearance()
+        let pt = convert(event.locationInWindow, from: nil)
+        if wasPressed && bounds.contains(pt) {
+            onClick?()
+        }
+    }
+
+    private func animateScale(_ scale: CGFloat) {
+        guard let layer else { return }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            layer.transform = CATransform3DIdentity
+            return
+        }
+        let cx = bounds.midX
+        let cy = bounds.midY
+        var t = CATransform3DIdentity
+        t = CATransform3DTranslate(t, cx, cy, 0)
+        t = CATransform3DScale(t, scale, scale, 1)
+        t = CATransform3DTranslate(t, -cx, -cy, 0)
+
+        let anim = CABasicAnimation(keyPath: "transform")
+        anim.fromValue = layer.presentation()?.transform ?? layer.transform
+        anim.toValue = t
+        anim.duration = scale < 1.0 ? 0.08 : 0.14
+        anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.transform = t
+        layer.add(anim, forKey: "press")
+    }
+}
+
+/// Crisp circular theme swatch displaying the real theme gradient (macOS color-picker ring style).
+private final class ThemeSwatchButton: NSView {
+    let theme: BackgroundTheme
+    var isSelected: Bool = false {
+        didSet { updateRing() }
+    }
+    var onClick: ((BackgroundTheme) -> Void)?
+
+    private let dotLayer = CAGradientLayer()
+    private let checkIcon = NSImageView()
+    private let ringLayer = CALayer()
+    private var trackingAreaRef: NSTrackingArea?
+    private var isHovered = false
+
+    init(frame: NSRect, theme: BackgroundTheme, selected: Bool) {
+        self.theme = theme
+        self.isSelected = selected
+        super.init(frame: frame)
+        wantsLayer = true
+        toolTip = theme.title
+
+        let outer = bounds
+        ringLayer.frame = outer
+        ringLayer.cornerRadius = outer.width * 0.5
+        ringLayer.borderWidth = 1.5
+        layer?.addSublayer(ringLayer)
+
+        let dotInset: CGFloat = 3.0
+        let dotRect = outer.insetBy(dx: dotInset, dy: dotInset)
+        dotLayer.frame = dotRect
+        dotLayer.cornerRadius = dotRect.width * 0.5
+        dotLayer.startPoint = CGPoint(x: 0, y: 1)
+        dotLayer.endPoint = CGPoint(x: 1, y: 0)
+
+        if theme.isTransparent {
+            dotLayer.colors = [
+                NSColor(calibratedWhite: 0.30, alpha: 1).cgColor,
+                NSColor(calibratedWhite: 0.20, alpha: 1).cgColor
+            ]
+            checkIcon.frame = dotRect.insetBy(dx: 2.5, dy: 2.5)
+            checkIcon.image = NSImage(systemSymbolName: "checkerboard.rectangle", accessibilityDescription: "Clean")
+            checkIcon.contentTintColor = NSColor(calibratedWhite: 0.92, alpha: 0.95)
+            checkIcon.imageScaling = .scaleProportionallyDown
+            addSubview(checkIcon)
+        } else {
+            let s = theme.gradientColors.start
+            let e = theme.gradientColors.end
+            dotLayer.colors = [
+                NSColor(srgbRed: s.0, green: s.1, blue: s.2, alpha: 1).cgColor,
+                NSColor(srgbRed: e.0, green: e.1, blue: e.2, alpha: 1).cgColor
+            ]
+        }
+        dotLayer.borderWidth = 0.5
+        dotLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.22).cgColor
+        layer?.addSublayer(dotLayer)
+        if !theme.isTransparent {
+            checkIcon.isHidden = true
+        }
+        updateRing()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func updateRing() {
+        if isSelected {
+            ringLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.95).cgColor
+        } else if isHovered {
+            ringLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.40).cgColor
+        } else {
+            ringLayer.borderColor = NSColor.clear.cgColor
         }
     }
 
@@ -426,6 +482,357 @@ private final class ToastContentView: NSView, NSDraggingSource {
         trackingAreaRef = area
     }
 
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateRing()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateRing()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if bounds.contains(pt) {
+            onClick?(theme)
+        }
+    }
+}
+
+private final class PassiveImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+private final class ToastContentView: NSView, NSDraggingSource {
+    private var pngData: Data
+    private var previewImage: NSImage?
+    private var imgWidth: Int
+    private var imgHeight: Int
+    private var statusText: String
+    private var currentTheme: BackgroundTheme
+    private var cleanEnabled: Bool
+    private var sendLabel: String
+    private var hasSavedFile: Bool
+    private let actions: PreviewToast.Actions
+    private let onHoverChanged: (Bool) -> Void
+
+    private var trackingAreaRef: NSTrackingArea?
+    private var copyFeedbackReset: DispatchWorkItem?
+    private var ocrFeedbackReset: DispatchWorkItem?
+    private var thumbMouseDownPoint: NSPoint?
+    private var didStartThumbDrag = false
+
+    private let glassView = NSVisualEffectView()
+    private let thumbContainer = NSView()
+    private let thumbView = PassiveImageView()
+    private let statusLabel = NSTextField(labelWithString: "")
+    private let dimensionLabel = NSTextField(labelWithString: "")
+    private let closeButton: GlassButton
+    private let cleanButton: GlassButton
+    private let ocrButton: GlassButton
+    private let pinButton: GlassButton
+    private let editButton: GlassButton
+    private let revealButton: GlassButton
+    private let copyButton: GlassButton
+    private let sendButton: GlassButton
+    private var swatchButtons: [ThemeSwatchButton] = []
+
+    init(
+        frame: NSRect,
+        pngData: Data,
+        width: Int,
+        height: Int,
+        statusText: String,
+        currentTheme: BackgroundTheme,
+        cleanEnabled: Bool,
+        sendLabel: String,
+        hasSavedFile: Bool,
+        actions: PreviewToast.Actions,
+        onHoverChanged: @escaping (Bool) -> Void
+    ) {
+        self.pngData = pngData
+        self.previewImage = NSImage(data: pngData)
+        self.imgWidth = width
+        self.imgHeight = height
+        self.statusText = statusText
+        self.currentTheme = currentTheme
+        self.cleanEnabled = cleanEnabled
+        self.sendLabel = sendLabel
+        self.hasSavedFile = hasSavedFile
+        self.actions = actions
+        self.onHoverChanged = onHoverChanged
+
+        let inset: CGFloat = 14
+        let gap: CGFloat = 7
+        let w = frame.width
+        let h = frame.height
+
+        self.closeButton = GlassButton(
+            frame: NSRect(x: w - inset - 22, y: h - 30, width: 22, height: 22),
+            symbolName: "xmark",
+            style: .iconOnly,
+            fontSize: 10,
+            cornerRadius: 11
+        )
+
+        let toolsY: CGFloat = 50
+        let toolH: CGFloat = 26
+        let cleanW: CGFloat = 80
+        let ocrW: CGFloat = 88
+        let smallW: CGFloat = (w - inset * 2 - gap * 3 - cleanW - ocrW) / 2
+
+        self.cleanButton = GlassButton(
+            frame: NSRect(x: inset, y: toolsY, width: cleanW, height: toolH),
+            title: cleanEnabled ? "Clean" : "Raw",
+            symbolName: "scissors",
+            style: cleanEnabled ? .activeTint(.systemTeal) : .secondary,
+            fontSize: 11,
+            cornerRadius: 8
+        )
+        self.ocrButton = GlassButton(
+            frame: NSRect(x: inset + cleanW + gap, y: toolsY, width: ocrW, height: toolH),
+            title: "OCR",
+            symbolName: "text.viewfinder",
+            style: .secondary,
+            fontSize: 11,
+            cornerRadius: 8
+        )
+        self.pinButton = GlassButton(
+            frame: NSRect(x: inset + cleanW + ocrW + gap * 2, y: toolsY, width: smallW, height: toolH),
+            title: "Pin",
+            symbolName: "pin",
+            style: .secondary,
+            fontSize: 11,
+            cornerRadius: 8
+        )
+        self.editButton = GlassButton(
+            frame: NSRect(x: inset + cleanW + ocrW + smallW + gap * 3, y: toolsY, width: smallW, height: toolH),
+            title: "Edit",
+            symbolName: "pencil.tip",
+            style: .secondary,
+            fontSize: 11,
+            cornerRadius: 8
+        )
+
+        let actionY: CGFloat = 14
+        let actionH: CGFloat = 30
+        let revealW: CGFloat = 34
+        let copyW: CGFloat = 82
+        let sendX = inset + revealW + gap + copyW + gap
+
+        self.revealButton = GlassButton(
+            frame: NSRect(x: inset, y: actionY, width: revealW, height: actionH),
+            symbolName: "folder",
+            style: .secondary,
+            fontSize: 12,
+            cornerRadius: 9
+        )
+        self.copyButton = GlassButton(
+            frame: NSRect(x: inset + revealW + gap, y: actionY, width: copyW, height: actionH),
+            title: "Copy",
+            symbolName: "doc.on.doc",
+            style: .secondary,
+            fontSize: 11.5,
+            cornerRadius: 9
+        )
+        self.sendButton = GlassButton(
+            frame: NSRect(x: sendX, y: actionY, width: w - sendX - inset, height: actionH),
+            title: sendLabel,
+            symbolName: "paperplane.fill",
+            style: .primary,
+            fontSize: 11.5,
+            cornerRadius: 9
+        )
+
+        super.init(frame: frame)
+        setupUI()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func setupUI() {
+        wantsLayer = true
+        layer?.cornerRadius = 16
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+
+        // Translucent macOS HUD material (solidifies when Reduce Transparency is on).
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if reduceTransparency {
+            layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 0.98).cgColor
+        } else {
+            glassView.frame = bounds
+            glassView.autoresizingMask = [.width, .height]
+            glassView.material = .hudWindow
+            glassView.blendingMode = .behindWindow
+            glassView.state = .active
+            glassView.appearance = NSAppearance(named: .darkAqua)
+            glassView.wantsLayer = true
+            glassView.layer?.cornerRadius = 16
+            glassView.layer?.cornerCurve = .continuous
+            glassView.layer?.masksToBounds = true
+            addSubview(glassView)
+
+            // Subtle dark tint layer for reliable vibrancy contrast.
+            let tintOverlay = NSView(frame: bounds)
+            tintOverlay.wantsLayer = true
+            tintOverlay.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.42).cgColor
+            addSubview(tintOverlay)
+        }
+
+        // Specular 0.5pt outer glass rim.
+        layer?.borderWidth = 0.75
+        layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.18).cgColor
+
+        let inset: CGFloat = 14
+        let h = bounds.height
+        let w = bounds.width
+
+        // Header row
+        statusLabel.frame = NSRect(x: inset, y: h - 28, width: w - inset * 2 - 28, height: 18)
+        statusLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        statusLabel.textColor = NSColor(calibratedWhite: 0.96, alpha: 0.96)
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.stringValue = statusText
+        addSubview(statusLabel)
+
+        closeButton.toolTip = "Close"
+        closeButton.onClick = { [weak self] in self?.actions.onDismiss() }
+        addSubview(closeButton)
+
+        // Thumbnail preview well
+        let thumbTop = h - 38
+        let thumbBottom: CGFloat = 112
+        thumbContainer.frame = NSRect(x: inset, y: thumbBottom, width: w - inset * 2, height: thumbTop - thumbBottom)
+        thumbContainer.wantsLayer = true
+        thumbContainer.layer?.cornerRadius = 10
+        thumbContainer.layer?.cornerCurve = .continuous
+        thumbContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.0, alpha: 0.34).cgColor
+        thumbContainer.layer?.borderWidth = 0.5
+        thumbContainer.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.10).cgColor
+        thumbContainer.layer?.masksToBounds = true
+        addSubview(thumbContainer)
+
+        thumbView.frame = thumbContainer.bounds.insetBy(dx: 4, dy: 4)
+        thumbView.imageScaling = .scaleProportionallyUpOrDown
+        thumbView.image = previewImage
+        thumbContainer.addSubview(thumbView)
+
+        // Theme gradient swatches row
+        let swatchY: CGFloat = 84
+        let swatchSize: CGFloat = 22
+        let swatchGap: CGFloat = 7
+        for (i, theme) in BackgroundTheme.allCases.enumerated() {
+            let sw = ThemeSwatchButton(
+                frame: NSRect(x: inset + CGFloat(i) * (swatchSize + swatchGap), y: swatchY, width: swatchSize, height: swatchSize),
+                theme: theme,
+                selected: theme == currentTheme
+            )
+            sw.onClick = { [weak self] selectedTheme in
+                self?.actions.onSelectTheme(selectedTheme)
+            }
+            addSubview(sw)
+            swatchButtons.append(sw)
+        }
+
+        let dimX = inset + CGFloat(BackgroundTheme.allCases.count) * (swatchSize + swatchGap) + 8
+        dimensionLabel.frame = NSRect(x: dimX, y: swatchY + 4, width: w - dimX - inset, height: 14)
+        dimensionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
+        dimensionLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 0.88)
+        dimensionLabel.alignment = .right
+        dimensionLabel.stringValue = "\(imgWidth)×\(imgHeight)"
+        addSubview(dimensionLabel)
+
+        // Tools row
+        cleanButton.toolTip = "Toggle Smart Post Cleanup"
+        cleanButton.onClick = { [weak self] in self?.actions.onToggleClean() }
+        addSubview(cleanButton)
+
+        ocrButton.toolTip = "Copy text from screenshot (EN/RU)"
+        ocrButton.onClick = { [weak self] in self?.handleOCRClick() }
+        addSubview(ocrButton)
+
+        pinButton.toolTip = "Pin floating screenshot on screen"
+        pinButton.onClick = { [weak self] in self?.actions.onPin() }
+        addSubview(pinButton)
+
+        editButton.toolTip = "Pixelate or annotate screenshot"
+        editButton.onClick = { [weak self] in self?.actions.onEdit() }
+        addSubview(editButton)
+
+        // Bottom primary action row
+        revealButton.toolTip = "Reveal in Finder"
+        revealButton.isEnabled = hasSavedFile
+        revealButton.onClick = { [weak self] in self?.actions.onRevealInFinder() }
+        addSubview(revealButton)
+
+        copyButton.toolTip = "Copy PNG to clipboard"
+        copyButton.onClick = { [weak self] in self?.handleCopyClick() }
+        addSubview(copyButton)
+
+        sendButton.toolTip = sendLabel
+        sendButton.onClick = { [weak self] in self?.actions.onSend() }
+        addSubview(sendButton)
+    }
+
+    func update(
+        pngData: Data,
+        width: Int,
+        height: Int,
+        statusText: String,
+        currentTheme: BackgroundTheme,
+        cleanEnabled: Bool,
+        sendLabel: String,
+        hasSavedFile: Bool
+    ) {
+        self.pngData = pngData
+        self.previewImage = NSImage(data: pngData)
+        self.imgWidth = width
+        self.imgHeight = height
+        self.statusText = statusText
+        self.currentTheme = currentTheme
+        self.cleanEnabled = cleanEnabled
+        self.sendLabel = sendLabel
+        self.hasSavedFile = hasSavedFile
+
+        thumbView.image = previewImage
+        statusLabel.stringValue = statusText
+        dimensionLabel.stringValue = "\(width)×\(height)"
+        sendButton.title = sendLabel
+        sendButton.toolTip = sendLabel
+        revealButton.isEnabled = hasSavedFile
+
+        cleanButton.title = cleanEnabled ? "Clean" : "Raw"
+        cleanButton.style = cleanEnabled ? .activeTint(.systemTeal) : .secondary
+
+        for sw in swatchButtons {
+            sw.isSelected = (sw.theme == currentTheme)
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef { removeTrackingArea(existing) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(thumbContainer.frame, cursor: .pointingHand)
+    }
+
     override func mouseEntered(with event: NSEvent) {
         onHoverChanged(true)
     }
@@ -436,7 +843,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
-        if thumbView.frame.contains(loc) {
+        if thumbContainer.frame.contains(loc) {
             thumbMouseDownPoint = loc
             didStartThumbDrag = false
         } else {
@@ -448,13 +855,12 @@ private final class ToastContentView: NSView, NSDraggingSource {
     override func mouseDragged(with event: NSEvent) {
         guard let start = thumbMouseDownPoint, !didStartThumbDrag else { return }
         let loc = convert(event.locationInWindow, from: nil)
-        let dist = hypot(loc.x - start.x, loc.y - start.y)
-        guard dist >= 5 else { return }
+        guard hypot(loc.x - start.x, loc.y - start.y) >= 5 else { return }
         didStartThumbDrag = true
         let pbItem = NSPasteboardItem()
         pbItem.setData(pngData, forType: .png)
         let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
-        draggingItem.setDraggingFrame(thumbView.frame, contents: previewImage)
+        draggingItem.setDraggingFrame(thumbContainer.frame, contents: previewImage)
         beginDraggingSession(with: [draggingItem], event: event, source: self)
     }
 
@@ -465,47 +871,42 @@ private final class ToastContentView: NSView, NSDraggingSource {
         }
         guard thumbMouseDownPoint != nil, !didStartThumbDrag else { return }
         let loc = convert(event.locationInWindow, from: nil)
-        if thumbView.frame.contains(loc) {
+        if thumbContainer.frame.contains(loc) {
             actions.onOpenPreview()
         }
     }
 
-    @objc private func swatchClicked(_ sender: NSButton) {
-        let idx = sender.tag
-        guard idx >= 0, idx < BackgroundTheme.allCases.count else { return }
-        actions.onSelectTheme(BackgroundTheme.allCases[idx])
-    }
-
-    @objc private func cleanClicked() { actions.onToggleClean() }
-    @objc private func revealClicked() { actions.onRevealInFinder() }
-    @objc private func pinClicked() { actions.onPin() }
-    @objc private func editClicked() { actions.onEdit() }
-
-    @objc private func ocrClicked() {
+    private func handleOCRClick() {
         ocrFeedbackReset?.cancel()
-        ocrButton.title = actions.onOCR() ? "Copied Text" : "No Text"
+        let found = actions.onOCR()
+        ocrButton.title = found ? "Copied" : "No Text"
+        ocrButton.symbolName = found ? "checkmark" : "exclamationmark.circle"
+        ocrButton.style = found ? .activeTint(.systemGreen) : .secondary
         let reset = DispatchWorkItem { [weak self] in
             self?.ocrButton.title = "OCR"
+            self?.ocrButton.symbolName = "text.viewfinder"
+            self?.ocrButton.style = .secondary
             self?.ocrFeedbackReset = nil
         }
         ocrFeedbackReset = reset
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: reset)
     }
 
-    @objc private func copyClicked() {
+    private func handleCopyClick() {
         actions.onCopy()
-        updateCopyButton(isCopied: true)
         copyFeedbackReset?.cancel()
+        copyButton.title = "Copied"
+        copyButton.symbolName = "checkmark"
+        copyButton.style = .activeTint(.systemGreen)
         let reset = DispatchWorkItem { [weak self] in
-            self?.updateCopyButton(isCopied: false)
+            self?.copyButton.title = "Copy"
+            self?.copyButton.symbolName = "doc.on.doc"
+            self?.copyButton.style = .secondary
             self?.copyFeedbackReset = nil
         }
         copyFeedbackReset = reset
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.9, execute: reset)
     }
-
-    @objc private func sendClicked() { actions.onSend() }
-    @objc private func closeClicked() { actions.onDismiss() }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
         .copy
