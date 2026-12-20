@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 
 private struct WindowCandidate {
+    let pid: pid_t
     let windowID: CGWindowID
     let quartzFrame: CGRect
     let appKitFrame: CGRect
@@ -24,11 +25,18 @@ final class OverlayController {
     private(set) var isSelectingClip = false
 
     private(set) var clipFormat: ClipFormat = .gif
+    private let picker = ElementPicker()
+    private var trackingTask: Task<Void, Never>?
+    private var path = ElementPath()
+    private var selectedWindow: CGWindowID?
+    private var scroll = ElementScroll()
+    fileprivate private(set) var elementMode = false
 
-    func begin(forClip: Bool, clipFormat: ClipFormat) {
+    func begin(forClip: Bool = false, clipFormat: ClipFormat = .gif, element: Bool = false) {
         guard !isActive else { return }
         isActive = true
-        isSelectingClip = forClip
+        elementMode = element
+        isSelectingClip = element ? false : forClip
         self.clipFormat = clipFormat
         isWindowMode = false
         windows = Self.snapshotWindows()
@@ -45,6 +53,69 @@ final class OverlayController {
         panels = created
         moveHint(to: hintView(at: NSEvent.mouseLocation))
         NSCursor.crosshair.push()
+        if element {
+            trackingTask = Task { [weak self] in
+                var lastPoint: CGPoint?
+                while !Task.isCancelled, let self, self.elementMode {
+                    let point = NSEvent.mouseLocation
+                    if point != lastPoint {
+                        lastPoint = point
+                        await self.trackElement(at: point)
+                    }
+                    try? await Task.sleep(for: .milliseconds(32))
+                }
+            }
+        }
+    }
+
+    private func trackElement(at point: CGPoint) async {
+        let view = hintView(at: point)
+        moveHint(to: view)
+        let location = CaptureEngine.appKitToQuartz(CGRect(origin: point, size: .zero)).origin
+        guard let candidate = windowCandidate(atGlobalAppKitPoint: point),
+              let screen = panels.first(where: { $0.frame.contains(point) }) else {
+            selectedWindow = nil
+            showElement(ElementPath())
+            return
+        }
+        let bounds = candidate.quartzFrame.intersection(CaptureEngine.appKitToQuartz(screen.frame))
+        let result = await picker.pick(pid: candidate.pid, point: location, bounds: bounds)
+        guard !Task.isCancelled, elementMode, NSEvent.mouseLocation == point else { return }
+        let next = selectedWindow == candidate.windowID ? result.preservingParent(from: path) : result
+        selectedWindow = candidate.windowID
+        showElement(next)
+    }
+
+    fileprivate func scrollElement(delta: CGFloat, precise: Bool, time: TimeInterval) {
+        guard elementMode, path.selected != nil,
+              let step = scroll.step(delta: delta, precise: precise, time: time) else { return }
+        stepElement(by: step)
+    }
+
+    func stepElement(by step: Int) {
+        guard elementMode else { return }
+        var next = path
+        next.move(by: step)
+        showElement(next)
+    }
+
+    private func showElement(_ selection: ElementPath) {
+        if path.frames != selection.frames { scroll = ElementScroll() }
+        path = selection
+        let rect = selection.selected.map { CaptureEngine.quartzToAppKit($0) }
+        for panel in panels {
+            panel.overlayView.highlight(rect, onlyContainer: selection.onlyContainer)
+        }
+    }
+
+    private func stopPicking() {
+        trackingTask?.cancel()
+        trackingTask = nil
+        elementMode = false
+        selectedWindow = nil
+        scroll = ElementScroll()
+        path = ElementPath()
+        for panel in panels { panel.overlayView.stopAnimation() }
     }
 
     func toggleClipMode() {
@@ -52,7 +123,7 @@ final class OverlayController {
     }
 
     fileprivate func setClipMode(_ enabled: Bool) {
-        guard isActive, isSelectingClip != enabled else { return }
+        guard isActive, !elementMode, isSelectingClip != enabled else { return }
         isSelectingClip = enabled
         for panel in panels { panel.overlayView.updateClipMode() }
     }
@@ -66,6 +137,14 @@ final class OverlayController {
 
     func toggleWindowMode() {
         guard isActive else { return }
+        if elementMode {
+            stopPicking()
+            for panel in panels {
+                panel.overlayView.setWindowMode(false, cursorGlobal: NSEvent.mouseLocation)
+                panel.overlayView.needsDisplay = true
+            }
+            return
+        }
         isWindowMode.toggle()
         let mouse = NSEvent.mouseLocation
         for panel in panels {
@@ -142,6 +221,7 @@ final class OverlayController {
     }
 
     private func teardown() {
+        stopPicking()
         isActive = false
         isSelectingClip = false
         isWindowMode = false
@@ -179,7 +259,7 @@ final class OverlayController {
             }
             let appKitRect = CaptureEngine.quartzToAppKit(quartzRect)
             result.append(WindowCandidate(
-                windowID: windowID,
+                pid: pid, windowID: windowID,
                 quartzFrame: quartzRect,
                 appKitFrame: appKitRect
             ))
@@ -242,6 +322,11 @@ private final class OverlayView: NSView {
         }
     }
 
+    // Only the drawn frame interpolates. Hit testing and capture always use the AX frame.
+    private var animation: Task<Void, Never>?
+    private var animatedRect: CGRect?
+    private var elementHintText = OverlayView.elementHint
+    private var pressedElement: CGRect?
     private var dragStart: NSPoint?
     private var currentRect: NSRect = .null
     private var hoveredWindow: WindowCandidate?
@@ -262,6 +347,16 @@ private final class OverlayView: NSView {
         .font: NSFont.systemFont(ofSize: 13, weight: .medium),
         .foregroundColor: NSColor.white
     ]
+    private static let elementHint = NSAttributedString(
+        string: "Smart  •  Scroll or ↑ ↓ to change level  •  Space for region  •  Esc to cancel",
+        attributes: hintAttributes
+    )
+    private static let unavailableHint = NSAttributedString(
+        string: "No accessible element here  •  Space to select a region  •  Esc to cancel", attributes: hintAttributes
+    )
+    private static let containerHint = NSAttributedString(
+        string: "Only the full area is available  •  Click to capture  •  Space to select a region", attributes: hintAttributes
+    )
     private static let clipStroke = NSColor.systemPink.withAlphaComponent(0.95).cgColor
     private static let clipFill = NSColor.systemRed.withAlphaComponent(0.16).cgColor
 
@@ -346,7 +441,71 @@ private final class OverlayView: NSView {
         }
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        guard controller.elementMode else {
+            super.scrollWheel(with: event)
+            return
+        }
+        guard dragStart == nil, event.momentumPhase.isEmpty,
+              abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX) else { return }
+        controller.scrollElement(delta: event.scrollingDeltaY,
+                                 precise: event.hasPreciseScrollingDeltas, time: event.timestamp)
+    }
+
+    func stopAnimation() {
+        animation?.cancel()
+        animation = nil
+        animatedRect = nil
+    }
+
+    func highlight(_ global: CGRect?, onlyContainer: Bool) {
+        let hint = global == nil ? Self.unavailableHint : (onlyContainer ? Self.containerHint : Self.elementHint)
+        if elementHintText !== hint {
+            elementHintText = hint
+            updateHint()
+        }
+        let target = global?.offsetBy(dx: -screenFrame.minX, dy: -screenFrame.minY)
+            .intersection(bounds) ?? .null
+        guard target != currentRect else { return }
+        let from = animatedRect ?? currentRect
+        stopAnimation()
+        currentRect = target
+        guard !from.isEmpty, !target.isEmpty, from.intersects(target),
+              !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            invalidate(old: from, new: target)
+            return
+        }
+        animatedRect = from
+        let start = ProcessInfo.processInfo.systemUptime
+        animation = Task { [weak self] in
+            while !Task.isCancelled, let self {
+                let t = min(1, (ProcessInfo.processInfo.systemUptime - start) / 0.105)
+                let remaining = (1 - t) * (1 - t) * (1 - t)
+                let next = CGRect(
+                    x: target.minX + (from.minX - target.minX) * remaining,
+                    y: target.minY + (from.minY - target.minY) * remaining,
+                    width: target.width + (from.width - target.width) * remaining,
+                    height: target.height + (from.height - target.height) * remaining
+                )
+                self.invalidate(old: self.animatedRect ?? from, new: next)
+                self.animatedRect = t < 1 ? next : nil
+                if t >= 1 { break }
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+    }
+
     override func mouseDown(with event: NSEvent) {
+        if controller.elementMode {
+            guard currentRect.contains(event.locationInWindow) else { return }
+            if let drawn = animatedRect {
+                stopAnimation()
+                invalidate(old: drawn, new: currentRect)
+            }
+            pressedElement = currentRect
+            dragStart = event.locationInWindow
+            return
+        }
         if showsHint, hintFrame.contains(event.locationInWindow) { return }
         dragStart = event.locationInWindow
         guard !windowMode, let pt = dragStart else { return }
@@ -357,7 +516,7 @@ private final class OverlayView: NSView {
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard !windowMode, let start = dragStart else { return }
+        guard !controller.elementMode, !windowMode, let start = dragStart else { return }
         let old = currentRect
         let cur = event.locationInWindow
         currentRect = NSRect(
@@ -372,6 +531,10 @@ private final class OverlayView: NSView {
     override func mouseUp(with event: NSEvent) {
         guard let start = dragStart else { return }
         dragStart = nil
+        if controller.elementMode {
+            defer { pressedElement = nil }
+            guard currentRect == pressedElement, currentRect.contains(event.locationInWindow) else { return }
+        }
         if windowMode {
             let global = convertPointToGlobal(start)
             if let candidate = controller.windowCandidate(atGlobalAppKitPoint: global) {
@@ -384,6 +547,7 @@ private final class OverlayView: NSView {
             }
             return
         }
+
         let local = currentRect.standardized
         if local.width < 4 || local.height < 4 {
             controller.cancel()
@@ -401,8 +565,11 @@ private final class OverlayView: NSView {
             height: snappedLocal.height
         )
         let quartz = CaptureEngine.appKitToQuartz(globalAppKit)
+        let kind: CaptureTarget.Kind = controller.elementMode
+            ? .element(quartzRect: quartz, scaleFactor: scaleFactor)
+            : .region(quartzRect: quartz, scaleFactor: scaleFactor)
         controller.complete(
-            with: CaptureTarget(kind: .region(quartzRect: quartz, scaleFactor: scaleFactor)),
+            with: CaptureTarget(kind: kind),
             flashRect: globalAppKit
         )
     }
@@ -446,19 +613,27 @@ private final class OverlayView: NSView {
 
         // Region mode: single even-odd fill cuts out the selected rect cleanly.
         ctx.setFillColor(Self.dimColor)
-        if !currentRect.isNull && currentRect.width >= 1 && currentRect.height >= 1 {
+        let displayRect = animatedRect ?? currentRect
+        if !displayRect.isNull && displayRect.width >= 1 && displayRect.height >= 1 {
             ctx.beginPath()
             ctx.addRect(bounds)
-            ctx.addRect(currentRect)
+            ctx.addRect(displayRect)
             ctx.fillPath(using: .evenOdd)
 
-            if controller.isSelectingClip {
-                ctx.setFillColor(Self.clipFill)
-                ctx.fill(currentRect)
+            if controller.elementMode {
+                ctx.setFillColor(Self.windowHighlightFill)
+                ctx.fill(displayRect)
+                drawHint(in: ctx)
+                ctx.setStrokeColor(Self.strokeColor)
+            } else {
+                if controller.isSelectingClip {
+                    ctx.setFillColor(Self.clipFill)
+                    ctx.fill(displayRect)
+                }
+                ctx.setStrokeColor(controller.isSelectingClip ? Self.clipStroke : Self.strokeColor)
             }
-            ctx.setStrokeColor(controller.isSelectingClip ? Self.clipStroke : Self.strokeColor)
             ctx.setLineWidth(1.0)
-            ctx.stroke(currentRect.insetBy(dx: 0.5, dy: 0.5))
+            ctx.stroke(displayRect.insetBy(dx: 0.5, dy: 0.5))
 
             let snapped = CaptureEngine.snapRectToPixels(
                 currentRect,
@@ -467,7 +642,7 @@ private final class OverlayView: NSView {
             )
             let pxW = Int(round(snapped.width * scaleFactor))
             let pxH = Int(round(snapped.height * scaleFactor))
-            drawBadge(text: "\(pxW) × \(pxH)", anchor: currentRect, in: ctx)
+            drawBadge(text: "\(pxW) × \(pxH)", anchor: displayRect, in: ctx)
         } else {
             ctx.fill(dirtyRect)
             if dragStart == nil { drawHint(in: ctx) }
@@ -489,12 +664,24 @@ private final class OverlayView: NSView {
     }
 
     private var hintText: NSAttributedString {
+        if controller.elementMode { return elementHintText }
         let otherMode = windowMode ? "Region" : "Window"
         return NSAttributedString(string: "Space \(otherMode)  ·  Esc Cancel", attributes: Self.hintAttributes)
     }
 
     private func updateHint() {
         setNeedsDisplay(hintFrame)
+        if controller.elementMode {
+            let textSize = hintText.size()
+            let width = ceil(textSize.width) + 28
+            let height: CGFloat = 38
+            hintFrame = NSRect(x: floor(bounds.midX - width / 2), y: bounds.maxY - hintTopInset - height,
+                               width: width, height: height)
+            modeControl.isHidden = true
+            formatButton.isHidden = true
+            setNeedsDisplay(hintFrame)
+            return
+        }
         let isClip = controller.isSelectingClip
         let modeWidth: CGFloat = 120
         let formatWidth: CGFloat = 76

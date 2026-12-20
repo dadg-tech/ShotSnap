@@ -58,10 +58,23 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.shotsnap.app.pli
 | Action | Result |
 | --- | --- |
 | **`⌘⇧2`** *(default)* | Styled capture (`⌥⇧4`, `⌃⇧4`, `⌘⇧4` override, or Off in menu) |
+| **`⌘⌥⇧2`** | Capture Element • hover and click a highlighted item |
+| **Scroll or `↑` / `↓` in Element** | Expand to a parent or return to the child under the pointer |
+| **`Space` in Element** | Switch to manual region selection |
 | **`Space` / `Esc`** | Toggle region ↔ window snap / Cancel |
 | **Click / drag thumbnail** | Open in **Preview.app** / Drag PNG directly into chat |
 | **Hover pill** | Pause 5 s auto-dismiss; switch 8 themes or **Clean / Raw** live |
 | **`OCR` / `Pin` / `Edit` / `Finder`** | Copy EN/RU text / Float on top / Pixelate & arrows / Reveal file |
+
+**Capture Element** also runs from the menu bar. Grant Accessibility and Screen Recording.
+ShotSnap uses the app's accessibility tree, so available blocks vary by site and browser.
+Only the highlighted rectangle on the current display is captured, including any overlapping windows.
+Smart selects the nearest suitable article or a high-confidence card. Otherwise it starts at the item under the pointer.
+Scroll or use the arrow keys to change levels while the page stays in place. Nearly identical frames
+and oversized wrappers that extend far outside their parent are skipped.
+If no element or only the full area is available, press Space to drag a region or right-click to cancel.
+Element captures skip automatic margin trimming and post cleanup. Click Raw in the preview to apply
+cleanup to that shot, or OCR to copy text. Your usual save and auto-paste settings still apply.
 
 **Record a clip:** Press `⌘⇧2`, tap `G`, and select the area. Press `Space` to stop or `Esc` to cancel. The clip preview shows its dimensions and file size. Use **Trim** to set the start and end, pick a theme, or export to the other format without re-recording. Each export is a new file and is copied to the clipboard.
 

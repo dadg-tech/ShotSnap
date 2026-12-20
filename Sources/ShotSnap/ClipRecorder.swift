@@ -300,7 +300,7 @@ final class ClipRecorder {
         let cropWindowContent: Bool
         switch target.kind {
         case .window: cropWindowContent = true
-        case .region: cropWindowContent = false
+        case .region, .element: cropWindowContent = false
         }
         let output = ClipStreamOutput(
             directory: directory, config: resolvedConfig, scale: scale, displayID: displayID,

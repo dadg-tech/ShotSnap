@@ -20,68 +20,38 @@ enum PostCleaner {
         "insights", "see more", "поделиться", "комментировать", "нравится"
     ]
 
-    private enum WarmUpState {
-        case cold
-        case warming([@Sendable () -> Void])
-        case ready
-    }
-
-    private static let warmUpLock = OSAllocatedUnfairLock(initialState: WarmUpState.cold)
+    private static let warmup = VisionWarmup()
     private static let captureLog = Logger(subsystem: "tech.dadg.ShotSnap", category: "capture")
 
-    static var isWarm: Bool {
-        warmUpLock.withLock { state in
-            if case .ready = state { return true }
-            return false
-        }
-    }
+    static var isWarm: Bool { warmup.isReady }
 
-    /// Starts one background OCR request without blocking the selection overlay.
-    static func warmUp(onReady: (@Sendable () -> Void)? = nil) {
-        let (shouldWarmUp, readyCallback) = warmUpLock.withLock { state in
-            switch state {
-            case .ready:
-                return (false, onReady)
-            case .warming(var callbacks):
-                if let onReady {
-                    callbacks.append(onReady)
-                    state = .warming(callbacks)
-                }
-                return (false, nil)
-            case .cold:
-                state = .warming(onReady.map { [$0] } ?? [])
-                return (true, nil)
-            }
-        }
-        readyCallback?()
-        guard shouldWarmUp else { return }
-
+    static func warmUp(onReady: (@Sendable (Bool) -> Void)? = nil) {
+        guard warmup.begin(onReady) else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             let start = DispatchTime.now().uptimeNanoseconds
-            autoreleasepool {
+            let success = autoreleasepool {
                 guard let context = CGContext(
                     data: nil, width: 64, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
                     space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
-                ) else { return }
+                ) else { return false }
                 context.setFillColor(gray: 1, alpha: 1)
                 context.fill(CGRect(x: 0, y: 0, width: 64, height: 32))
-                guard let image = context.makeImage() else { return }
+                guard let image = context.makeImage() else { return false }
 
                 let request = VNRecognizeTextRequest()
                 request.recognitionLevel = .accurate
                 request.recognitionLanguages = ["ru-RU", "en-US"]
                 request.usesLanguageCorrection = false
-                try? VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                do {
+                    try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                    return true
+                } catch {
+                    return false
+                }
             }
             let durationMs = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
-            captureLog.debug("visionWarmupMs=\(durationMs, privacy: .public)")
-
-            let callbacks = warmUpLock.withLock { state -> [@Sendable () -> Void] in
-                guard case let .warming(callbacks) = state else { return [] }
-                state = .ready
-                return callbacks
-            }
-            for callback in callbacks { callback() }
+            captureLog.debug("visionWarmupMs=\(durationMs, privacy: .public) success=\(success, privacy: .public)")
+            warmup.finish(success: success)
         }
     }
 
@@ -391,5 +361,50 @@ enum PostCleaner {
             return sideBounds
         }
         return CGRect(x: left, y: CGFloat(cropTop), width: CGFloat(w), height: CGFloat(newH))
+    }
+}
+
+/// One owner runs Vision. Callbacks run outside the lock, including on failure.
+final class VisionWarmup: Sendable {
+    typealias Completion = @Sendable (Bool) -> Void
+    private enum State {
+        case cold, warming([Completion]), ready, failed(until: ContinuousClock.Instant)
+    }
+    private let state = OSAllocatedUnfairLock(initialState: State.cold)
+
+    var isReady: Bool {
+        state.withLock {
+            if case .ready = $0 { return true }
+            return false
+        }
+    }
+
+    func begin(_ callback: Completion?, now: ContinuousClock.Instant = .now) -> Bool {
+        let result = state.withLock { state -> (start: Bool, immediate: Bool?) in
+            switch state {
+            case .ready: return (false, true)
+            case .failed(let until) where now < until: return (false, false)
+            case .warming(var callbacks):
+                if let callback {
+                    callbacks.append(callback)
+                    state = .warming(callbacks)
+                }
+                return (false, nil)
+            case .cold, .failed:
+                state = .warming(callback.map { [$0] } ?? [])
+                return (true, nil)
+            }
+        }
+        if let success = result.immediate { callback?(success) }
+        return result.start
+    }
+
+    func finish(success: Bool, now: ContinuousClock.Instant = .now) {
+        let callbacks = state.withLock { state -> [Completion] in
+            guard case let .warming(callbacks) = state else { return [] }
+            state = success ? .ready : .failed(until: now.advanced(by: .seconds(5)))
+            return callbacks
+        }
+        for callback in callbacks { callback(success) }
     }
 }

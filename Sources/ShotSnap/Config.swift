@@ -237,6 +237,7 @@ final class ConfigStore {
         static let customModifiers = "shotsnap.customModifiers"
         static let recentFilePaths = "shotsnap.recentFilePaths"
         static let lastRegionRect = "shotsnap.lastRegionRect"
+        static let lastRegionIsElement = "shotsnap.lastRegionIsElement"
         static let lastRegionScale = "shotsnap.lastRegionScale"
         static let autoTrimMargins = "shotsnap.autoTrimMargins"
         static let stripPostUI = "shotsnap.stripPostUI"
@@ -388,6 +389,11 @@ final class ConfigStore {
         }
     }
 
+    var lastRegionIsElement: Bool {
+        get { defaults.bool(forKey: Key.lastRegionIsElement) }
+        set { defaults.set(newValue, forKey: Key.lastRegionIsElement) }
+    }
+
     var lastRegionScale: CGFloat {
         get { (defaults.object(forKey: Key.lastRegionScale) as? NSNumber).map { CGFloat($0.doubleValue) } ?? 1 }
         set { defaults.set(Double(newValue), forKey: Key.lastRegionScale) }
@@ -425,7 +431,7 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Key.pasteTargetName) }
     }
 
-    func snapshot() -> StyleConfig {
+    func snapshot(forElement: Bool = false) -> StyleConfig {
         StyleConfig(
             theme: theme,
             padding: padding,
@@ -440,8 +446,8 @@ final class ConfigStore {
             playSound: playSound,
             saveToDisk: saveToDisk,
             interceptShortcut: interceptShortcut,
-            autoTrimMargins: autoTrimMargins,
-            stripPostUI: stripPostUI,
+            autoTrimMargins: !forElement && autoTrimMargins,
+            stripPostUI: !forElement && stripPostUI,
             pasteTargetBundleID: pasteTargetBundleID,
             pasteTargetName: pasteTargetName
         )

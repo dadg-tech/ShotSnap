@@ -182,6 +182,10 @@ final class PreviewToast {
         DispatchQueue.main.asyncAfter(deadline: .now() + autoDismissDelay, execute: work)
     }
 
+    func showCleanupFailure() {
+        contentView?.showCleanupFailure()
+    }
+
     func setClipFormat(_ format: ClipFormat) {
         if contentView?.clipURL == nil { contentView?.setClipFormat(format) }
     }
@@ -661,6 +665,11 @@ private final class ToastContentView: NSView, NSDraggingSource {
         sendButton.toolTip = sendLabel
         sendButton.onClick = { [weak self] in self?.actions.onSend() }
         addSubview(sendButton)
+    }
+
+    func showCleanupFailure() {
+        statusText = "Cleanup failed • Raw"
+        statusLabel.stringValue = statusText
     }
 
     func update(

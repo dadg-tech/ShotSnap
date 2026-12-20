@@ -21,9 +21,15 @@ enum CaptureError: Error, LocalizedError {
 struct CaptureTarget: Sendable {
     enum Kind: Sendable {
         case region(quartzRect: CGRect, scaleFactor: CGFloat)
+        case element(quartzRect: CGRect, scaleFactor: CGFloat)
         case window(windowID: CGWindowID, scaleFactor: CGFloat)
     }
     let kind: Kind
+
+    var isElement: Bool {
+        if case .element = kind { return true }
+        return false
+    }
 }
 
 struct CapturedShot: Sendable {
@@ -113,7 +119,7 @@ enum CaptureEngine {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
 
         switch target.kind {
-        case let .region(quartzRect, scaleFactor):
+        case let .region(quartzRect, scaleFactor), let .element(quartzRect, scaleFactor):
             guard quartzRect.width >= 2, quartzRect.height >= 2 else {
                 throw CaptureError.emptySelection
             }
