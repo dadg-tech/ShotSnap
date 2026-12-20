@@ -398,7 +398,6 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(centiseconds, 111)
     }
 
-    @MainActor
     func testClipSessionSpoolRoundTripAndThemeAndFormatReexport() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -483,7 +482,6 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(duration.seconds, 0.12, accuracy: 0.03)
     }
 
-    @MainActor
     func testNativeMP4EncodesPlayableH264Video() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
         defer { try? FileManager.default.removeItem(at: url) }
