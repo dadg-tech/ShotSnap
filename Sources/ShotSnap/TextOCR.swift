@@ -1,11 +1,20 @@
 import CoreGraphics
 import Foundation
+import ImageIO
 import Vision
 
 enum TextOCR {
     private struct Segment {
         let text: String
         let bounds: CGRect
+    }
+
+    static func extractText(fromEncodedData data: Data) -> String {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            return ""
+        }
+        return extractText(from: image)
     }
 
     static func extractText(from image: CGImage) -> String {

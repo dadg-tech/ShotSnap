@@ -12,6 +12,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let toast = PreviewToast()
     private let pins = PinnedWindowManager()
     private let editor = QuickEditorController()
+    private let previewFiles = TemporaryPreviewFileStore()
     private var isCapturing = false
     private var permissionPollTimer: Timer?
     // Retained ONLY while the interactive preview pill is visible; cleared immediately on dismiss.
@@ -51,40 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkey.stop()
         toast.dismiss()
         pins.closeAll()
+        previewFiles.cleanupAll()
     }
 
     /// Handles `shotsnap://capture` (optional `?theme=clean|ocean|...&ratio=auto|1:1|4:5|16:9&clean=0|1`).
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls where url.scheme?.lowercased() == "shotsnap" {
-            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
-                for item in comps.queryItems ?? [] {
-                    guard let value = item.value?.lowercased() else { continue }
-                    switch item.name.lowercased() {
-                    case "theme":
-                        if let theme = BackgroundTheme(rawValue: value) {
-                            config.theme = theme
-                        }
-                    case "ratio":
-                        switch value {
-                        case "auto": config.aspectRatio = .auto
-                        case "1:1", "square": config.aspectRatio = .square
-                        case "4:5", "portrait", "portrait4x5": config.aspectRatio = .portrait4x5
-                        case "16:9", "landscape", "landscape16x9": config.aspectRatio = .landscape16x9
-                        default: break
-                        }
-                    case "clean":
-                        let enabled = (value == "1" || value == "true" || value == "yes")
-                        config.stripPostUI = enabled
-                        config.autoTrimMargins = enabled
-                    default:
-                        break
-                    }
-                }
-            }
-            let host = url.host?.lowercased() ?? ""
-            if host.isEmpty || host == "capture" {
-                beginCapture()
-            }
+        for url in urls where ShotSnapURLHandler.handle(url: url, config: config) {
+            beginCapture()
         }
     }
 
@@ -351,32 +325,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 },
                 onOpenPreview: { [weak self] in
                     guard let self else { return }
-                    let targetURL: URL?
-                    if let saved = self.lastSavedURL {
-                        targetURL = saved
+                    if self.config.saveToDisk, let saved = self.lastSavedURL {
+                        NSWorkspace.shared.open(saved)
+                        self.toast.dismiss()
                     } else if let data = self.lastStyledPNG {
                         let ext = self.lastStyledType == .jpeg ? "jpg" : "png"
-                        let tmp = FileManager.default.temporaryDirectory
-                            .appendingPathComponent("ShotSnap Preview.\(ext)")
-                        try? data.write(to: tmp, options: .atomic)
-                        targetURL = tmp
+                        _ = self.previewFiles.openPreview(data: data, fileExtension: ext) { [weak self] opened in
+                            if opened {
+                                self?.toast.dismiss()
+                            }
+                        }
                     } else {
-                        targetURL = nil
+                        self.toast.dismiss()
                     }
-                    if let url = targetURL {
-                        NSWorkspace.shared.open(url)
-                    }
-                    self.toast.dismiss()
                 },
                 onOCR: { [weak self] completion in
-                    guard let self, let shot = self.lastShot else {
+                    guard let self, let data = self.lastStyledPNG else {
                         completion(false)
                         return
                     }
-                    let img = shot.image
+                    let gen = self.renderGeneration
                     Task.detached(priority: .userInitiated) {
-                        let text = TextOCR.extractText(from: img)
+                        let text = TextOCR.extractText(fromEncodedData: data)
                         await MainActor.run { [weak self] in
+                            guard let self, self.renderGeneration == gen, self.lastStyledPNG != nil else {
+                                completion(false)
+                                return
+                            }
                             guard !text.isEmpty else {
                                 completion(false)
                                 return
@@ -384,7 +359,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             let pb = NSPasteboard.general
                             pb.clearContents()
                             pb.setString(text, forType: .string)
-                            if self?.config.playSound == true { SoundEffects.playTick() }
+                            if self.config.playSound == true { SoundEffects.playTick() }
                             completion(true)
                         }
                     }
@@ -446,7 +421,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         renderGeneration += 1
         guard let shot = lastShot else { return }
         let gen = renderGeneration
-        let existingURL = lastSavedURL
         var mutableSnapshot = config.snapshot()
         mutableSnapshot.stripPostUI = lastCleanEnabled
         mutableSnapshot.autoTrimMargins = lastCleanEnabled
@@ -462,15 +436,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 )
             }.value
             guard let styled else { return }
-            let updatedURL: URL? = snapshot.saveToDisk
-                ? await Task.detached(priority: .userInitiated) {
+
+            // Return to @MainActor and verify this render is still current before writing to disk.
+            let preSave = await MainActor.run { [weak self] () -> (existingURL: URL?, save: Bool)? in
+                guard let self, self.renderGeneration == gen, self.lastShot != nil else { return nil }
+                return (self.lastSavedURL, snapshot.saveToDisk)
+            }
+            guard let preSave else { return }
+
+            var updatedURL: URL? = preSave.existingURL
+            var saveFailed = false
+            if preSave.save {
+                let saved = await Task.detached(priority: .userInitiated) {
                     ScreenshotSaver.save(
                         pngData: styled.data,
-                        overwriting: existingURL,
+                        overwriting: preSave.existingURL,
                         fileExtension: snapshot.exportFormat.fileExtension
                     )
                 }.value
-                : existingURL
+                if let saved {
+                    updatedURL = saved
+                } else {
+                    // Keep pointing at the existing saved file and leave recents untouched.
+                    saveFailed = true
+                }
+            } else {
+                // Save to Disk turned off: stop pointing at a stale on-disk file.
+                updatedURL = nil
+            }
             let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
 
             await MainActor.run { [weak self] in
@@ -478,6 +471,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.lastStyledPNG = styled.pngData
                 self.lastStyledType = styled.mimeType
                 self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
+                if !saveFailed, let updatedURL, updatedURL != preSave.existingURL {
+                    self.config.replaceRecentFilePath(preSave.existingURL?.path, with: updatedURL.path)
+                }
                 self.lastSavedURL = updatedURL
                 let pb = NSPasteboard.general
                 pb.clearContents()
