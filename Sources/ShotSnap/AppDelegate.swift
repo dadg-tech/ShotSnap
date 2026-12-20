@@ -337,6 +337,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let url = self?.lastSavedURL else { return }
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 },
+                onOpenPreview: { [weak self] in
+                    guard let self else { return }
+                    let targetURL: URL?
+                    if let saved = self.lastSavedURL {
+                        targetURL = saved
+                    } else if let data = self.lastStyledPNG {
+                        let tmp = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("ShotSnap Preview.png")
+                        try? data.write(to: tmp, options: .atomic)
+                        targetURL = tmp
+                    } else {
+                        targetURL = nil
+                    }
+                    if let url = targetURL {
+                        NSWorkspace.shared.open(url)
+                    }
+                    self.toast.dismiss()
+                },
                 onOCR: { [weak self] in
                     guard let self, let shot = self.lastShot else { return false }
                     let text = TextOCR.extractText(from: shot.image)

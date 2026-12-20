@@ -15,6 +15,7 @@ final class PreviewToast {
         var onSend: () -> Void
         var onCopy: () -> Void
         var onRevealInFinder: () -> Void
+        var onOpenPreview: () -> Void
         var onOCR: () -> Bool
         var onPin: () -> Void
         var onEdit: () -> Void
@@ -148,6 +149,10 @@ final class PreviewToast {
     }
 }
 
+private final class PassiveImageView: NSImageView {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
 private final class ToastContentView: NSView, NSDraggingSource {
     private var pngData: Data
     private var previewImage: NSImage?
@@ -161,8 +166,10 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private var trackingAreaRef: NSTrackingArea?
     private var copyFeedbackReset: DispatchWorkItem?
     private var ocrFeedbackReset: DispatchWorkItem?
+    private var thumbMouseDownPoint: NSPoint?
+    private var didStartThumbDrag = false
 
-    private let thumbView = NSImageView()
+    private let thumbView = PassiveImageView()
     private let statusLabel = NSTextField(labelWithString: "")
     private let dimensionLabel = NSTextField(labelWithString: "")
     private let cleanButton = NSButton()
@@ -237,6 +244,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         thumbView.layer?.cornerRadius = 8
         thumbView.layer?.masksToBounds = true
         thumbView.layer?.backgroundColor = NSColor(calibratedWhite: 0.05, alpha: 0.5).cgColor
+        thumbView.toolTip = "Click to open in Preview • Drag to share"
         addSubview(thumbView)
 
         let inset: CGFloat = 12
@@ -427,14 +435,38 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     override func mouseDown(with event: NSEvent) {
-        // Drag from thumbnail area exports the PNG straight into any chat app.
         let loc = convert(event.locationInWindow, from: nil)
         if thumbView.frame.contains(loc) {
-            let pbItem = NSPasteboardItem()
-            pbItem.setData(pngData, forType: .png)
-            let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
-            draggingItem.setDraggingFrame(thumbView.frame, contents: previewImage)
-            beginDraggingSession(with: [draggingItem], event: event, source: self)
+            thumbMouseDownPoint = loc
+            didStartThumbDrag = false
+        } else {
+            thumbMouseDownPoint = nil
+            didStartThumbDrag = false
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = thumbMouseDownPoint, !didStartThumbDrag else { return }
+        let loc = convert(event.locationInWindow, from: nil)
+        let dist = hypot(loc.x - start.x, loc.y - start.y)
+        guard dist >= 5 else { return }
+        didStartThumbDrag = true
+        let pbItem = NSPasteboardItem()
+        pbItem.setData(pngData, forType: .png)
+        let draggingItem = NSDraggingItem(pasteboardWriter: pbItem)
+        draggingItem.setDraggingFrame(thumbView.frame, contents: previewImage)
+        beginDraggingSession(with: [draggingItem], event: event, source: self)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer {
+            thumbMouseDownPoint = nil
+            didStartThumbDrag = false
+        }
+        guard thumbMouseDownPoint != nil, !didStartThumbDrag else { return }
+        let loc = convert(event.locationInWindow, from: nil)
+        if thumbView.frame.contains(loc) {
+            actions.onOpenPreview()
         }
     }
 
