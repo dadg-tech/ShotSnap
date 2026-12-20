@@ -12,7 +12,16 @@ Pure **Swift 6 + AppKit** (`ScreenCaptureKit`, `CoreGraphics`, `ImageIO`, `Visio
 
 ## Install
 
-Requires **macOS 14.0+** and **Swift 6 / Xcode Command Line Tools**.
+Requires **macOS 14.0+** (Apple Silicon).
+
+### Homebrew (recommended)
+
+```bash
+brew install --cask dadg-tech/tap/shotsnap
+open /Applications/ShotSnap.app
+```
+
+### Build from source (requires Swift 6 / Xcode CLT)
 
 ```bash
 git clone https://github.com/dadg-tech/ShotSnap.git
