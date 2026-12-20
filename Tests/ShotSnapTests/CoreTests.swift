@@ -191,6 +191,403 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: second), collision)
     }
 
+    func testOCRFromEncodedStyledImageExcludesCroppedOutSecrets() throws {
+        let image = try makeImage(width: 1000, height: 400) { context in
+            // Vertical divider separates the main post from a right sidebar with secrets.
+            context.setFillColor(gray: 0.78, alpha: 1)
+            context.fill(CGRect(x: 600, y: 0, width: 1, height: 400))
+            drawLine("Visible update 4821", at: CGPoint(x: 40, y: 180), in: context, fontSize: 36)
+            drawLine("SECRET 849201", at: CGPoint(x: 640, y: 180), in: context, fontSize: 36)
+        }
+
+        let rawText = TextOCR.extractText(from: image).uppercased()
+        XCTAssertTrue(rawText.contains("849201"), "Raw OCR should see the sidebar secret, got: \(rawText)")
+
+        var config = styleConfig
+        config.stripPostUI = true
+        let styled = try XCTUnwrap(ImageStyler.styleAndEncode(image: image, scaleFactor: 1, config: config))
+        let encodedText = TextOCR.extractText(fromEncodedData: styled.data).uppercased()
+        XCTAssertTrue(
+            encodedText.contains("4821") || encodedText.contains("VISIBLE"),
+            "Cleaned/styled OCR should preserve visible text, got: \(encodedText)"
+        )
+        XCTAssertFalse(encodedText.contains("849201"), "Cleaned/styled OCR leaked sidebar secret: \(encodedText)")
+        XCTAssertFalse(encodedText.contains("SECRET"), "Cleaned/styled OCR leaked sidebar label: \(encodedText)")
+    }
+
+    func testPixelationMakesSecretsUnreadableByOCR() throws {
+        let secrets = ["849201", "938472"]
+        let labels = ["OTP", "SECRET", "PASS"]
+        let sizes: [(fontSize: CGFloat, width: Int, height: Int)] = [
+            (26, 560, 160),
+            (52, 900, 280)
+        ]
+
+        for (fontSize, width, height) in sizes {
+            let image = try makeImage(width: width, height: height) { context in
+                drawLine(
+                    "OTP 849201",
+                    at: CGPoint(x: 24, y: CGFloat(height) - fontSize - 24),
+                    in: context,
+                    fontSize: fontSize
+                )
+                drawLine(
+                    "SECRET 849201",
+                    at: CGPoint(x: 24, y: CGFloat(height) / 2 - fontSize / 2),
+                    in: context,
+                    fontSize: fontSize
+                )
+                drawLine("PASS 938472", at: CGPoint(x: 24, y: 24), in: context, fontSize: fontSize)
+            }
+
+            let rawText = TextOCR.extractText(from: image).uppercased()
+            XCTAssertTrue(
+                secrets.contains(where: { rawText.contains($0) }),
+                "Raw OCR should read a secret at \(fontSize)pt, got: \(rawText)"
+            )
+
+            let fullBounds = CGRect(x: 0, y: 0, width: width, height: height)
+            let tightBounds = CGRect(
+                x: 12,
+                y: 12,
+                width: min(CGFloat(width) - 24, fontSize * 10),
+                height: CGFloat(height) - 24
+            )
+            for rect in [fullBounds, tightBounds] {
+                for blockSize in [nil, 1, 6, 28] as [Int?] {
+                    let pixelated = AnnotationRenderer.apply(
+                        annotations: [.pixelate(rect: rect, blockSize: blockSize)],
+                        to: image
+                    )
+                    let text = TextOCR.extractText(from: pixelated).uppercased()
+                    for secret in secrets {
+                        XCTAssertFalse(
+                            text.contains(secret),
+                            "OCR recovered \(secret) at \(fontSize)pt blockSize \(String(describing: blockSize)): \(text)"
+                        )
+                    }
+                    for label in labels {
+                        XCTAssertFalse(
+                            text.contains(label),
+                            "OCR recovered \(label) at \(fontSize)pt blockSize \(String(describing: blockSize)): \(text)"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    func testPixelationRedactsSecretsAtDefaultAndMinimumBlocksIncluding57pxSelection() throws {
+        let secrets = ["849201", "938472"]
+        let labels = ["OTP", "SECRET", "PASS"]
+        let sizes: [(fontSize: CGFloat, width: Int, height: Int)] = [
+            (26, 560, 180),
+            (52, 900, 320),
+            (72, 1200, 420)
+        ]
+        let blockSizes: [Int?] = [nil, AnnotationRenderer.minPixelBlockSize]
+
+        func assertNoSecretText(_ pixelated: CGImage, context: String) {
+            let text = TextOCR.extractText(from: pixelated).uppercased()
+            XCTAssertNil(text.rangeOfCharacter(from: .decimalDigits), "OCR recovered digits \(context): \(text)")
+            for secret in secrets {
+                XCTAssertFalse(text.contains(secret), "OCR recovered \(secret) \(context): \(text)")
+            }
+            for label in labels {
+                XCTAssertFalse(text.contains(label), "OCR recovered \(label) \(context): \(text)")
+            }
+        }
+
+        for (fontSize, width, height) in sizes {
+            let image = try makeImage(width: width, height: height) { context in
+                drawLine(
+                    "OTP 849201",
+                    at: CGPoint(x: 20, y: CGFloat(height) - fontSize - 20),
+                    in: context,
+                    fontSize: fontSize
+                )
+                drawLine(
+                    "SECRET 849201",
+                    at: CGPoint(x: 20, y: CGFloat(height) / 2 - fontSize / 2),
+                    in: context,
+                    fontSize: fontSize
+                )
+                drawLine("PASS 938472", at: CGPoint(x: 20, y: 20), in: context, fontSize: fontSize)
+            }
+
+            let rawText = TextOCR.extractText(from: image).uppercased()
+            XCTAssertTrue(
+                secrets.contains(where: { rawText.contains($0) }),
+                "Raw OCR should read a secret at \(fontSize)pt, got: \(rawText)"
+            )
+
+            let fullBounds = CGRect(x: 0, y: 0, width: width, height: height)
+            for blockSize in blockSizes {
+                let pixelated = AnnotationRenderer.apply(
+                    annotations: [.pixelate(rect: fullBounds, blockSize: blockSize)],
+                    to: image
+                )
+                assertNoSecretText(
+                    pixelated,
+                    context: "at \(fontSize)pt blockSize \(String(describing: blockSize)) full selection"
+                )
+            }
+
+            // A 57px-tall selection previously produced undersized 25px tiles at blockSize 32.
+            let lineWidth = max(width, 1000)
+            let singleLine = try makeImage(width: lineWidth, height: 80) { context in
+                drawLine("SECRET 849201", at: CGPoint(x: 20, y: 10), in: context, fontSize: fontSize)
+            }
+            let rawSingle = TextOCR.extractText(from: singleLine).uppercased()
+            XCTAssertTrue(
+                rawSingle.contains("849201"),
+                "Raw OCR should read the single-line secret at \(fontSize)pt, got: \(rawSingle)"
+            )
+            let selection57 = CGRect(x: 0, y: 8, width: CGFloat(lineWidth), height: 57)
+            for blockSize in blockSizes {
+                let pixelated = AnnotationRenderer.apply(
+                    annotations: [.pixelate(rect: selection57, blockSize: blockSize)],
+                    to: singleLine
+                )
+                assertNoSecretText(
+                    pixelated,
+                    context: "at \(fontSize)pt blockSize \(String(describing: blockSize)) 57px-tall selection"
+                )
+            }
+        }
+    }
+
+    @MainActor
+    func testTemporaryPreviewFileStorePermissionsNamingAndCleanup() throws {
+        let fileManager = FileManager.default
+        let root = fileManager.temporaryDirectory.appendingPathComponent(
+            "shotsnap-tests-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        try fileManager.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fileManager.removeItem(at: root) }
+
+        let recorder = PreviewStoreRecorder()
+        let store = TemporaryPreviewFileStore(rootDirectory: root) { url, completion in
+            recorder.openedURLs.append(url)
+            recorder.completions[url] = completion
+        }
+
+        let firstData = Data([1, 2, 3])
+        let first = try XCTUnwrap(store.openPreview(data: firstData, fileExtension: "png"))
+        let secondData = Data([4, 5])
+        let second = try XCTUnwrap(store.openPreview(data: secondData, fileExtension: "jpg"))
+
+        XCTAssertNotEqual(first, second)
+        XCTAssertNotEqual(first.deletingLastPathComponent(), second.deletingLastPathComponent())
+        XCTAssertTrue(first.lastPathComponent.hasPrefix("ShotSnap-Preview-"))
+        XCTAssertTrue(first.lastPathComponent.hasSuffix(".png"))
+        XCTAssertTrue(second.lastPathComponent.hasSuffix(".jpg"))
+        XCTAssertEqual(recorder.openedURLs, [first, second])
+        XCTAssertEqual(try Data(contentsOf: first), firstData)
+        XCTAssertEqual(try Data(contentsOf: second), secondData)
+
+        let dirAttributes = try fileManager.attributesOfItem(atPath: first.deletingLastPathComponent().path)
+        let dirPermissions = (dirAttributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(dirPermissions & 0o777, 0o700)
+        let fileAttributes = try fileManager.attributesOfItem(atPath: first.path)
+        let filePermissions = (fileAttributes[.posixPermissions] as? NSNumber)?.intValue ?? 0
+        XCTAssertEqual(filePermissions & 0o777, 0o600)
+
+        let completeFirst = try XCTUnwrap(recorder.completions[first])
+        let completeSecond = try XCTUnwrap(recorder.completions[second])
+        completeFirst(4242, false)
+        completeSecond(4242, false)
+
+        store.handleApplicationTerminated(pid: 9999)
+        XCTAssertTrue(fileManager.fileExists(atPath: first.path))
+        XCTAssertTrue(fileManager.fileExists(atPath: second.path))
+
+        store.handleApplicationTerminated(pid: 4242)
+        XCTAssertFalse(fileManager.fileExists(atPath: first.path))
+        XCTAssertFalse(fileManager.fileExists(atPath: second.path))
+        XCTAssertFalse(fileManager.fileExists(atPath: first.deletingLastPathComponent().path))
+        XCTAssertFalse(fileManager.fileExists(atPath: second.deletingLastPathComponent().path))
+
+        // An open failure deletes the temp file and its private directory immediately.
+        let failing = try XCTUnwrap(store.openPreview(data: Data([9]), fileExtension: "png"))
+        let failingDir = failing.deletingLastPathComponent()
+        let completeFailing = try XCTUnwrap(recorder.completions[failing])
+        completeFailing(7777, true)
+        XCTAssertFalse(fileManager.fileExists(atPath: failing.path))
+        XCTAssertFalse(fileManager.fileExists(atPath: failingDir.path))
+
+        // cleanupAll removes every tracked temp file and private directory.
+        let third = try XCTUnwrap(store.openPreview(data: Data([8]), fileExtension: "png"))
+        let fourth = try XCTUnwrap(store.openPreview(data: Data([7]), fileExtension: "png"))
+        let completeThird = try XCTUnwrap(recorder.completions[third])
+        completeThird(5555, false)
+        store.cleanupAll()
+        XCTAssertFalse(fileManager.fileExists(atPath: third.path))
+        XCTAssertFalse(fileManager.fileExists(atPath: fourth.path))
+        XCTAssertFalse(fileManager.fileExists(atPath: third.deletingLastPathComponent().path))
+        XCTAssertFalse(fileManager.fileExists(atPath: fourth.deletingLastPathComponent().path))
+    }
+
+    @MainActor
+    func testTemporaryPreviewFileStoreDoesNotOpenWhenWriteFails() throws {
+        let fileManager = FileManager.default
+        let missingRoot = fileManager.temporaryDirectory.appendingPathComponent(
+            "shotsnap-missing-\(UUID().uuidString)",
+            isDirectory: true
+        )
+        let recorder = PreviewStoreRecorder()
+        let store = TemporaryPreviewFileStore(rootDirectory: missingRoot) { url, completion in
+            recorder.openedURLs.append(url)
+            recorder.completions[url] = completion
+        }
+        XCTAssertNil(store.openPreview(data: Data([1]), fileExtension: "png"))
+        XCTAssertTrue(recorder.openedURLs.isEmpty)
+
+        let fileRoot = fileManager.temporaryDirectory.appendingPathComponent(
+            "shotsnap-file-\(UUID().uuidString)"
+        )
+        try Data([0]).write(to: fileRoot)
+        defer { try? fileManager.removeItem(at: fileRoot) }
+        let fileRootStore = TemporaryPreviewFileStore(rootDirectory: fileRoot) { url, completion in
+            recorder.openedURLs.append(url)
+            recorder.completions[url] = completion
+        }
+        XCTAssertNil(fileRootStore.openPreview(data: Data([1]), fileExtension: "png"))
+        XCTAssertTrue(recorder.openedURLs.isEmpty)
+    }
+
+    func testSaveChangingFormatRemovesOldFile() throws {
+        let fileManager = FileManager.default
+        let directory = fileManager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? fileManager.removeItem(at: directory) }
+
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let pngURL = try XCTUnwrap(ScreenshotSaver.save(pngData: Data([1, 2]), directory: directory, date: date))
+        XCTAssertEqual(pngURL.pathExtension, "png")
+
+        let jpgURL = try XCTUnwrap(ScreenshotSaver.save(
+            pngData: Data([3, 4]),
+            overwriting: pngURL,
+            fileExtension: "jpg",
+            directory: directory,
+            date: date
+        ))
+        XCTAssertEqual(jpgURL.pathExtension, "jpg")
+        XCTAssertEqual(
+            jpgURL.deletingPathExtension().lastPathComponent,
+            pngURL.deletingPathExtension().lastPathComponent
+        )
+        XCTAssertFalse(fileManager.fileExists(atPath: pngURL.path))
+        XCTAssertEqual(try Data(contentsOf: jpgURL), Data([3, 4]))
+
+        let backURL = try XCTUnwrap(ScreenshotSaver.save(
+            pngData: Data([5]),
+            overwriting: jpgURL,
+            fileExtension: "png"
+        ))
+        XCTAssertEqual(backURL.pathExtension, "png")
+        XCTAssertFalse(fileManager.fileExists(atPath: jpgURL.path))
+        XCTAssertEqual(try Data(contentsOf: backURL), Data([5]))
+    }
+
+    @MainActor
+    func testConfigStoreReplaceRecentFilePath() throws {
+        let suiteName = "shotsnap.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = ConfigStore(defaults: defaults)
+
+        store.addRecentFilePath("/tmp/a.png")
+        store.addRecentFilePath("/tmp/b.png")
+        store.replaceRecentFilePath("/tmp/a.png", with: "/tmp/a.jpg")
+        XCTAssertEqual(store.recentFilePaths, ["/tmp/a.jpg", "/tmp/b.png"])
+
+        // Replacing with an existing path dedupes and moves it to the front.
+        store.replaceRecentFilePath("/tmp/missing.png", with: "/tmp/b.png")
+        XCTAssertEqual(store.recentFilePaths, ["/tmp/b.png", "/tmp/a.jpg"])
+
+        // Enforces recentFileLimit (10).
+        for index in 0..<12 {
+            store.addRecentFilePath("/tmp/file-\(index).png")
+        }
+        XCTAssertEqual(store.recentFilePaths.count, 10)
+        store.replaceRecentFilePath("/tmp/file-11.png", with: "/tmp/replaced.png")
+        XCTAssertEqual(store.recentFilePaths.count, 10)
+        XCTAssertEqual(store.recentFilePaths.first, "/tmp/replaced.png")
+        XCTAssertFalse(store.recentFilePaths.contains("/tmp/file-11.png"))
+    }
+
+    @MainActor
+    func testURLHandlerIgnoresUnknownHostsAndInvalidCleanValues() throws {
+        let suiteName = "shotsnap.tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let store = ConfigStore(defaults: defaults)
+        store.theme = .ocean
+        store.aspectRatio = .auto
+        store.stripPostUI = true
+        store.autoTrimMargins = true
+
+        let invalidHost = try XCTUnwrap(URL(string: "shotsnap://totally-invalid-host?clean=0&theme=light&ratio=4:5"))
+        XCTAssertFalse(ShotSnapURLHandler.handle(url: invalidHost, config: store))
+        XCTAssertEqual(store.theme, .ocean)
+        XCTAssertEqual(store.aspectRatio, .auto)
+        XCTAssertTrue(store.stripPostUI)
+        XCTAssertTrue(store.autoTrimMargins)
+
+        let invalidClean = try XCTUnwrap(URL(string: "shotsnap://capture?clean=maybe"))
+        XCTAssertTrue(ShotSnapURLHandler.handle(url: invalidClean, config: store))
+        XCTAssertTrue(store.stripPostUI)
+        XCTAssertTrue(store.autoTrimMargins)
+        XCTAssertEqual(store.theme, .ocean)
+        XCTAssertEqual(store.aspectRatio, .auto)
+
+        let wrongScheme = try XCTUnwrap(URL(string: "https://capture?clean=0"))
+        XCTAssertFalse(ShotSnapURLHandler.handle(url: wrongScheme, config: store))
+        XCTAssertTrue(store.stripPostUI)
+
+        let invalidUTF8Host = try XCTUnwrap(URL(string: "shotsnap://%FF?clean=0&theme=light"))
+        XCTAssertFalse(ShotSnapURLHandler.handle(url: invalidUTF8Host, config: store))
+        XCTAssertEqual(store.theme, .ocean)
+        XCTAssertEqual(store.aspectRatio, .auto)
+        XCTAssertTrue(store.stripPostUI)
+        XCTAssertTrue(store.autoTrimMargins)
+
+        if let malformedHost = URL(string: "shotsnap://%ZZ?clean=0&theme=light")
+            ?? NSURL(string: "shotsnap://%ZZ?clean=0&theme=light").map({ $0 as URL }) {
+            XCTAssertFalse(ShotSnapURLHandler.handle(url: malformedHost, config: store))
+            XCTAssertEqual(store.theme, .ocean)
+            XCTAssertEqual(store.aspectRatio, .auto)
+            XCTAssertTrue(store.stripPostUI)
+            XCTAssertTrue(store.autoTrimMargins)
+        }
+
+        let invalidPath = try XCTUnwrap(URL(string: "shotsnap:///invalid?clean=0"))
+        XCTAssertFalse(ShotSnapURLHandler.handle(url: invalidPath, config: store))
+        XCTAssertEqual(store.theme, .ocean)
+        XCTAssertEqual(store.aspectRatio, .auto)
+        XCTAssertTrue(store.stripPostUI)
+        XCTAssertTrue(store.autoTrimMargins)
+
+        let validCapture = try XCTUnwrap(URL(string: "shotsnap://capture?theme=light&ratio=4:5&clean=0"))
+        XCTAssertTrue(ShotSnapURLHandler.handle(url: validCapture, config: store))
+        XCTAssertEqual(store.theme, .light)
+        XCTAssertEqual(store.aspectRatio, .portrait4x5)
+        XCTAssertFalse(store.stripPostUI)
+        XCTAssertFalse(store.autoTrimMargins)
+
+        let validRoot = try XCTUnwrap(URL(string: "shotsnap://?clean=yes&theme=graphite&ratio=16:9"))
+        XCTAssertTrue(ShotSnapURLHandler.handle(url: validRoot, config: store))
+        XCTAssertEqual(store.theme, .graphite)
+        XCTAssertEqual(store.aspectRatio, .landscape16x9)
+        XCTAssertTrue(store.stripPostUI)
+        XCTAssertTrue(store.autoTrimMargins)
+    }
+
     private var styleConfig: StyleConfig {
         StyleConfig(
             theme: .light, padding: .none, aspectRatio: .auto, cornerRadius: 0, outerRadius: 0,
@@ -215,10 +612,16 @@ final class CoreTests: XCTestCase {
         return try XCTUnwrap(context.makeImage())
     }
 
-    private func drawLine(_ text: String, at position: CGPoint, in context: CGContext) {
+    private func drawLine(
+        _ text: String,
+        at position: CGPoint,
+        in context: CGContext,
+        fontSize: CGFloat = 26,
+        color: CGColor = CGColor(gray: 0, alpha: 1)
+    ) {
         let attributes: [NSAttributedString.Key: Any] = [
-            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, 26, nil),
-            NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 0, alpha: 1)
+            NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("Helvetica" as CFString, fontSize, nil),
+            NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
         ]
         let attributed = NSAttributedString(string: text, attributes: attributes)
         let line = CTLineCreateWithAttributedString(attributed as CFAttributedString)
@@ -233,4 +636,10 @@ final class CoreTests: XCTestCase {
         context.draw(crop, in: CGRect(x: 0, y: 0, width: crop.width, height: crop.height))
         return Data(bytes: try XCTUnwrap(context.data), count: context.bytesPerRow * context.height)
     }
+}
+
+@MainActor
+private final class PreviewStoreRecorder {
+    var openedURLs: [URL] = []
+    var completions: [URL: @MainActor @Sendable (pid_t?, Bool) -> Void] = [:]
 }

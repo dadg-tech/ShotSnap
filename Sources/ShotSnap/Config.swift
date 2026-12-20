@@ -179,8 +179,12 @@ struct StyleConfig: Sendable {
 final class ConfigStore {
     static let shared = ConfigStore()
 
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
     private static let recentFileLimit = 10
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     private enum Key {
         static let theme = "shotsnap.theme"
@@ -315,6 +319,17 @@ final class ConfigStore {
         recentFilePaths = paths
     }
 
+    func replaceRecentFilePath(_ oldPath: String?, with newPath: String) {
+        var paths = recentFilePaths
+        if let oldPath {
+            paths.removeAll { $0 == oldPath }
+        }
+        paths.removeAll { $0 == newPath }
+        paths.insert(newPath, at: 0)
+        if paths.count > Self.recentFileLimit { paths.removeLast() }
+        recentFilePaths = paths
+    }
+
     var lastRegionRect: CGRect? {
         get {
             guard let values = defaults.array(forKey: Key.lastRegionRect) as? [Double],
@@ -389,5 +404,53 @@ final class ConfigStore {
             pasteTargetBundleID: pasteTargetBundleID,
             pasteTargetName: pasteTargetName
         )
+    }
+}
+
+@MainActor
+enum ShotSnapURLHandler {
+    /// Applies query items only for `shotsnap://`, `shotsnap://capture`, or `shotsnap:///...` URLs.
+    /// Returns `true` when the caller should begin a capture.
+    static func handle(url: URL, config: ConfigStore) -> Bool {
+        guard url.scheme?.lowercased() == "shotsnap" else { return false }
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
+        if let encodedHost = components.percentEncodedHost {
+            let loweredHost = encodedHost.lowercased()
+            guard loweredHost.isEmpty || loweredHost == "capture" else { return false }
+        }
+        let encodedPath = components.percentEncodedPath
+        guard encodedPath.isEmpty || encodedPath == "/" else { return false }
+
+        for item in components.queryItems ?? [] {
+            guard let value = item.value?.lowercased() else { continue }
+            switch item.name.lowercased() {
+            case "theme":
+                if let theme = BackgroundTheme(rawValue: value) {
+                    config.theme = theme
+                }
+            case "ratio":
+                switch value {
+                case "auto": config.aspectRatio = .auto
+                case "1:1", "square": config.aspectRatio = .square
+                case "4:5", "portrait", "portrait4x5": config.aspectRatio = .portrait4x5
+                case "16:9", "landscape", "landscape16x9": config.aspectRatio = .landscape16x9
+                default: break
+                }
+            case "clean":
+                switch value {
+                case "1", "true", "yes":
+                    config.stripPostUI = true
+                    config.autoTrimMargins = true
+                case "0", "false", "no":
+                    config.stripPostUI = false
+                    config.autoTrimMargins = false
+                default:
+                    break
+                }
+            default:
+                break
+            }
+        }
+        return true
     }
 }

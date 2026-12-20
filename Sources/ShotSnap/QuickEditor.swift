@@ -34,6 +34,9 @@ enum Annotation: Sendable {
 }
 
 enum AnnotationRenderer {
+    static let minPixelBlockSize = 32
+    static let maxPixelBlockSize = 72
+
     static func apply(annotations: [Annotation], to image: CGImage) -> CGImage {
         guard !annotations.isEmpty else { return image }
         let bounds = imageBounds(image)
@@ -63,8 +66,8 @@ enum AnnotationRenderer {
     }
 
     fileprivate static func pixelBlockSize(_ size: Int?, in bounds: CGRect) -> Int {
-        let automatic = max(10, Int(min(bounds.width, bounds.height)) / 36)
-        return min(max(size ?? automatic, 6), 48)
+        let automatic = max(36, Int(min(bounds.width, bounds.height)) / 20)
+        return min(max(size ?? automatic, minPixelBlockSize), maxPixelBlockSize)
     }
 
     // CGImage cropping uses a top-left origin; the editor uses a bottom-left origin.
@@ -124,8 +127,8 @@ enum AnnotationRenderer {
             let block = pixelBlockSize(blockSize, in: bounds)
             let sample = topLeftRect(rect, in: bounds)
             let tile: CGImage? = if let crop = image.cropping(to: sample),
-                                    let context = bitmap(width: (Int(rect.width) + block - 1) / block,
-                                                         height: (Int(rect.height) + block - 1) / block) {
+                                    let context = bitmap(width: max(1, Int(rect.width) / block),
+                                                         height: max(1, Int(rect.height) / block)) {
                 downsample(crop, in: context)
             } else {
                 nil
@@ -676,7 +679,10 @@ private final class QuickEditorCanvas: NSView {
         let previous = pixelBlockSize
         let current = previous ?? CGFloat(AnnotationRenderer.pixelBlockSize(nil, in: imageBounds))
         let step: CGFloat = event.hasPreciseScrollingDeltas ? 0.25 : 2
-        let next = min(max(current + event.scrollingDeltaY * step, 6), 48)
+        let next = min(
+            max(current + event.scrollingDeltaY * step, CGFloat(AnnotationRenderer.minPixelBlockSize)),
+            CGFloat(AnnotationRenderer.maxPixelBlockSize)
+        )
         pixelBlockSize = next
         if previous?.rounded() != next.rounded() { updateToolTip() }
         if drag != nil, current.rounded() != next.rounded() { needsDisplay = true }
