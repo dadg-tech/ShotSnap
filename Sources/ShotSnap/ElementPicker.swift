@@ -5,9 +5,12 @@ import Foundation
 struct ElementPath: Sendable {
     struct Node {
         let role: String
-        let frame: CGRect?
+        var frame: CGRect?
         var subrole: String? = nil
         var children: Int? = nil
+        var galleryID: UUID?
+        var mediaWrapper = false
+        var verifiedArticleBounds = false
         var mixedChildren: Bool? = nil
         var peerWidth: Bool? = nil
 
@@ -19,6 +22,9 @@ struct ElementPath: Sendable {
     var selectedDepth: Int? { depths.indices.contains(index) ? depths[index] : nil }
     let frames: [CGRect]
     let onlyContainer: Bool
+    private let galleryID: UUID?
+    private let imageIndex: Int?
+    private var crossingGalleryGap = false
     private(set) var index = 0
     private(set) var manual = false
     let smartDepth: Int?
@@ -30,6 +36,11 @@ struct ElementPath: Sendable {
             if let frame = node.frame, frame.contains(point) { clip = clip.intersection(frame) }
         }
         let selection = ElementRanking(nodes: nodes, point: point, clip: clip)
+        let gallery = nodes.firstIndex { $0.galleryID != nil }
+        galleryID = gallery.flatMap { nodes[$0].galleryID }
+        imageIndex = gallery.flatMap { group in
+            selection.levels.firstIndex { $0.depth < group && nodes[$0.depth].role == "AXImage" }
+        }
         depths = selection.levels.map(\.depth)
         frames = selection.levels.map(\.rect)
         smartDepth = selection.smartDepth
@@ -46,16 +57,27 @@ struct ElementPath: Sendable {
 
     /// A different child can be under the pointer while the selected parent stays put.
     func preservingParent(from previous: ElementPath) -> ElementPath {
-        guard previous.manual, let selected = previous.selected,
-              let newIndex = frames.firstIndex(of: selected) else { return self }
         var updated = self
-        updated.index = newIndex
+        if previous.crossingGalleryGap || (previous.manual && previous.imageIndex == previous.index) {
+            guard let galleryID, galleryID == previous.galleryID else { return self }
+            guard let imageIndex else {
+                // A narrow gutter can produce a hit between two images.
+                updated.crossingGalleryGap = true
+                return updated
+            }
+            updated.index = imageIndex
+        } else {
+            guard previous.manual, let selected = previous.selected,
+                  let newIndex = frames.firstIndex(of: selected) else { return self }
+            updated.index = newIndex
+        }
         updated.manual = true
         return updated
     }
 
     mutating func move(by step: Int) {
         guard frames.indices.contains(index + step) else { return }
+        crossingGalleryGap = false
         index += step
         manual = true
     }
@@ -99,8 +121,10 @@ actor ElementPicker {
             guard role != kAXWindowRole, CFGetTypeID(values[3]) == AXUIElementGetTypeID() else { break }
             current = (values[3] as! AXUIElement)
         }
-        // Articles need no additional cross-process calls. Bound fallback sampling on busy pages.
-        if !nodes.contains(where: \.article) {
+        if nodes.contains(where: \.article) {
+            correctArticleBounds(&nodes, elements: elements, point: point)
+        } else {
+            // Bound fallback sampling on busy pages.
             let deadline = ContinuousClock.now.advanced(by: .milliseconds(22))
             var sampled = 0
             for i in nodes.indices {
@@ -122,7 +146,26 @@ actor ElementPicker {
                 }
             }
         }
+        identifyGallery(&nodes, elements: elements, point: point)
         return ElementPath(nodes: nodes, point: point, bounds: bounds).choosingSmart()
+    }
+
+    // Keep AX objects on the picker actor. Only the transient identity crosses
+    // to the overlay, and two galleries at the same position remain distinct.
+    private var lastGallery: (element: AXUIElement, id: UUID)?
+
+    private func identifyGallery(_ nodes: inout [ElementPath.Node], elements: [AXUIElement], point: CGPoint) {
+        guard let article = nodes.firstIndex(where: { $0.article }),
+              let group = nodes[..<article].firstIndex(where: {
+                  $0.role == "AXTabGroup" && ($0.children ?? 0) >= 2 && $0.frame?.contains(point) == true
+              }) else { return }
+        if let lastGallery, CFEqual(lastGallery.element, elements[group]) {
+            nodes[group].galleryID = lastGallery.id
+        } else {
+            let id = UUID()
+            lastGallery = (elements[group], id)
+            nodes[group].galleryID = id
+        }
     }
 
     private func sample(_ parent: AXUIElement, deadline: ContinuousClock.Instant)

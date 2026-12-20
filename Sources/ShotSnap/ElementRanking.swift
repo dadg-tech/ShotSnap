@@ -33,6 +33,7 @@ struct ElementRanking {
         var candidates = [Level]()
         for depth in nodes.indices.reversed() {
             let node = nodes[depth]
+            if node.mediaWrapper { continue }
             if node.viewport { parent = nil }
             guard let frame = node.frame else { continue }
             let rect = frame.intersection(clip)
@@ -80,8 +81,11 @@ private extension ElementPath.Node {
     func score(frame: CGRect, visible: CGRect, clip: CGRect, parentHeight: CGFloat?) -> Int {
         let w = visible.width.rounded(), h = visible.height.rounded()
         let coverage = (100 * w * h / max(1, clip.width * clip.height)).rounded()
+        // A confirmed feed boundary lets us select a useful visible fragment
+        // without trusting the inflated heights of arbitrary web containers.
+        let partial = article && verifiedArticleBounds && h >= 96 && frame.height <= clip.height
         guard article || isContainer, w >= 80, h >= 32, coverage < 85,
-              frame.height.rounded() <= h * 2, frame.width.rounded() <= w * 2 else { return 0 }
+              partial || frame.height.rounded() <= h * 2, frame.width.rounded() <= w * 2 else { return 0 }
 
         var value = article ? 50 : 15
         if w >= 180 && h >= 54 { value += 15 }
