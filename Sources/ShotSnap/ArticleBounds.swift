@@ -200,14 +200,15 @@ struct ArticleBounds {
 extension ElementPicker {
     func correctArticleBounds(_ nodes: inout [ElementPath.Node], elements: [AXUIElement], point: CGPoint) {
         ArticleBounds.normalize(&nodes, point: point) { index in
-            nextSibling(of: elements[index], in: elements[index + 1])
+            Self.nextSibling(of: elements[index], in: elements[index + 1])
         }
         ArticleBounds.filterMediaWrapper(&nodes, point: point) { index in
-            nextSibling(of: elements[index], in: elements[index + 1], onlyOther: true)
+            Self.nextSibling(of: elements[index], in: elements[index + 1], onlyOther: true)
         }
     }
 
-    private func nextSibling(of element: AXUIElement, in parent: AXUIElement, onlyOther: Bool = false) -> ElementPath.Node? {
+    private static func nextSibling(of element: AXUIElement, in parent: AXUIElement,
+                                    onlyOther: Bool = false) -> ElementPath.Node? {
         guard !Task.isCancelled else { return nil }
         AXUIElementSetMessagingTimeout(parent, 0.012)
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(22))
