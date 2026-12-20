@@ -2,9 +2,27 @@ import AppKit
 import ApplicationServices
 import ServiceManagement
 import UniformTypeIdentifiers
+import os
+
+@MainActor
+private final class CaptureSaveSession {
+    let captureID: Int
+    var latestSaveGen = 0
+    var savedURL: URL?
+    var savedRenderGen: Int?
+    var lastTask: Task<URL?, Never>?
+
+    init(captureID: Int) {
+        self.captureID = captureID
+    }
+}
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private enum PasteResult {
+        case pasted, appUnavailable, clipboardChanged
+    }
+
     private var statusItem: NSStatusItem?
     private let config = ConfigStore.shared
     private let hotkey = HotkeyMonitor()
@@ -20,9 +38,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastStyledPNG: Data?
     private var lastStyledType: UTType = .png
     private var lastStyledSize: (width: Int, height: Int) = (0, 0)
-    private var lastSavedURL: URL?
+    private struct PendingVisionRerender {
+        let captureID: Int
+        let generation: Int
+        let shot: CapturedShot
+        let snapshot: StyleConfig
+        let session: CaptureSaveSession
+        let saveGen: Int?
+    }
+
     private var lastCleanEnabled: Bool = true
+    private var lastCaptureTrimEnabled: Bool = true
+    private var lastCaptureStatusText = ""
     private var renderGeneration: Int = 0
+    private var publishedRenderGeneration: Int?
+    private var captureID: Int = 0
+    private var saveSession: CaptureSaveSession?
+    private var lastClipboardChangeCount: Int?
+    private var isOCRActive = false
+    private var activeTargetedPasteCount = 0
+    private var pendingVisionRerender: PendingVisionRerender?
+
+    private var shouldDeferAutomaticRerender: Bool {
+        isOCRActive || activeTargetedPasteCount > 0
+    }
+
+    private var currentSavedURL: URL? {
+        guard let saveSession, saveSession.captureID == captureID,
+              saveSession.savedRenderGen == renderGeneration else { return nil }
+        return saveSession.savedURL
+    }
+
+    nonisolated private static let captureLog = Logger(subsystem: "tech.dadg.ShotSnap", category: "capture")
 
     private static let knownChatApps: [(name: String, bundleID: String)] = [
         ("Telegram", "ru.keepcoder.Telegram"),
@@ -169,7 +216,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startCapture(element: Bool) {
-        renderGeneration += 1
         guard !isCapturing, !overlay.isActive else { return }
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
@@ -178,7 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         toast.dismiss()
         if config.stripPostUI {
             // Warm Vision lazily while the user drags so post cleaning feels instant with 0 idle RAM.
-            Task.detached(priority: .utility) { PostCleaner.warmUp() }
+            PostCleaner.warmUp()
         }
         // Menu-only users still need navigation and Escape during the selection.
         if element && !hotkey.isRunning { hotkey.start() }
@@ -192,7 +238,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func performCapture(target: CaptureTarget) {
+        toast.dismiss()
         isCapturing = true
+        captureID += 1
+        renderGeneration += 1
+        let myCaptureID = captureID
+        let gen = renderGeneration
+        let session = CaptureSaveSession(captureID: myCaptureID)
+        saveSession = session
+        publishedRenderGeneration = nil
+        lastClipboardChangeCount = nil
+        isOCRActive = false
+        pendingVisionRerender = nil
+
         if case let .region(rect, scale) = target.kind {
             config.lastRegionRect = rect
             config.lastRegionScale = scale
@@ -205,91 +263,276 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         Task { [weak self] in
-            defer {
-                Task { @MainActor [weak self] in
-                    self?.isCapturing = false
-                }
-            }
+            guard let self else { return }
+            defer { self.isCapturing = false }
             do {
+                let captureStart = DispatchTime.now().uptimeNanoseconds
                 let shot = try await CaptureEngine.capture(
                     target: target,
                     includeCursor: snapshot.includeCursor
                 )
+                Self.captureLog.debug("captureMs=\(Self.elapsedMilliseconds(since: captureStart), privacy: .public)")
 
-                // Offload cleaning + compositing + PNG encoding off main thread.
+                let visionWarm = PostCleaner.isWarm
+                let canCleanNow = snapshot.stripPostUI && visionWarm
+                var effectiveConfig = snapshot
+                effectiveConfig.stripPostUI = canCleanNow
+                let styleConfig = effectiveConfig
+                let styleStart = DispatchTime.now().uptimeNanoseconds
                 let styled = await Task.detached(priority: .userInitiated) {
                     ImageStyler.styleAndEncode(
                         image: shot.image,
                         scaleFactor: shot.scaleFactor,
-                        config: snapshot
+                        config: styleConfig
                     )
                 }.value
-
+                let elapsedMs = Self.elapsedMilliseconds(since: t0)
+                Self.captureLog.debug("styleMs=\(Self.elapsedMilliseconds(since: styleStart), privacy: .public) visionWarm=\(visionWarm ? 1 : 0, privacy: .public)")
                 guard let styled else { return }
-                let savedURL: URL? = snapshot.saveToDisk
-                    ? await Task.detached(priority: .userInitiated) {
-                        ScreenshotSaver.save(pngData: styled.data, fileExtension: snapshot.exportFormat.fileExtension)
-                    }.value
-                    : nil
-                if let savedURL {
-                    await MainActor.run { [weak self] in
-                        self?.config.addRecentFilePath(savedURL.path)
-                    }
-                }
-                let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
 
-                let targetBundleID = snapshot.pasteTargetBundleID
-                let targetName = snapshot.pasteTargetName
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))
+                let expectedChangeCount = pb.changeCount
+                self.lastClipboardChangeCount = expectedChangeCount
+
                 let canAutoPaste = snapshot.autoPaste && AXIsProcessTrusted()
-
-                await MainActor.run {
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))
-                }
-
-                var statusText = savedURL != nil
-                    ? String(format: "Saved & Copied • %.0f ms", elapsedMs)
-                    : String(format: "Copied • %.0f ms", elapsedMs)
-                if canAutoPaste {
-                    if targetBundleID.isEmpty {
-                        await MainActor.run { HotkeyMonitor.postPasteCommand() }
-                        statusText = String(format: "Pasted • %.0f ms", elapsedMs)
-                    } else {
-                        let activated = await Self.activateAndPaste(bundleID: targetBundleID)
-                        if activated {
-                            let label = targetName.isEmpty ? "app" : targetName
-                            statusText = String(format: "Sent to %@ • %.0f ms", label, elapsedMs)
-                        } else {
-                            statusText = String(format: "Copied (open %@) • %.0f ms", targetName.isEmpty ? "app" : targetName, elapsedMs)
-                        }
-                    }
+                let targetBundleID = snapshot.pasteTargetBundleID
+                var statusText = String(format: "Copied • %.0f ms", elapsedMs)
+                if canAutoPaste && targetBundleID.isEmpty {
+                    HotkeyMonitor.postPasteCommand()
+                    statusText = String(format: "Pasted • %.0f ms", elapsedMs)
                 }
 
                 if snapshot.showPreview {
-                    await MainActor.run { [weak self] in
-                        guard let self else { return }
-                        self.lastShot = shot
-                        self.lastStyledPNG = styled.pngData
-                        self.lastStyledType = styled.mimeType
-                        self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
-                        self.lastSavedURL = savedURL
-                        self.lastCleanEnabled = snapshot.stripPostUI
-                        self.presentPreviewToast(
-                            styled: styled,
-                            statusText: statusText,
-                            theme: snapshot.theme,
-                            cleanEnabled: snapshot.stripPostUI,
-                            hasSavedFile: savedURL != nil
-                        )
+                    self.lastShot = shot
+                    self.lastStyledPNG = styled.pngData
+                    self.lastStyledType = styled.mimeType
+                    self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
+                    self.lastCleanEnabled = snapshot.stripPostUI
+                    self.lastCaptureTrimEnabled = snapshot.autoTrimMargins
+                    self.lastCaptureStatusText = statusText
+                    self.publishedRenderGeneration = gen
+                    self.presentPreviewToast(
+                        styled: styled,
+                        statusText: statusText,
+                        theme: snapshot.theme,
+                        cleanEnabled: snapshot.stripPostUI,
+                        hasSavedFile: false
+                    )
+                }
+
+                var initialSaveGen: Int?
+                if snapshot.saveToDisk {
+                    let mySaveGen = 1
+                    initialSaveGen = mySaveGen
+                    session.latestSaveGen = mySaveGen
+                    session.lastTask = Task { @MainActor [weak self] in
+                        let savedURL = await Self.saveStyledImage(styled, format: snapshot.exportFormat)
+                        if let savedURL {
+                            self?.config.addRecentFilePath(savedURL.path)
+                            if session.latestSaveGen == mySaveGen {
+                                session.savedURL = savedURL
+                                session.savedRenderGen = gen
+                            }
+                        }
+                        if let self, self.lastShot != nil, self.config.saveToDisk,
+                           self.currentSavedURL != nil, self.captureID == session.captureID,
+                           self.renderGeneration == gen, self.publishedRenderGeneration == gen {
+                            self.presentPreviewToast(
+                                styled: styled,
+                                statusText: "Saved & \(self.lastCaptureStatusText)",
+                                theme: snapshot.theme,
+                                cleanEnabled: snapshot.stripPostUI,
+                                hasSavedFile: true
+                            )
+                        }
+                        return savedURL
                     }
                 }
-            } catch {
-                await MainActor.run {
-                    NSSound.beep()
+
+                if snapshot.stripPostUI && !canCleanNow && (snapshot.showPreview || snapshot.saveToDisk) {
+                    self.cleanWhenVisionIsReady(
+                        shot: shot,
+                        snapshot: snapshot,
+                        session: session,
+                        generation: gen,
+                        saveGen: initialSaveGen
+                    )
                 }
+
+                if canAutoPaste && !targetBundleID.isEmpty {
+                    self.activeTargetedPasteCount += 1
+                    let result: PasteResult
+                    do {
+                        result = await Self.activateAndPaste(
+                            bundleID: targetBundleID,
+                            expectedChangeCount: expectedChangeCount
+                        )
+                    }
+                    self.activeTargetedPasteCount = max(0, self.activeTargetedPasteCount - 1)
+                    let label = snapshot.pasteTargetName.isEmpty ? "app" : snapshot.pasteTargetName
+                    switch result {
+                    case .pasted:
+                        statusText = String(format: "Sent to %@ • %.0f ms", label, elapsedMs)
+                    case .appUnavailable:
+                        statusText = String(format: "Copied (open %@) • %.0f ms", label, elapsedMs)
+                    case .clipboardChanged:
+                        statusText = String(format: "Paste skipped (clipboard changed) • %.0f ms", elapsedMs)
+                    }
+                    if self.captureID == myCaptureID, self.renderGeneration == gen, self.lastShot != nil {
+                        self.lastCaptureStatusText = statusText
+                        let hasSavedFile = self.config.saveToDisk && self.currentSavedURL != nil
+                        self.presentPreviewToast(
+                            styled: styled,
+                            statusText: hasSavedFile ? "Saved & \(statusText)" : statusText,
+                            theme: snapshot.theme,
+                            cleanEnabled: snapshot.stripPostUI,
+                            hasSavedFile: hasSavedFile
+                        )
+                    }
+                    self.flushPendingVisionRerenderIfReady()
+                }
+            } catch {
+                NSSound.beep()
             }
         }
+    }
+
+    private func flushPendingVisionRerenderIfReady() {
+        guard !shouldDeferAutomaticRerender, let pending = pendingVisionRerender else { return }
+        pendingVisionRerender = nil
+        if pending.captureID == captureID, pending.generation == renderGeneration,
+           lastShot != nil, lastCleanEnabled, config.stripPostUI {
+            rerenderLastShot(isAutomatic: true, overrideSnapshot: pending.snapshot)
+        } else {
+            enqueueColdDiskCleanupIfNeeded(pending)
+        }
+    }
+
+    private func enqueueColdDiskCleanupIfNeeded(_ pending: PendingVisionRerender) {
+        guard pending.snapshot.saveToDisk, let saveGen = pending.saveGen,
+              pending.session.latestSaveGen == saveGen, config.stripPostUI else { return }
+        var cleanConfig = pending.snapshot
+        cleanConfig.stripPostUI = true
+        let styleConfig = cleanConfig
+        let styleTask = Task.detached(priority: .userInitiated) {
+            let styleStart = DispatchTime.now().uptimeNanoseconds
+            let styled = ImageStyler.styleAndEncode(
+                image: pending.shot.image,
+                scaleFactor: pending.shot.scaleFactor,
+                config: styleConfig
+            )
+            Self.captureLog.debug("styleMs=\(Self.elapsedMilliseconds(since: styleStart), privacy: .public) visionWarm=1")
+            return styled
+        }
+        _ = enqueueSessionSave(
+            session: pending.session,
+            generation: nil,
+            styleTask: styleTask,
+            snapshot: cleanConfig,
+            cleanEnabled: true
+        )
+    }
+
+    private func enqueueSessionSave(
+        session: CaptureSaveSession,
+        generation: Int?,
+        styleTask: Task<ImageStyler.StyledResult?, Never>,
+        snapshot: StyleConfig,
+        cleanEnabled: Bool
+    ) -> Int {
+        let priorTask = session.lastTask
+        session.latestSaveGen += 1
+        let mySaveGen = session.latestSaveGen
+        session.lastTask = Task { @MainActor [weak self] in
+            let styled = await styleTask.value
+            let priorURL = await priorTask?.value
+            let existingURL = priorURL ?? session.savedURL
+            guard let styled, session.latestSaveGen == mySaveGen else { return existingURL }
+
+            let savedURL = await Self.saveStyledImage(
+                styled,
+                format: snapshot.exportFormat,
+                overwriting: existingURL
+            )
+            let updatedURL = savedURL ?? existingURL
+            if let savedURL, savedURL != existingURL {
+                self?.config.replaceRecentFilePath(existingURL?.path, with: savedURL.path)
+            }
+            if session.latestSaveGen == mySaveGen {
+                session.savedURL = updatedURL
+                if let generation, savedURL != nil {
+                    session.savedRenderGen = generation
+                }
+            }
+            if let self, let generation, self.captureID == session.captureID,
+               self.renderGeneration == generation, self.publishedRenderGeneration == generation,
+               self.lastShot != nil, self.config.saveToDisk, self.currentSavedURL != nil {
+                self.presentPreviewToast(
+                    styled: styled,
+                    statusText: self.lastCaptureStatusText,
+                    theme: snapshot.theme,
+                    cleanEnabled: cleanEnabled,
+                    hasSavedFile: true
+                )
+            }
+            return updatedURL
+        }
+        return mySaveGen
+    }
+
+    private func cleanWhenVisionIsReady(
+        shot: CapturedShot,
+        snapshot: StyleConfig,
+        session: CaptureSaveSession,
+        generation: Int,
+        saveGen: Int?
+    ) {
+        let pending = PendingVisionRerender(
+            captureID: session.captureID,
+            generation: generation,
+            shot: shot,
+            snapshot: snapshot,
+            session: session,
+            saveGen: saveGen
+        )
+        PostCleaner.warmUp { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.captureID == pending.captureID, self.renderGeneration == pending.generation,
+                   self.lastShot != nil, self.lastCleanEnabled, self.config.stripPostUI {
+                    if self.shouldDeferAutomaticRerender {
+                        self.pendingVisionRerender = pending
+                    } else {
+                        self.rerenderLastShot(isAutomatic: true, overrideSnapshot: pending.snapshot)
+                    }
+                    return
+                }
+                self.enqueueColdDiskCleanupIfNeeded(pending)
+            }
+        }
+    }
+
+    nonisolated private static func elapsedMilliseconds(since start: UInt64) -> Double {
+        Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+    }
+
+    private static func saveStyledImage(
+        _ styled: ImageStyler.StyledResult,
+        format: ExportFormat,
+        overwriting existingURL: URL? = nil
+    ) async -> URL? {
+        await Task.detached(priority: .userInitiated) {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let url = ScreenshotSaver.save(
+                pngData: styled.data,
+                overwriting: existingURL,
+                fileExtension: format.fileExtension
+            )
+            captureLog.debug("saveMs=\(elapsedMilliseconds(since: start), privacy: .public)")
+            return url
+        }.value
     }
 
     private func presentPreviewToast(
@@ -319,6 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 onToggleClean: { [weak self] in
                     guard let self else { return }
                     self.lastCleanEnabled.toggle()
+                    self.lastCaptureTrimEnabled = self.lastCleanEnabled
                     self.config.stripPostUI = self.lastCleanEnabled
                     if self.config.playSound { SoundEffects.playTick() }
                     self.rerenderLastShot()
@@ -328,14 +572,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setData(data, forType: NSPasteboard.PasteboardType(self.lastStyledType.identifier))
+                    let expectedChangeCount = pb.changeCount
+                    self.lastClipboardChangeCount = expectedChangeCount
                     if self.config.playSound { SoundEffects.playTick() }
                     let targetID = self.config.pasteTargetBundleID
+                    if targetID.isEmpty {
+                        HotkeyMonitor.postPasteCommand()
+                        return
+                    }
+                    self.activeTargetedPasteCount += 1
                     Task { @MainActor in
-                        if targetID.isEmpty {
-                            HotkeyMonitor.postPasteCommand()
-                        } else {
-                            _ = await Self.activateAndPaste(bundleID: targetID)
+                        defer {
+                            self.activeTargetedPasteCount = max(0, self.activeTargetedPasteCount - 1)
+                            self.flushPendingVisionRerenderIfReady()
                         }
+                        _ = await Self.activateAndPaste(
+                            bundleID: targetID,
+                            expectedChangeCount: expectedChangeCount
+                        )
                     }
                 },
                 onCopy: { [weak self] in
@@ -343,22 +597,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setData(data, forType: NSPasteboard.PasteboardType(self.lastStyledType.identifier))
+                    self.lastClipboardChangeCount = pb.changeCount
                     if self.config.playSound { SoundEffects.playTick() }
                 },
                 onRevealInFinder: { [weak self] in
-                    guard let url = self?.lastSavedURL else { return }
+                    guard let self, self.config.saveToDisk, let url = self.currentSavedURL else { return }
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 },
                 onOpenPreview: { [weak self] in
                     guard let self else { return }
-                    if self.config.saveToDisk, let saved = self.lastSavedURL {
+                    if self.config.saveToDisk, let saved = self.currentSavedURL {
                         NSWorkspace.shared.open(saved)
                         self.toast.dismiss()
                     } else if let data = self.lastStyledPNG {
                         let ext = self.lastStyledType == .jpeg ? "jpg" : "png"
+                        let captureID = self.captureID
+                        let generation = self.renderGeneration
                         _ = self.previewFiles.openPreview(data: data, fileExtension: ext) { [weak self] opened in
-                            if opened {
-                                self?.toast.dismiss()
+                            if opened, let self, self.captureID == captureID,
+                               self.renderGeneration == generation, self.lastShot != nil {
+                                self.toast.dismiss()
                             }
                         }
                     } else {
@@ -370,23 +628,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         completion(false)
                         return
                     }
+                    let myCaptureID = self.captureID
                     let gen = self.renderGeneration
+                    self.isOCRActive = true
                     Task.detached(priority: .userInitiated) {
                         let text = TextOCR.extractText(fromEncodedData: data)
                         await MainActor.run { [weak self] in
-                            guard let self, self.renderGeneration == gen, self.lastStyledPNG != nil else {
+                            guard let self, self.captureID == myCaptureID,
+                                  self.renderGeneration == gen, self.lastShot != nil else {
                                 completion(false)
                                 return
                             }
-                            guard !text.isEmpty else {
-                                completion(false)
-                                return
+                            self.isOCRActive = false
+                            if !text.isEmpty {
+                                let pb = NSPasteboard.general
+                                pb.clearContents()
+                                pb.setString(text, forType: .string)
+                                if self.config.playSound { SoundEffects.playTick() }
                             }
-                            let pb = NSPasteboard.general
-                            pb.clearContents()
-                            pb.setString(text, forType: .string)
-                            if self.config.playSound == true { SoundEffects.playTick() }
-                            completion(true)
+                            completion(!text.isEmpty)
+                            self.flushPendingVisionRerenderIfReady()
                         }
                     }
                 },
@@ -398,15 +659,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.toast.dismiss()
                 },
                 onEdit: { [weak self] in
-                    guard let self, let shot = self.lastShot else { return }
-                    let savedURL = self.lastSavedURL
+                    guard let self, let shot = self.lastShot, let editorSession = self.saveSession else { return }
+                    let editorCaptureID = self.captureID
                     let cleanState = self.lastCleanEnabled
-                    let baseImage: CGImage = cleanState
-                        ? PostCleaner.cleanPost(
-                            from: ImageStyler.autoTrimUniformMargins(image: shot.image, scaleFactor: shot.scaleFactor),
-                            scaleFactor: shot.scaleFactor
-                        )
+                    let trimState = self.lastCaptureTrimEnabled
+                    var mutableEditConfig = self.config.snapshot()
+                    mutableEditConfig.stripPostUI = false
+                    mutableEditConfig.autoTrimMargins = false
+                    let editConfig = mutableEditConfig
+                    let trimmedImage = trimState
+                        ? ImageStyler.autoTrimUniformMargins(image: shot.image, scaleFactor: shot.scaleFactor)
                         : shot.image
+                    let baseImage = cleanState && PostCleaner.isWarm
+                        ? PostCleaner.cleanPost(from: trimmedImage, scaleFactor: shot.scaleFactor)
+                        : trimmedImage
                     let scale = shot.scaleFactor
                     self.toast.dismiss()
                     self.editor.open(
@@ -414,112 +680,175 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         onDone: { [weak self] annotatedImage in
                             guard let self else { return }
                             let editedShot = CapturedShot(image: annotatedImage, scaleFactor: scale)
+                            guard self.captureID == editorCaptureID else {
+                                // A newer capture replaced the UI, but the user committed this redaction/edit
+                                // for the prior capture: overwrite if saving is still enabled or A already has a file/save.
+                                guard self.config.saveToDisk || editorSession.latestSaveGen > 0 else { return }
+                                var commitConfig = editConfig
+                                commitConfig.saveToDisk = true
+                                let styleConfig = commitConfig
+                                let styleTask = Task.detached(priority: .userInitiated) {
+                                    ImageStyler.styleAndEncode(
+                                        image: editedShot.image,
+                                        scaleFactor: editedShot.scaleFactor,
+                                        config: styleConfig
+                                    )
+                                }
+                                _ = self.enqueueSessionSave(
+                                    session: editorSession,
+                                    generation: nil,
+                                    styleTask: styleTask,
+                                    snapshot: styleConfig,
+                                    cleanEnabled: false
+                                )
+                                return
+                            }
                             self.lastShot = editedShot
-                            self.lastSavedURL = savedURL
                             // Edited image is already cleaned/trimmed; avoid re-cropping annotations.
                             self.lastCleanEnabled = false
+                            self.lastCaptureTrimEnabled = false
                             self.rerenderLastShot()
                         },
                         onCancel: { [weak self] in
-                            guard let self else { return }
+                            guard let self, self.captureID == editorCaptureID else { return }
                             self.lastShot = shot
-                            self.lastSavedURL = savedURL
                             self.lastCleanEnabled = cleanState
+                            self.lastCaptureTrimEnabled = trimState
                             self.rerenderLastShot()
                         }
                     )
                 },
                 onDismiss: { [weak self] in
-                    guard let self, self.lastShot != nil || self.lastSavedURL != nil else { return }
+                    guard let self, self.lastShot != nil else { return }
+                    let pending = self.pendingVisionRerender
                     self.lastShot = nil
                     self.lastStyledPNG = nil
                     self.lastStyledType = .png
                     self.lastStyledSize = (0, 0)
-                    self.lastSavedURL = nil
+                    self.lastCaptureStatusText = ""
+                    self.lastClipboardChangeCount = nil
+                    self.publishedRenderGeneration = nil
+                    self.isOCRActive = false
+                    self.pendingVisionRerender = nil
                     self.renderGeneration += 1
                     self.toast.dismiss()
+                    if let pending {
+                        self.enqueueColdDiskCleanupIfNeeded(pending)
+                    }
                 }
             )
         )
     }
 
-    private func rerenderLastShot() {
-        renderGeneration += 1
-        guard let shot = lastShot else { return }
-        let gen = renderGeneration
-        var mutableSnapshot = config.snapshot()
-        mutableSnapshot.stripPostUI = lastCleanEnabled
-        mutableSnapshot.autoTrimMargins = lastCleanEnabled
+    private func rerenderLastShot(isAutomatic: Bool = false, overrideSnapshot: StyleConfig? = nil) {
+        guard let shot = lastShot, let session = saveSession, session.captureID == captureID else { return }
+        let baseSnapshot = overrideSnapshot ?? config.snapshot()
+        let cleanEnabled = lastCleanEnabled
+        let visionWarm = PostCleaner.isWarm
+        var mutableSnapshot = baseSnapshot
+        mutableSnapshot.stripPostUI = cleanEnabled && visionWarm
+        mutableSnapshot.autoTrimMargins = isAutomatic ? baseSnapshot.autoTrimMargins : lastCaptureTrimEnabled
         let snapshot = mutableSnapshot
+
+        if isAutomatic && shouldDeferAutomaticRerender {
+            pendingVisionRerender = PendingVisionRerender(
+                captureID: captureID,
+                generation: renderGeneration,
+                shot: shot,
+                snapshot: snapshot,
+                session: session,
+                saveGen: session.latestSaveGen > 0 ? session.latestSaveGen : nil
+            )
+            return
+        }
+        if !isAutomatic {
+            isOCRActive = false
+            pendingVisionRerender = nil
+        }
+        renderGeneration += 1
+        let myCaptureID = captureID
+        let gen = renderGeneration
         let t0 = DispatchTime.now().uptimeNanoseconds
 
+        let styleTask = Task.detached(priority: .userInitiated) {
+            ImageStyler.styleAndEncode(
+                image: shot.image,
+                scaleFactor: shot.scaleFactor,
+                config: snapshot
+            )
+        }
+
+        // Register accepted saves synchronously so a dismissal or new capture during encoding
+        // cannot drop a committed redaction/edit before it queues behind the prior save.
+        let saveGen: Int? = snapshot.saveToDisk
+            ? enqueueSessionSave(
+                session: session,
+                generation: gen,
+                styleTask: styleTask,
+                snapshot: snapshot,
+                cleanEnabled: cleanEnabled
+            )
+            : nil
+
+        if cleanEnabled && !visionWarm {
+            cleanWhenVisionIsReady(
+                shot: shot,
+                snapshot: snapshot,
+                session: session,
+                generation: gen,
+                saveGen: saveGen
+            )
+        }
+
         Task { [weak self] in
-            let styled = await Task.detached(priority: .userInitiated) {
-                ImageStyler.styleAndEncode(
-                    image: shot.image,
-                    scaleFactor: shot.scaleFactor,
-                    config: snapshot
+            let styled = await styleTask.value
+            let ms = Self.elapsedMilliseconds(since: t0)
+            Self.captureLog.debug("styleMs=\(ms, privacy: .public) visionWarm=\(visionWarm ? 1 : 0, privacy: .public)")
+            guard let self, let styled, self.captureID == myCaptureID,
+                  self.renderGeneration == gen, self.lastShot != nil else { return }
+            if isAutomatic && self.shouldDeferAutomaticRerender {
+                self.pendingVisionRerender = PendingVisionRerender(
+                    captureID: myCaptureID,
+                    generation: gen,
+                    shot: shot,
+                    snapshot: snapshot,
+                    session: session,
+                    saveGen: saveGen
                 )
-            }.value
-            guard let styled else { return }
-
-            // Return to @MainActor and verify this render is still current before writing to disk.
-            let preSave = await MainActor.run { [weak self] () -> (existingURL: URL?, save: Bool)? in
-                guard let self, self.renderGeneration == gen, self.lastShot != nil else { return nil }
-                return (self.lastSavedURL, snapshot.saveToDisk)
+                return
             }
-            guard let preSave else { return }
 
-            var updatedURL: URL? = preSave.existingURL
-            var saveFailed = false
-            if preSave.save {
-                let saved = await Task.detached(priority: .userInitiated) {
-                    ScreenshotSaver.save(
-                        pngData: styled.data,
-                        overwriting: preSave.existingURL,
-                        fileExtension: snapshot.exportFormat.fileExtension
-                    )
-                }.value
-                if let saved {
-                    updatedURL = saved
-                } else {
-                    // Keep pointing at the existing saved file and leave recents untouched.
-                    saveFailed = true
-                }
-            } else {
-                // Save to Disk turned off: stop pointing at a stale on-disk file.
-                updatedURL = nil
-            }
-            let ms = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
+            self.lastStyledPNG = styled.pngData
+            self.lastStyledType = styled.mimeType
+            self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
 
-            await MainActor.run { [weak self] in
-                guard let self, self.renderGeneration == gen, self.lastShot != nil else { return }
-                self.lastStyledPNG = styled.pngData
-                self.lastStyledType = styled.mimeType
-                self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
-                if !saveFailed, let updatedURL, updatedURL != preSave.existingURL {
-                    self.config.replaceRecentFilePath(preSave.existingURL?.path, with: updatedURL.path)
-                }
-                self.lastSavedURL = updatedURL
-                let pb = NSPasteboard.general
+            let pb = NSPasteboard.general
+            let shouldCopy = !isAutomatic || pb.changeCount == self.lastClipboardChangeCount
+            if shouldCopy {
                 pb.clearContents()
                 pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))
-                let label = self.lastCleanEnabled ? "Cleaned & Copied" : "Raw & Copied"
-                self.presentPreviewToast(
-                    styled: styled,
-                    statusText: String(format: "%@ • %.0f ms", label, ms),
-                    theme: snapshot.theme,
-                    cleanEnabled: self.lastCleanEnabled,
-                    hasSavedFile: updatedURL != nil
-                )
+                self.lastClipboardChangeCount = pb.changeCount
             }
+            let label = shouldCopy
+                ? (snapshot.stripPostUI ? "Cleaned & Copied" : (cleanEnabled ? "Copied" : "Raw & Copied"))
+                : "Cleaned"
+            let statusText = String(format: "%@ • %.0f ms", label, ms)
+            self.lastCaptureStatusText = statusText
+            self.publishedRenderGeneration = gen
+            self.presentPreviewToast(
+                styled: styled,
+                statusText: statusText,
+                theme: snapshot.theme,
+                cleanEnabled: cleanEnabled,
+                hasSavedFile: self.config.saveToDisk && self.currentSavedURL != nil
+            )
         }
     }
 
     /// Brings a target chat app (e.g. Telegram) to front, waits for real activation,
     /// and posts ⌘V so the styled screenshot lands straight in the open chat box.
     @MainActor
-    private static func activateAndPaste(bundleID: String) async -> Bool {
+    private static func activateAndPaste(bundleID: String, expectedChangeCount: Int) async -> PasteResult {
         let app: NSRunningApplication
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
             app = running
@@ -529,21 +858,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do {
                 app = try await NSWorkspace.shared.openApplication(at: url, configuration: openConfig)
             } catch {
-                return false
+                return .appUnavailable
             }
         } else {
-            return false
+            return .appUnavailable
         }
 
         if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != bundleID {
             let activated = await waitForActivation(app: app, timeoutSeconds: 1.5)
-            guard activated else { return false }
+            guard activated else { return .appUnavailable }
             // Give the chat app's composer a moment to accept keyboard paste.
             try? await Task.sleep(for: .milliseconds(120))
         }
 
+        guard NSPasteboard.general.changeCount == expectedChangeCount else { return .clipboardChanged }
         HotkeyMonitor.postPasteCommand()
-        return true
+        return .pasted
     }
 
     @MainActor
@@ -922,6 +1252,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard CGPreflightScreenCaptureAccess() else {
             CGRequestScreenCaptureAccess()
             return
+        }
+        if config.stripPostUI {
+            PostCleaner.warmUp()
         }
         let scale = max(1.0, config.lastRegionScale)
         performCapture(target: CaptureTarget(kind: .region(quartzRect: rect, scaleFactor: scale)))
