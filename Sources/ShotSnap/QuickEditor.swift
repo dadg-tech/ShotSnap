@@ -144,7 +144,11 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
     private struct Session {
         let panel: NSPanel
         let canvas: QuickEditorCanvas
-        let swatches: NSSegmentedControl
+        let pixelateButton: GlassButton
+        let arrowButton: GlassButton
+        let swatchButtons: [EditorSwatchView]
+        let swatchStack: NSStackView
+        let undoButton: GlassButton
         let onDone: (CGImage) -> Void
         let onCancel: () -> Void
     }
@@ -162,100 +166,209 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
         }
 
         let bounds = screen.visibleFrame
-        let style: NSWindow.StyleMask = [.titled, .closable, .nonactivatingPanel]
-        let maxWidth = floor(bounds.width * 0.8)
-        let maxHeight = floor(bounds.height * 0.8) - NSWindow.frameRect(forContentRect: .zero, styleMask: style).height
-        let inset: CGFloat = 12
+        let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
+        let maxWidth = floor(bounds.width * 0.80)
+        let maxHeight = floor(bounds.height * 0.80)
+        let inset: CGFloat = 14
+        let toolbarH: CGFloat = 30
+        let headerGap: CGFloat = 12
+        let chromeHeight = inset * 2 + toolbarH + headerGap + 1
 
-        let tools = NSSegmentedControl(labels: ["Pixelate", "Arrow"], trackingMode: .selectOne,
-                                       target: self, action: #selector(selectTool(_:)))
-        tools.selectedSegment = 0
-        tools.setToolTip("Drag over the area to pixelate", forSegment: 0)
-        tools.setToolTip("Drag from the tail to the tip of the arrow", forSegment: 1)
-        let swatches = NSSegmentedControl(images: AnnotationColor.presets.map { Self.swatchImage(for: $0) },
-                                          trackingMode: .selectOne, target: self, action: #selector(selectColor(_:)))
-        swatches.selectedSegment = 0
-        swatches.isEnabled = false
-        swatches.setAccessibilityLabel("Arrow color")
-        for (index, color) in AnnotationColor.presets.enumerated() {
-            swatches.setToolTip("\(color.name) arrow", forSegment: index)
+        let pixelateButton = GlassButton(
+            frame: NSRect(x: 0, y: 0, width: 92, height: toolbarH),
+            title: "Pixelate",
+            symbolName: "checkerboard.rectangle",
+            style: .activeTint(.systemTeal),
+            fontSize: 11.5,
+            cornerRadius: 8
+        )
+        pixelateButton.toolTip = "Drag over sensitive text to pixelate"
+
+        let arrowButton = GlassButton(
+            frame: NSRect(x: 0, y: 0, width: 78, height: toolbarH),
+            title: "Arrow",
+            symbolName: "arrow.up.right",
+            style: .secondary,
+            fontSize: 11.5,
+            cornerRadius: 8
+        )
+        arrowButton.toolTip = "Drag from tail to tip to draw an arrow"
+
+        var swatchButtons: [EditorSwatchView] = []
+        for (idx, color) in AnnotationColor.presets.enumerated() {
+            let sw = EditorSwatchView(
+                frame: NSRect(x: 0, y: 0, width: 22, height: 22),
+                color: color,
+                selected: idx == 0
+            )
+            sw.widthAnchor.constraint(equalToConstant: 22).isActive = true
+            sw.heightAnchor.constraint(equalToConstant: 22).isActive = true
+            sw.onClick = { [weak self] chosen in
+                self?.selectColor(chosen, index: idx)
+            }
+            swatchButtons.append(sw)
+        }
+        let swatchStack = Self.horizontalStack(swatchButtons, spacing: 6)
+        swatchStack.alphaValue = 0.35
+
+        let undoButton = GlassButton(
+            frame: NSRect(x: 0, y: 0, width: 74, height: toolbarH),
+            title: "Undo",
+            symbolName: "arrow.uturn.backward",
+            style: .secondary,
+            fontSize: 11.5,
+            cornerRadius: 8
+        )
+        undoButton.toolTip = "Undo last annotation (⌘Z)"
+        undoButton.isEnabled = false
+
+        let cancelButton = GlassButton(
+            frame: NSRect(x: 0, y: 0, width: 72, height: toolbarH),
+            title: "Cancel",
+            style: .secondary,
+            fontSize: 11.5,
+            cornerRadius: 8
+        )
+        cancelButton.toolTip = "Discard edits (Esc)"
+
+        let doneButton = GlassButton(
+            frame: NSRect(x: 0, y: 0, width: 74, height: toolbarH),
+            title: "Done",
+            symbolName: "checkmark",
+            style: .primary,
+            fontSize: 11.5,
+            cornerRadius: 8
+        )
+        doneButton.toolTip = "Apply edits (Return)"
+
+        // Set explicit sizes for stack layout
+        for (btn, w) in [(pixelateButton, 92.0), (arrowButton, 78.0), (undoButton, 74.0), (cancelButton, 72.0), (doneButton, 74.0)] {
+            btn.widthAnchor.constraint(equalToConstant: w).isActive = true
+            btn.heightAnchor.constraint(equalToConstant: toolbarH).isActive = true
         }
 
-        let undo = NSButton(title: "Undo", target: self, action: #selector(undoAnnotation))
-        undo.keyEquivalent = "z"
-        undo.keyEquivalentModifierMask = .command
-        undo.toolTip = "Undo the last annotation (⌘Z)"
-        undo.isEnabled = false
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelEditing))
-        cancel.keyEquivalent = "\u{1b}"
-        cancel.keyEquivalentModifierMask = []
-        let done = NSButton(title: "Done", target: self, action: #selector(finishEditing))
-        done.keyEquivalent = "\r"
-        done.keyEquivalentModifierMask = []
-        done.bezelColor = .systemBlue
+        pixelateButton.onClick = { [weak self] in self?.selectTool(.pixelate) }
+        arrowButton.onClick = { [weak self] in self?.selectTool(.arrow) }
+        undoButton.onClick = { [weak self] in self?.undoAnnotation() }
+        cancelButton.onClick = { [weak self] in self?.cancelEditing() }
+        doneButton.onClick = { [weak self] in self?.finishEditing() }
 
-        let drawingTools = Self.horizontalStack([tools, swatches], spacing: 8)
-        let actions = Self.horizontalStack([undo, cancel, done], spacing: 6)
-        let rowWidth = drawingTools.fittingSize.width + actions.fittingSize.width + 16
-        let toolbar: NSStackView
-        if rowWidth <= maxWidth - 2 * inset {
-            let spacer = NSView()
-            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            toolbar = Self.horizontalStack([drawingTools, spacer, actions], spacing: 8)
+        let minToolbarW: CGFloat = 92 + 78 + (4 * 22 + 3 * 6) + 74 + 72 + 74 + 80
+        let imageWidth = CGFloat(image.width)
+        let imageHeight = CGFloat(image.height)
+        let preferredScale = max(1 / screen.backingScaleFactor, 200 / max(imageWidth, imageHeight))
+        let scale = min(preferredScale, (maxWidth - 2 * inset) / imageWidth, (maxHeight - chromeHeight) / imageHeight)
+        let contentSize = CGSize(
+            width: min(maxWidth, max(minToolbarW, ceil(imageWidth * scale) + 2 * inset)),
+            height: min(maxHeight, max(240, ceil(imageHeight * scale) + chromeHeight))
+        )
+
+        let root = EditorKeyRootView(frame: NSRect(origin: .zero, size: contentSize))
+        root.onUndo = { [weak self] in self?.undoAnnotation() }
+        root.onCancel = { [weak self] in self?.cancelEditing() }
+        root.onDone = { [weak self] in self?.finishEditing() }
+        root.wantsLayer = true
+        root.layer?.cornerRadius = 16
+        root.layer?.cornerCurve = .continuous
+        root.layer?.masksToBounds = true
+        root.layer?.borderWidth = 0.75
+        root.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.18).cgColor
+
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency {
+            root.layer?.backgroundColor = NSColor(calibratedWhite: 0.12, alpha: 0.98).cgColor
         } else {
-            toolbar = NSStackView(views: [drawingTools, actions])
-            toolbar.orientation = .vertical
-            toolbar.alignment = .leading
-            toolbar.spacing = 8
+            let glass = NSVisualEffectView(frame: root.bounds)
+            glass.autoresizingMask = [.width, .height]
+            glass.material = .hudWindow
+            glass.blendingMode = .behindWindow
+            glass.state = .active
+            glass.appearance = NSAppearance(named: .darkAqua)
+            root.addSubview(glass)
+
+            let tint = NSView(frame: root.bounds)
+            tint.autoresizingMask = [.width, .height]
+            tint.wantsLayer = true
+            tint.layer?.backgroundColor = NSColor(calibratedWhite: 0.07, alpha: 0.46).cgColor
+            root.addSubview(tint)
         }
-        let toolbarSize = toolbar.fittingSize
+
+        let drawingTools = Self.horizontalStack([pixelateButton, arrowButton, swatchStack], spacing: 10)
+        let actions = Self.horizontalStack([undoButton, cancelButton, doneButton], spacing: 7)
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        let toolbar = Self.horizontalStack([drawingTools, spacer, actions], spacing: 10)
+
+        let separator = NSView()
+        separator.wantsLayer = true
+        separator.layer?.backgroundColor = NSColor(calibratedWhite: 1.0, alpha: 0.10).cgColor
+
+        let canvasWell = NSView()
+        canvasWell.wantsLayer = true
+        canvasWell.layer?.cornerRadius = 10
+        canvasWell.layer?.cornerCurve = .continuous
+        canvasWell.layer?.backgroundColor = NSColor(calibratedWhite: 0.0, alpha: 0.36).cgColor
+        canvasWell.layer?.borderWidth = 0.5
+        canvasWell.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.10).cgColor
+        canvasWell.layer?.masksToBounds = true
+
         let canvas = QuickEditorCanvas(image: image)
-        canvas.onHistoryChanged = { [weak undo] hasAnnotations in undo?.isEnabled = hasAnnotations }
-        let separator = NSBox()
-        separator.boxType = .separator
-        let root = NSView()
-        for view in [toolbar, separator, canvas] as [NSView] {
+        canvas.onHistoryChanged = { [weak undoButton] hasAnnotations in
+            undoButton?.isEnabled = hasAnnotations
+        }
+
+        for view in [toolbar, separator, canvasWell] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
+        canvas.translatesAutoresizingMaskIntoConstraints = false
+        canvasWell.addSubview(canvas)
+
         NSLayoutConstraint.activate([
             toolbar.topAnchor.constraint(equalTo: root.topAnchor, constant: inset),
             toolbar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: inset),
             toolbar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -inset),
-            separator.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: inset),
+            toolbar.heightAnchor.constraint(equalToConstant: toolbarH),
+            separator.topAnchor.constraint(equalTo: toolbar.bottomAnchor, constant: headerGap),
             separator.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             separator.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            separator.heightAnchor.constraint(equalToConstant: 1),
-            canvas.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: inset),
-            canvas.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: inset),
-            canvas.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -inset),
-            canvas.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -inset)
+            separator.heightAnchor.constraint(equalToConstant: 0.5),
+            canvasWell.topAnchor.constraint(equalTo: separator.bottomAnchor, constant: inset),
+            canvasWell.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: inset),
+            canvasWell.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -inset),
+            canvasWell.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -inset),
+            canvas.topAnchor.constraint(equalTo: canvasWell.topAnchor, constant: 4),
+            canvas.leadingAnchor.constraint(equalTo: canvasWell.leadingAnchor, constant: 4),
+            canvas.trailingAnchor.constraint(equalTo: canvasWell.trailingAnchor, constant: -4),
+            canvas.bottomAnchor.constraint(equalTo: canvasWell.bottomAnchor, constant: -4)
         ])
 
-        let chromeHeight = ceil(toolbarSize.height) + 4 * inset + 1
-        let imageWidth = CGFloat(image.width)
-        let imageHeight = CGFloat(image.height)
-        let preferredScale = max(1 / screen.backingScaleFactor, 160 / max(imageWidth, imageHeight))
-        let scale = min(preferredScale, (maxWidth - 2 * inset) / imageWidth, (maxHeight - chromeHeight) / imageHeight)
-        let contentSize = CGSize(width: min(maxWidth, ceil(max(toolbarSize.width, imageWidth * scale)) + 2 * inset),
-                                 height: min(maxHeight, ceil(imageHeight * scale) + chromeHeight))
-        let panel = NSPanel(contentRect: CGRect(origin: .zero, size: contentSize), styleMask: style,
-                            backing: .buffered, defer: false)
-        panel.title = "Quick Editor"
+        let panel = EditorKeyPanel(contentRect: CGRect(origin: .zero, size: contentSize), styleMask: style,
+                                   backing: .buffered, defer: false)
         panel.appearance = NSAppearance(named: .darkAqua)
-        panel.backgroundColor = NSColor(srgbRed: 0.12, green: 0.13, blue: 0.15, alpha: 1)
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.isMovableByWindowBackground = true
         panel.isFloatingPanel = true
         panel.level = .floating
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         panel.tabbingMode = .disallowed
-        panel.animationBehavior = .none
         panel.contentView = root
-        panel.defaultButtonCell = done.cell as? NSButtonCell
         panel.delegate = self
-        panel.setFrameOrigin(CGPoint(x: bounds.midX - panel.frame.width / 2, y: bounds.midY - panel.frame.height / 2))
-        session = Session(panel: panel, canvas: canvas, swatches: swatches, onDone: onDone, onCancel: onCancel)
+        panel.setFrameOrigin(CGPoint(x: bounds.midX - contentSize.width / 2, y: bounds.midY - contentSize.height / 2))
+        session = Session(
+            panel: panel,
+            canvas: canvas,
+            pixelateButton: pixelateButton,
+            arrowButton: arrowButton,
+            swatchButtons: swatchButtons,
+            swatchStack: swatchStack,
+            undoButton: undoButton,
+            onDone: onDone,
+            onCancel: onCancel
+        )
         panel.makeKeyAndOrderFront(nil)
         previousCancel?()
     }
@@ -272,29 +385,37 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
         session?.canvas.cancelDrag()
     }
 
-    @objc private func selectTool(_ sender: NSSegmentedControl) {
-        let isArrow = sender.selectedSegment == 1
-        session?.canvas.tool = isArrow ? .arrow : .pixelate
-        session?.swatches.isEnabled = isArrow
+    private func selectTool(_ tool: AnnotationTool) {
+        guard let s = session else { return }
+        let isArrow = (tool == .arrow)
+        s.canvas.tool = tool
+        s.pixelateButton.style = isArrow ? .secondary : .activeTint(.systemTeal)
+        s.arrowButton.style = isArrow ? .activeTint(.systemTeal) : .secondary
+        s.swatchStack.alphaValue = isArrow ? 1.0 : 0.35
     }
 
-    @objc private func selectColor(_ sender: NSSegmentedControl) {
-        let index = sender.selectedSegment
-        guard AnnotationColor.presets.indices.contains(index) else { return }
-        session?.canvas.color = AnnotationColor.presets[index]
+    private func selectColor(_ color: AnnotationColor, index: Int) {
+        guard let s = session else { return }
+        s.canvas.color = color
+        for (i, sw) in s.swatchButtons.enumerated() {
+            sw.isSelected = (i == index)
+        }
+        if s.canvas.tool != .arrow {
+            selectTool(.arrow)
+        }
     }
 
-    @objc private func undoAnnotation() {
+    private func undoAnnotation() {
         session?.canvas.undo()
     }
 
-    @objc private func cancelEditing() {
+    private func cancelEditing() {
         let callback = session?.onCancel
         tearDown()
         callback?()
     }
 
-    @objc private func finishEditing() {
+    private func finishEditing() {
         guard let callback = session?.onDone, let result = session?.canvas.renderedImage() else { return }
         tearDown()
         callback(result)
@@ -305,7 +426,6 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
         session = nil
         closing.canvas.discard()
         closing.panel.delegate = nil
-        closing.panel.defaultButtonCell = nil
         closing.panel.contentView = nil
         if closePanel {
             closing.panel.close()
@@ -321,16 +441,113 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
         stack.spacing = spacing
         return stack
     }
+}
 
-    private static func swatchImage(for color: AnnotationColor) -> NSImage {
-        let image = NSImage(size: CGSize(width: 12, height: 12), flipped: false) { @Sendable rect in
-            guard let context = NSGraphicsContext.current?.cgContext else { return false }
-            context.setFillColor(red: color.r, green: color.g, blue: color.b, alpha: 1)
-            context.fillEllipse(in: rect.insetBy(dx: 1, dy: 1))
+private final class EditorKeyPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+}
+
+private final class EditorKeyRootView: NSView {
+    var onUndo: (() -> Void)?
+    var onCancel: (() -> Void)?
+    var onDone: (() -> Void)?
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "z" {
+            onUndo?()
             return true
         }
-        image.accessibilityDescription = color.name
-        return image
+        if flags.isEmpty {
+            if event.keyCode == 53 { // Esc
+                onCancel?()
+                return true
+            }
+            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+                onDone?()
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+}
+
+private final class EditorSwatchView: NSView {
+    let color: AnnotationColor
+    var isSelected: Bool {
+        didSet { updateRing() }
+    }
+    var onClick: ((AnnotationColor) -> Void)?
+
+    private let ringLayer = CALayer()
+    private let dotLayer = CALayer()
+    private var trackingAreaRef: NSTrackingArea?
+    private var isHovered = false
+
+    init(frame: NSRect, color: AnnotationColor, selected: Bool) {
+        self.color = color
+        self.isSelected = selected
+        super.init(frame: frame)
+        wantsLayer = true
+        toolTip = "\(color.name) arrow"
+
+        ringLayer.frame = bounds
+        ringLayer.cornerRadius = bounds.width * 0.5
+        ringLayer.borderWidth = 1.5
+        layer?.addSublayer(ringLayer)
+
+        let dotRect = bounds.insetBy(dx: 3, dy: 3)
+        dotLayer.frame = dotRect
+        dotLayer.cornerRadius = dotRect.width * 0.5
+        dotLayer.backgroundColor = NSColor(srgbRed: color.r, green: color.g, blue: color.b, alpha: 1).cgColor
+        dotLayer.borderWidth = 0.5
+        dotLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.25).cgColor
+        layer?.addSublayer(dotLayer)
+
+        updateRing()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func updateRing() {
+        if isSelected {
+            ringLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.95).cgColor
+        } else if isHovered {
+            ringLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.42).cgColor
+        } else {
+            ringLayer.borderColor = NSColor.clear.cgColor
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef { removeTrackingArea(existing) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self, userInfo: nil)
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        updateRing()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        updateRing()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let pt = convert(event.locationInWindow, from: nil)
+        if bounds.contains(pt) {
+            onClick?(color)
+        }
     }
 }
 

@@ -158,7 +158,7 @@ final class PreviewToast {
 
 /// Custom Apple-HIG translucent glass button with immediate pointer-down response,
 /// crisp hover luminance lift, SF Symbol alignment, and zero jarring Light-Mode bezels.
-private final class GlassButton: NSView {
+final class GlassButton: NSView {
     enum Style {
         case secondary
         case activeTint(NSColor)
