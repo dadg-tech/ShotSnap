@@ -10,7 +10,7 @@ final class PreviewToast {
     private var panel: NSPanel?
     private var dismissWork: DispatchWorkItem?
 
-    func show(pngData: Data, width: Int, height: Int, pasted: Bool, elapsedMs: Double) {
+    func show(pngData: Data, width: Int, height: Int, statusText: String) {
         dismiss()
 
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
@@ -46,9 +46,7 @@ final class PreviewToast {
             frame: NSRect(origin: .zero, size: frame.size),
             pngData: pngData,
             thumbSize: NSSize(width: imgW, height: imgH),
-            caption: pasted
-                ? String(format: "Pasted • %.0f ms", elapsedMs)
-                : String(format: "Copied • %.0f ms", elapsedMs)
+            caption: statusText
         ) { [weak self] in
             self?.dismiss()
         }

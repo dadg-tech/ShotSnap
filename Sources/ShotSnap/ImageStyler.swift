@@ -22,8 +22,11 @@ enum ImageStyler {
     ) -> StyledResult? {
         autoreleasepool {
             let scale = max(1.0, scaleFactor)
-            let imgW = CGFloat(image.width)
-            let imgH = CGFloat(image.height)
+            let workingImage = config.autoTrimMargins
+                ? autoTrimUniformMargins(image: image, scaleFactor: scale)
+                : image
+            let imgW = CGFloat(workingImage.width)
+            let imgH = CGFloat(workingImage.height)
             if imgW < 1 || imgH < 1 { return nil }
 
             let shadowBlur: CGFloat = 28.0 * scale
@@ -131,7 +134,7 @@ enum ImageStyler {
             ctx.saveGState()
             ctx.addPath(innerPath)
             ctx.clip()
-            ctx.draw(image, in: innerRect)
+            ctx.draw(workingImage, in: innerRect)
             ctx.restoreGState()
 
             // 4. Crisp 0.5pt hairline inner border for macOS polish.
@@ -237,7 +240,10 @@ enum ImageStyler {
                 includeCursor: false,
                 autoPaste: false,
                 showPreview: false,
-                interceptShortcut: false
+                interceptShortcut: false,
+                autoTrimMargins: false,
+                pasteTargetBundleID: "",
+                pasteTargetName: ""
             )
             let t0 = DispatchTime.now().uptimeNanoseconds
             guard let res = styleAndEncode(image: srcImage, scaleFactor: 2.0, config: cfg) else {
@@ -278,7 +284,10 @@ enum ImageStyler {
             includeCursor: false,
             autoPaste: false,
             showPreview: false,
-            interceptShortcut: false
+            interceptShortcut: false,
+            autoTrimMargins: false,
+            pasteTargetBundleID: "",
+            pasteTargetName: ""
         )
         guard let zeroRes = styleAndEncode(image: srcImage, scaleFactor: 2.0, config: zeroCfg),
               zeroRes.pixelWidth == w, zeroRes.pixelHeight == h else {
@@ -286,7 +295,160 @@ enum ImageStyler {
             return 1
         }
         print(String(format: "zero-pad    %dx%d  %6.1f KB  OK", zeroRes.pixelWidth, zeroRes.pixelHeight, Double(zeroRes.pngData.count) / 1024.0))
+
+        // Auto-trim edge case: white margins around a centered dark tweet card should trim tightly.
+        guard let trimCtx = CGContext(
+            data: nil,
+            width: 1200,
+            height: 800,
+            bitsPerComponent: 8,
+            bytesPerRow: 1200 * 4,
+            space: srgbSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            fputs("FAIL: could not create trim test context\n", stderr)
+            return 1
+        }
+        trimCtx.setFillColor(CGColor(colorSpace: srgbSpace, components: [1, 1, 1, 1])!)
+        trimCtx.fill(CGRect(x: 0, y: 0, width: 1200, height: 800))
+        trimCtx.setFillColor(CGColor(colorSpace: srgbSpace, components: [0.08, 0.09, 0.12, 1])!)
+        trimCtx.fill(CGRect(x: 240, y: 180, width: 720, height: 440))
+        guard let trimSrc = trimCtx.makeImage() else {
+            fputs("FAIL: could not snapshot trim test image\n", stderr)
+            return 1
+        }
+        let trimmed = autoTrimUniformMargins(image: trimSrc, scaleFactor: 2.0)
+        guard trimmed.width < 800, trimmed.height < 520, trimmed.width >= 720, trimmed.height >= 440 else {
+            fputs("FAIL: auto-trim unexpected bounds \(trimmed.width)x\(trimmed.height)\n", stderr)
+            return 1
+        }
+        print("auto-trim   1200x800 -> \(trimmed.width)x\(trimmed.height)  OK")
+
+        // Safety guard: solid single-color image must NOT collapse.
+        guard let solidCtx = CGContext(
+            data: nil, width: 400, height: 300, bitsPerComponent: 8, bytesPerRow: 400 * 4,
+            space: srgbSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            fputs("FAIL: could not create solid test context\n", stderr)
+            return 1
+        }
+        solidCtx.setFillColor(CGColor(colorSpace: srgbSpace, components: [1, 1, 1, 1])!)
+        solidCtx.fill(CGRect(x: 0, y: 0, width: 400, height: 300))
+        guard let solidImg = solidCtx.makeImage() else { return 1 }
+        let untrimmedSolid = autoTrimUniformMargins(image: solidImg, scaleFactor: 2.0)
+        guard untrimmedSolid.width == 400 && untrimmedSolid.height == 300 else {
+            fputs("FAIL: auto-trim collapsed solid image to \(untrimmedSolid.width)x\(untrimmedSolid.height)\n", stderr)
+            return 1
+        }
+        print("trim-guard  400x300 -> \(untrimmedSolid.width)x\(untrimmedSolid.height)  OK")
         print(String(format: "RSS start=%.1f MB peak=%.1f MB end=%.1f MB", startRSS, peakRSS, currentResidentMB()))
         return 0
+    }
+
+    /// Trims accidental uniform outer margins (e.g. extra whitespace around a tweet/card)
+    /// while preserving a small breathing border and returning a zero-copy sub-CGImage.
+    static func autoTrimUniformMargins(image: CGImage, scaleFactor: CGFloat) -> CGImage {
+        let w = image.width
+        let h = image.height
+        guard w >= 96, h >= 96 else { return image }
+
+        // Downsample-free direct RGBA byte view via a compact scratch context if needed.
+        let bytesPerRow = w * 4
+        guard let ctx = CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: srgbSpace,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ), let rawPtr = ctx.data else {
+            return image
+        }
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let px = rawPtr.assumingMemoryBound(to: UInt8.self)
+
+        @inline(__always)
+        func isNear(_ offset: Int, _ r: Int, _ g: Int, _ b: Int) -> Bool {
+            let dr = abs(Int(px[offset]) - r)
+            let dg = abs(Int(px[offset + 1]) - g)
+            let db = abs(Int(px[offset + 2]) - b)
+            return dr <= 14 && dg <= 14 && db <= 14
+        }
+
+        let xStep = max(1, w / 96)
+        let yStep = max(1, h / 96)
+
+        func rowIsUniform(_ y: Int, _ r: Int, _ g: Int, _ b: Int) -> Bool {
+            let rowStart = y * bytesPerRow
+            var total = 0
+            var matching = 0
+            var x = 0
+            while x < w {
+                total += 1
+                if isNear(rowStart + x * 4, r, g, b) { matching += 1 }
+                x += xStep
+            }
+            return total > 0 && Double(matching) / Double(total) >= 0.97
+        }
+
+        func colIsUniform(_ x: Int, _ r: Int, _ g: Int, _ b: Int) -> Bool {
+            var total = 0
+            var matching = 0
+            var y = 0
+            while y < h {
+                total += 1
+                if isNear(y * bytesPerRow + x * 4, r, g, b) { matching += 1 }
+                y += yStep
+            }
+            return total > 0 && Double(matching) / Double(total) >= 0.97
+        }
+
+        let maxTrimX = Int(Double(w) * 0.35)
+        let maxTrimY = Int(Double(h) * 0.35)
+
+        // Reference edge colors taken from outer midpoints (immune to tiny corner artifacts).
+        let topRef = (w / 2) * 4
+        let botRef = (h - 1) * bytesPerRow + (w / 2) * 4
+        let leftRef = (h / 2) * bytesPerRow
+        let rightRef = (h / 2) * bytesPerRow + (w - 1) * 4
+
+        let tR = Int(px[topRef]), tG = Int(px[topRef + 1]), tB = Int(px[topRef + 2])
+        let bR = Int(px[botRef]), bG = Int(px[botRef + 1]), bB = Int(px[botRef + 2])
+        let lR = Int(px[leftRef]), lG = Int(px[leftRef + 1]), lB = Int(px[leftRef + 2])
+        let rR = Int(px[rightRef]), rG = Int(px[rightRef + 1]), rB = Int(px[rightRef + 2])
+
+        var top = 0
+        while top < maxTrimY && rowIsUniform(top, tR, tG, tB) { top += 1 }
+
+        var bottom = h - 1
+        while (h - 1 - bottom) < maxTrimY && bottom > top && rowIsUniform(bottom, bR, bG, bB) { bottom -= 1 }
+
+        var left = 0
+        while left < maxTrimX && colIsUniform(left, lR, lG, lB) { left += 1 }
+
+        var right = w - 1
+        while (w - 1 - right) < maxTrimX && right > left && colIsUniform(right, rR, rG, rB) { right -= 1 }
+
+        // If every side hit the max cap or nothing meaningful trimmed, keep the original.
+        let trimDetected = (top >= 8 || (h - 1 - bottom) >= 8 || left >= 8 || (w - 1 - right) >= 8)
+        let hitAllCaps = top >= maxTrimY && (h - 1 - bottom) >= maxTrimY && left >= maxTrimX && (w - 1 - right) >= maxTrimX
+        guard trimDetected, !hitAllCaps else { return image }
+
+        // Keep a balanced breathing margin around trimmed content so rounded corners never clip text.
+        let pad = Int(round(10.0 * max(1.0, scaleFactor)))
+        let cropLeft = max(0, left - pad)
+        let cropTop = max(0, top - pad)
+        let cropRight = min(w - 1, right + pad)
+        let cropBottom = min(h - 1, bottom + pad)
+
+        let cropW = cropRight - cropLeft + 1
+        let cropH = cropBottom - cropTop + 1
+        guard cropW >= 48, cropH >= 48, (cropW < w - 8 || cropH < h - 8) else {
+            return image
+        }
+
+        let cropRect = CGRect(x: cropLeft, y: cropTop, width: cropW, height: cropH)
+        return image.cropping(to: cropRect) ?? image
     }
 }

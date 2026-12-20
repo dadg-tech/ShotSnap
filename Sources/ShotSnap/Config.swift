@@ -71,6 +71,9 @@ struct StyleConfig: Sendable {
     var autoPaste: Bool
     var showPreview: Bool
     var interceptShortcut: Bool
+    var autoTrimMargins: Bool
+    var pasteTargetBundleID: String
+    var pasteTargetName: String
 }
 
 @MainActor
@@ -87,6 +90,9 @@ final class ConfigStore {
         static let autoPaste = "shotsnap.autoPaste"
         static let showPreview = "shotsnap.showPreview"
         static let interceptShortcut = "shotsnap.interceptShortcut"
+        static let autoTrimMargins = "shotsnap.autoTrimMargins"
+        static let pasteTargetBundleID = "shotsnap.pasteTargetBundleID"
+        static let pasteTargetName = "shotsnap.pasteTargetName"
     }
 
     var theme: BackgroundTheme {
@@ -141,6 +147,25 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Key.interceptShortcut) }
     }
 
+    /// Empty string means paste into whatever app is currently focused.
+    var pasteTargetBundleID: String {
+        get { defaults.string(forKey: Key.pasteTargetBundleID) ?? "" }
+        set { defaults.set(newValue, forKey: Key.pasteTargetBundleID) }
+    }
+
+    var autoTrimMargins: Bool {
+        get {
+            if defaults.object(forKey: Key.autoTrimMargins) == nil { return true }
+            return defaults.bool(forKey: Key.autoTrimMargins)
+        }
+        set { defaults.set(newValue, forKey: Key.autoTrimMargins) }
+    }
+
+    var pasteTargetName: String {
+        get { defaults.string(forKey: Key.pasteTargetName) ?? "" }
+        set { defaults.set(newValue, forKey: Key.pasteTargetName) }
+    }
+
     func snapshot() -> StyleConfig {
         StyleConfig(
             theme: theme,
@@ -150,7 +175,10 @@ final class ConfigStore {
             includeCursor: includeCursor,
             autoPaste: autoPaste,
             showPreview: showPreview,
-            interceptShortcut: interceptShortcut
+            interceptShortcut: interceptShortcut,
+            autoTrimMargins: autoTrimMargins,
+            pasteTargetBundleID: pasteTargetBundleID,
+            pasteTargetName: pasteTargetName
         )
     }
 }

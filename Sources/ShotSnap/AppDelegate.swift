@@ -11,6 +11,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let toast = PreviewToast()
     private var isCapturing = false
 
+    private static let knownChatApps: [(name: String, bundleID: String)] = [
+        ("Telegram", "ru.keepcoder.Telegram"),
+        ("Telegram Desktop", "com.tdesktop.Telegram"),
+        ("Slack", "com.tinyspeck.slackmacgap"),
+        ("Discord", "com.hnc.Discord"),
+        ("Messages", "com.apple.MobileSMS"),
+        ("WhatsApp", "net.whatsapp.WhatsApp"),
+        ("Signal", "org.whispersystems.signal-desktop")
+    ]
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusItem()
         setupCallbacks()
@@ -113,22 +123,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let styled else { return }
                 let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000.0
 
-                await MainActor.run { [weak self] in
+                let targetBundleID = snapshot.pasteTargetBundleID
+                let targetName = snapshot.pasteTargetName
+                let canAutoPaste = snapshot.autoPaste && AXIsProcessTrusted()
+
+                await MainActor.run {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setData(styled.pngData, forType: .png)
+                }
 
-                    let didPaste = snapshot.autoPaste && AXIsProcessTrusted()
-                    if didPaste {
-                        HotkeyMonitor.postPasteCommand()
+                var statusText = String(format: "Copied • %.0f ms", elapsedMs)
+                if canAutoPaste {
+                    if targetBundleID.isEmpty {
+                        await MainActor.run { HotkeyMonitor.postPasteCommand() }
+                        statusText = String(format: "Pasted • %.0f ms", elapsedMs)
+                    } else {
+                        let activated = await Self.activateAndPaste(bundleID: targetBundleID)
+                        if activated {
+                            let label = targetName.isEmpty ? "app" : targetName
+                            statusText = String(format: "Sent to %@ • %.0f ms", label, elapsedMs)
+                        } else {
+                            statusText = String(format: "Copied (open %@) • %.0f ms", targetName.isEmpty ? "app" : targetName, elapsedMs)
+                        }
                     }
-                    if snapshot.showPreview {
+                }
+
+                if snapshot.showPreview {
+                    await MainActor.run { [weak self] in
                         self?.toast.show(
                             pngData: styled.pngData,
                             width: styled.pixelWidth,
                             height: styled.pixelHeight,
-                            pasted: didPaste,
-                            elapsedMs: elapsedMs
+                            statusText: statusText
                         )
                     }
                 }
@@ -140,10 +167,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// Brings a target chat app (e.g. Telegram) to front, waits for real activation,
+    /// and posts ⌘V so the styled screenshot lands straight in the open chat box.
+    @MainActor
+    private static func activateAndPaste(bundleID: String) async -> Bool {
+        let app: NSRunningApplication
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
+            app = running
+        } else if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+            let openConfig = NSWorkspace.OpenConfiguration()
+            openConfig.activates = true
+            do {
+                app = try await NSWorkspace.shared.openApplication(at: url, configuration: openConfig)
+            } catch {
+                return false
+            }
+        } else {
+            return false
+        }
+
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != bundleID {
+            let activated = await waitForActivation(app: app, timeoutSeconds: 1.5)
+            guard activated else { return false }
+            // Give the chat app's composer a moment to accept keyboard paste.
+            try? await Task.sleep(for: .milliseconds(120))
+        }
+
+        HotkeyMonitor.postPasteCommand()
+        return true
+    }
+
+    @MainActor
+    private static func waitForActivation(app: NSRunningApplication, timeoutSeconds: Double) async -> Bool {
+        let targetPID = app.processIdentifier
+        app.activate()
+        if NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID {
+            return true
+        }
+
+        return await withCheckedContinuation { continuation in
+            final class WaitState: @unchecked Sendable {
+                var resumed = false
+                var observer: NSObjectProtocol?
+            }
+            let state = WaitState()
+
+            @MainActor
+            func finish(_ success: Bool) {
+                guard !state.resumed else { return }
+                state.resumed = true
+                if let observer = state.observer {
+                    NSWorkspace.shared.notificationCenter.removeObserver(observer)
+                    state.observer = nil
+                }
+                continuation.resume(returning: success)
+            }
+
+            state.observer = NSWorkspace.shared.notificationCenter.addObserver(
+                forName: NSWorkspace.didActivateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { note in
+                let pid = (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?.processIdentifier
+                if pid == targetPID {
+                    MainActor.assumeIsolated { finish(true) }
+                }
+            }
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + timeoutSeconds) {
+                MainActor.assumeIsolated {
+                    finish(NSWorkspace.shared.frontmostApplication?.processIdentifier == targetPID)
+                }
+            }
+        }
+    }
+
     // MARK: - Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
+        if config.interceptShortcut && !hotkey.isRunning {
+            startHotkeyIfPermitted()
+        }
 
         let captureItem = NSMenuItem(
             title: "Capture Styled Screenshot",
@@ -188,6 +293,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             title: "Intercept ⌘⇧4",
             isOn: config.interceptShortcut,
             action: #selector(toggleIntercept)
+        ))
+        // Destination app submenu ("Send To")
+        let destMenu = NSMenu()
+        let activeItem = NSMenuItem(
+            title: "Active App (Current Focus)",
+            action: #selector(selectPasteTarget(_:)),
+            keyEquivalent: ""
+        )
+        activeItem.representedObject = ["", ""]
+        activeItem.state = config.pasteTargetBundleID.isEmpty ? .on : .off
+        activeItem.target = self
+        destMenu.addItem(activeItem)
+
+        var listedIDs = Set<String>()
+        let installed = Self.knownChatApps.filter {
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.bundleID) != nil
+        }
+        if !installed.isEmpty {
+            destMenu.addItem(.separator())
+            for app in installed {
+                listedIDs.insert(app.bundleID)
+                let item = NSMenuItem(title: app.name, action: #selector(selectPasteTarget(_:)), keyEquivalent: "")
+                item.representedObject = [app.bundleID, app.name]
+                item.state = (config.pasteTargetBundleID == app.bundleID) ? .on : .off
+                item.target = self
+                destMenu.addItem(item)
+            }
+        }
+        if !config.pasteTargetBundleID.isEmpty && !listedIDs.contains(config.pasteTargetBundleID) {
+            destMenu.addItem(.separator())
+            let customName = config.pasteTargetName.isEmpty ? config.pasteTargetBundleID : config.pasteTargetName
+            let item = NSMenuItem(title: customName, action: #selector(selectPasteTarget(_:)), keyEquivalent: "")
+            item.representedObject = [config.pasteTargetBundleID, customName]
+            item.state = .on
+            item.target = self
+            destMenu.addItem(item)
+        }
+        destMenu.addItem(.separator())
+        let chooseItem = NSMenuItem(title: "Choose App…", action: #selector(chooseCustomTargetApp), keyEquivalent: "")
+        chooseItem.target = self
+        destMenu.addItem(chooseItem)
+
+        let destTitle = config.pasteTargetBundleID.isEmpty
+            ? "Paste Into: Active App"
+            : "Paste Into: \(config.pasteTargetName.isEmpty ? config.pasteTargetBundleID : config.pasteTargetName)"
+        let destRoot = NSMenuItem(title: destTitle, action: nil, keyEquivalent: "")
+        destRoot.submenu = destMenu
+        menu.addItem(destRoot)
+
+        menu.addItem(toggleItem(
+            title: "Auto-Trim Extra Margins",
+            isOn: config.autoTrimMargins,
+            action: #selector(toggleAutoTrim)
         ))
         menu.addItem(toggleItem(
             title: "Auto-Paste (⌘V)",
@@ -277,6 +435,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             hotkey.stop()
         }
+    }
+
+    @objc private func selectPasteTarget(_ sender: NSMenuItem) {
+        guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
+        config.pasteTargetBundleID = pair[0]
+        config.pasteTargetName = pair[1]
+    }
+
+    @objc private func chooseCustomTargetApp() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Target Chat App"
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+
+        NSApp.activate(ignoringOtherApps: true)
+        guard panel.runModal() == .OK,
+              let url = panel.url,
+              let bundle = Bundle(url: url),
+              let bundleID = bundle.bundleIdentifier else {
+            return
+        }
+        let name = url.deletingPathExtension().lastPathComponent
+        config.pasteTargetBundleID = bundleID
+        config.pasteTargetName = name
+    }
+
+    @objc private func toggleAutoTrim() {
+        config.autoTrimMargins.toggle()
     }
 
     @objc private func toggleAutoPaste() {
