@@ -44,8 +44,28 @@ enum ImageStyler {
                 pad = CGFloat(config.padding.rawValue) * scale
             }
 
-            let outW = Int(ceil(imgW + pad * 2.0))
-            let outH = Int(ceil(imgH + pad * 2.0))
+            let minOutW = imgW + pad * 2
+            let minOutH = imgH + pad * 2
+            let outW: Int
+            let outH: Int
+            let innerOrigin: CGPoint
+            if let targetRatio = config.aspectRatio.ratio {
+                if minOutW / minOutH < targetRatio {
+                    outW = Int(ceil(minOutH * targetRatio))
+                    outH = Int(ceil(minOutH))
+                } else {
+                    outW = Int(ceil(minOutW))
+                    outH = Int(ceil(minOutW / targetRatio))
+                }
+                innerOrigin = CGPoint(
+                    x: (CGFloat(outW) - imgW) * 0.5,
+                    y: (CGFloat(outH) - imgH) * 0.5
+                )
+            } else {
+                outW = Int(ceil(minOutW))
+                outH = Int(ceil(minOutH))
+                innerOrigin = CGPoint(x: pad, y: pad)
+            }
             let bytesPerRow = outW * 4
 
             // Allocate a single bitmap backing buffer via CoreGraphics.
@@ -66,7 +86,7 @@ enum ImageStyler {
             ctx.setShouldAntialias(true)
 
             let fullRect = CGRect(x: 0, y: 0, width: CGFloat(outW), height: CGFloat(outH))
-            let innerRect = CGRect(x: pad, y: pad, width: imgW, height: imgH)
+            let innerRect = CGRect(origin: innerOrigin, size: CGSize(width: imgW, height: imgH))
 
             // 1. Optional background gradient (clipped to subtle outer rounded rect).
             if !config.theme.isTransparent {
@@ -238,6 +258,7 @@ enum ImageStyler {
             let cfg = StyleConfig(
                 theme: theme,
                 padding: .balanced,
+                aspectRatio: .auto,
                 cornerRadius: 12,
                 outerRadius: 16,
                 includeCursor: false,
@@ -285,6 +306,7 @@ enum ImageStyler {
         let zeroCfg = StyleConfig(
             theme: .ocean,
             padding: .none,
+            aspectRatio: .auto,
             cornerRadius: 0,
             outerRadius: 0,
             includeCursor: false,
@@ -304,6 +326,30 @@ enum ImageStyler {
             return 1
         }
         print(String(format: "zero-pad    %dx%d  %6.1f KB  OK", zeroRes.pixelWidth, zeroRes.pixelHeight, Double(zeroRes.pngData.count) / 1024.0))
+
+        // Fixed framing must add space in only one dimension without losing the requested padding.
+        var framingConfig = zeroCfg
+        framingConfig.padding = .balanced
+        let totalPadding = framingConfig.padding.rawValue * 2 * 2
+        let minWidth = w + totalPadding
+        let minHeight = h + totalPadding
+        let framingCases: [(AspectRatioPreset, Double)] = [
+            (.square, 1.0),
+            (.portrait4x5, 4.0 / 5.0),
+            (.landscape16x9, 16.0 / 9.0)
+        ]
+        for (preset, ratio) in framingCases {
+            framingConfig.aspectRatio = preset
+            guard let res = styleAndEncode(image: srcImage, scaleFactor: 2.0, config: framingConfig),
+                  abs(Double(res.pixelWidth) / Double(res.pixelHeight) - ratio) < 0.01,
+                  res.pixelWidth >= minWidth, res.pixelHeight >= minHeight,
+                  res.pixelWidth == minWidth || res.pixelHeight == minHeight else {
+                fputs("FAIL: \(preset.title) framing\n", stderr)
+                return 1
+            }
+            peakRSS = max(peakRSS, currentResidentMB())
+            print("\(preset.title)  \(res.pixelWidth)x\(res.pixelHeight)  OK")
+        }
 
         // Auto-trim edge case: white margins around a centered dark tweet card should trim tightly.
         guard let trimCtx = CGContext(

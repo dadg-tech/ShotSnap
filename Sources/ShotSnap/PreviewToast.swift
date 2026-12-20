@@ -5,7 +5,7 @@ import UniformTypeIdentifiers
 
 /// Interactive floating preview pill.
 /// Supports hover-to-pause, live theme swatch switching, live Clean/Raw toggle,
-/// one-click Copy, Send, or Reveal in Finder, and drag-out PNG export.
+/// one-click Copy, OCR, Pin, Edit, Send, or Reveal in Finder, and drag-out PNG export.
 /// Destroys its panel and all image references immediately on dismiss (zero idle RAM).
 @MainActor
 final class PreviewToast {
@@ -15,6 +15,9 @@ final class PreviewToast {
         var onSend: () -> Void
         var onCopy: () -> Void
         var onRevealInFinder: () -> Void
+        var onOCR: () -> Bool
+        var onPin: () -> Void
+        var onEdit: () -> Void
         var onDismiss: () -> Void
     }
 
@@ -58,8 +61,8 @@ final class PreviewToast {
         dismiss()
 
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
-        let panelW: CGFloat = 296
-        let panelH: CGFloat = 256
+        let panelW: CGFloat = 340
+        let panelH: CGFloat = 274
         let margin: CGFloat = 18
         let frame = NSRect(
             x: screen.visibleFrame.maxX - panelW - margin,
@@ -148,8 +151,6 @@ final class PreviewToast {
 private final class ToastContentView: NSView, NSDraggingSource {
     private var pngData: Data
     private var previewImage: NSImage?
-    private var imgWidth: Int
-    private var imgHeight: Int
     private var statusText: String
     private var currentTheme: BackgroundTheme
     private var cleanEnabled: Bool
@@ -159,10 +160,15 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     private var trackingAreaRef: NSTrackingArea?
     private var copyFeedbackReset: DispatchWorkItem?
+    private var ocrFeedbackReset: DispatchWorkItem?
 
     private let thumbView = NSImageView()
     private let statusLabel = NSTextField(labelWithString: "")
+    private let dimensionLabel = NSTextField(labelWithString: "")
     private let cleanButton = NSButton()
+    private let ocrButton = NSButton()
+    private let pinButton = NSButton()
+    private let editButton = NSButton()
     private let revealButton = NSButton()
     private let copyButton = NSButton()
     private let sendButton = NSButton()
@@ -184,8 +190,6 @@ private final class ToastContentView: NSView, NSDraggingSource {
     ) {
         self.pngData = pngData
         self.previewImage = NSImage(data: pngData)
-        self.imgWidth = width
-        self.imgHeight = height
         self.statusText = statusText
         self.currentTheme = currentTheme
         self.cleanEnabled = cleanEnabled
@@ -194,6 +198,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.onHoverChanged = onHoverChanged
         super.init(frame: frame)
         setupUI()
+        dimensionLabel.stringValue = "\(width)×\(height)"
         revealButton.isEnabled = hasSavedFile
     }
 
@@ -224,7 +229,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
         addSubview(closeButton)
 
         // Draggable thumbnail preview area
-        thumbView.frame = NSRect(x: 12, y: 74, width: bounds.width - 24, height: bounds.height - 108)
+        let thumbnailY: CGFloat = 102
+        thumbView.frame = NSRect(x: 12, y: thumbnailY, width: bounds.width - 24, height: bounds.height - 34 - thumbnailY)
         thumbView.imageScaling = .scaleProportionallyUpOrDown
         thumbView.image = previewImage
         thumbView.wantsLayer = true
@@ -233,18 +239,25 @@ private final class ToastContentView: NSView, NSDraggingSource {
         thumbView.layer?.backgroundColor = NSColor(calibratedWhite: 0.05, alpha: 0.5).cgColor
         addSubview(thumbView)
 
-        // Theme swatches row
+        let inset: CGFloat = 12
+
+        // Center the swatches in the space left of the dimensions.
         let themes = BackgroundTheme.allCases
         let swatchSize: CGFloat = 18
         let gap: CGFloat = 8
-        let startX: CGFloat = 12
-        let swatchY: CGFloat = 46
+        let swatchY: CGFloat = 76
+        let dimensionWidth: CGFloat = 84
+        let dimensionX = bounds.width - inset - dimensionWidth
+        let swatchWidth = CGFloat(themes.count) * (swatchSize + gap) - gap
+        let swatchAreaWidth = dimensionX - inset - gap
+        let startX = inset + floor((swatchAreaWidth - swatchWidth) / 2)
         for (i, theme) in themes.enumerated() {
             let btn = NSButton(frame: NSRect(x: startX + CGFloat(i) * (swatchSize + gap), y: swatchY, width: swatchSize, height: swatchSize))
             btn.isBordered = false
             btn.title = ""
             btn.tag = i
             btn.toolTip = theme.title
+            btn.setAccessibilityLabel(theme.title)
             btn.wantsLayer = true
             btn.layer?.cornerRadius = swatchSize * 0.5
             btn.target = self
@@ -254,24 +267,45 @@ private final class ToastContentView: NSView, NSDraggingSource {
             swatchButtons.append((theme, btn))
         }
 
-        // Clean / Raw toggle pill on the right of swatch row
-        cleanButton.frame = NSRect(x: bounds.width - 96, y: swatchY - 2, width: 84, height: 22)
-        cleanButton.bezelStyle = .rounded
-        cleanButton.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
-        cleanButton.controlSize = .small
-        cleanButton.target = self
-        cleanButton.action = #selector(cleanClicked)
-        updateCleanButton()
-        addSubview(cleanButton)
+        dimensionLabel.frame = NSRect(x: dimensionX, y: swatchY + 2, width: dimensionWidth, height: 14)
+        dimensionLabel.font = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
+        dimensionLabel.textColor = NSColor(calibratedWhite: 0.68, alpha: 1)
+        dimensionLabel.alignment = .right
+        addSubview(dimensionLabel)
 
-        // Fixed widths keep Copy feedback from shifting the action row.
-        let actionInset: CGFloat = 12
+        // Fixed widths keep OCR and Copy feedback from shifting neighboring controls.
+        let actionGap: CGFloat = 6
+        let toolsY: CGFloat = 46
+        let feedbackButtonWidth: CGFloat = 84
+        let compactButtonWidth = (bounds.width - 2 * inset - 3 * actionGap - 2 * feedbackButtonWidth) / 2
+        let tools: [(NSButton, String, CGFloat, Selector)] = [
+            (cleanButton, "", feedbackButtonWidth, #selector(cleanClicked)),
+            (ocrButton, "OCR", feedbackButtonWidth, #selector(ocrClicked)),
+            (pinButton, "Pin", compactButtonWidth, #selector(pinClicked)),
+            (editButton, "Edit", compactButtonWidth, #selector(editClicked))
+        ]
+        var toolX = inset
+        for (button, title, width, action) in tools {
+            button.frame = NSRect(x: toolX, y: toolsY, width: width, height: 22)
+            button.bezelStyle = .rounded
+            button.controlSize = .small
+            button.font = NSFont.systemFont(ofSize: 10.5, weight: .semibold)
+            button.title = title
+            button.target = self
+            button.action = action
+            addSubview(button)
+            toolX += width + actionGap
+        }
+        ocrButton.toolTip = "Copy text from screenshot"
+        pinButton.toolTip = "Pin screenshot on screen"
+        editButton.toolTip = "Edit screenshot"
+        updateCleanButton()
+
         let actionY: CGFloat = 12
         let actionHeight: CGFloat = 26
-        let actionGap: CGFloat = 6
 
         let revealTitle = "Reveal in Finder"
-        revealButton.frame = NSRect(x: actionInset, y: actionY, width: 34, height: actionHeight)
+        revealButton.frame = NSRect(x: inset, y: actionY, width: 32, height: actionHeight)
         revealButton.bezelStyle = .rounded
         revealButton.image = NSImage(systemSymbolName: "folder", accessibilityDescription: revealTitle)
         revealButton.imagePosition = .imageOnly
@@ -281,7 +315,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         revealButton.action = #selector(revealClicked)
         addSubview(revealButton)
 
-        copyButton.frame = NSRect(x: revealButton.frame.maxX + actionGap, y: actionY, width: 74, height: actionHeight)
+        copyButton.frame = NSRect(x: revealButton.frame.maxX + actionGap, y: actionY, width: 72, height: actionHeight)
         copyButton.bezelStyle = .rounded
         copyButton.imagePosition = .imageLeading
         copyButton.font = NSFont.systemFont(ofSize: 11.5, weight: .medium)
@@ -291,7 +325,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         addSubview(copyButton)
 
         let sendX = copyButton.frame.maxX + actionGap
-        sendButton.frame = NSRect(x: sendX, y: actionY, width: bounds.width - sendX - actionInset, height: actionHeight)
+        sendButton.frame = NSRect(x: sendX, y: actionY, width: bounds.width - sendX - inset, height: actionHeight)
         sendButton.bezelStyle = .rounded
         sendButton.bezelColor = NSColor.systemBlue
         sendButton.title = sendLabel
@@ -353,8 +387,6 @@ private final class ToastContentView: NSView, NSDraggingSource {
     ) {
         self.pngData = pngData
         self.previewImage = NSImage(data: pngData)
-        self.imgWidth = width
-        self.imgHeight = height
         self.statusText = statusText
         self.currentTheme = currentTheme
         self.cleanEnabled = cleanEnabled
@@ -363,6 +395,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         thumbView.image = previewImage
         statusLabel.stringValue = statusText
+        dimensionLabel.stringValue = "\(width)×\(height)"
         sendButton.title = sendLabel
         sendButton.toolTip = sendLabel
         revealButton.isEnabled = hasSavedFile
@@ -413,6 +446,19 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     @objc private func cleanClicked() { actions.onToggleClean() }
     @objc private func revealClicked() { actions.onRevealInFinder() }
+    @objc private func pinClicked() { actions.onPin() }
+    @objc private func editClicked() { actions.onEdit() }
+
+    @objc private func ocrClicked() {
+        ocrFeedbackReset?.cancel()
+        ocrButton.title = actions.onOCR() ? "Copied Text" : "No Text"
+        let reset = DispatchWorkItem { [weak self] in
+            self?.ocrButton.title = "OCR"
+            self?.ocrFeedbackReset = nil
+        }
+        ocrFeedbackReset = reset
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.1, execute: reset)
+    }
 
     @objc private func copyClicked() {
         actions.onCopy()

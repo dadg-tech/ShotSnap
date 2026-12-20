@@ -39,6 +39,17 @@ cat > "${CONTENTS}/Info.plist" <<EOF
     <string>${APP_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>local.shotsnap.app.url</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>shotsnap</string>
+            </array>
+        </dict>
+    </array>
     <key>CFBundleShortVersionString</key>
     <string>1.0</string>
     <key>CFBundleVersion</key>

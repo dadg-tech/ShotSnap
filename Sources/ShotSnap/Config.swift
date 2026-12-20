@@ -64,6 +64,31 @@ enum PaddingPreset: Int, CaseIterable, Sendable {
     }
 }
 
+enum AspectRatioPreset: String, CaseIterable, Sendable {
+    case auto
+    case square
+    case portrait4x5
+    case landscape16x9
+
+    var title: String {
+        switch self {
+        case .auto: return "Auto (Fit Content)"
+        case .square: return "1:1  (Square)"
+        case .portrait4x5: return "4:5  (Portrait / Feed)"
+        case .landscape16x9: return "16:9  (Widescreen)"
+        }
+    }
+
+    var ratio: CGFloat? {
+        switch self {
+        case .auto: return nil
+        case .square: return 1.0
+        case .portrait4x5: return 4.0 / 5.0
+        case .landscape16x9: return 16.0 / 9.0
+        }
+    }
+}
+
 enum HotkeyPreset: String, CaseIterable, Sendable {
     case cmdShift2
     case optShift4
@@ -112,6 +137,7 @@ enum HotkeyPreset: String, CaseIterable, Sendable {
 struct StyleConfig: Sendable {
     var theme: BackgroundTheme
     var padding: PaddingPreset
+    var aspectRatio: AspectRatioPreset
     var cornerRadius: CGFloat
     var outerRadius: CGFloat
     var includeCursor: Bool
@@ -135,6 +161,7 @@ final class ConfigStore {
     private enum Key {
         static let theme = "shotsnap.theme"
         static let padding = "shotsnap.padding"
+        static let aspectRatio = "shotsnap.aspectRatio"
         static let cornerRadius = "shotsnap.cornerRadius"
         static let includeCursor = "shotsnap.includeCursor"
         static let autoPaste = "shotsnap.autoPaste"
@@ -161,6 +188,13 @@ final class ConfigStore {
             return PaddingPreset(rawValue: defaults.integer(forKey: Key.padding)) ?? .balanced
         }
         set { defaults.set(newValue.rawValue, forKey: Key.padding) }
+    }
+
+    var aspectRatio: AspectRatioPreset {
+        get {
+            defaults.string(forKey: Key.aspectRatio).flatMap(AspectRatioPreset.init(rawValue:)) ?? .auto
+        }
+        set { defaults.set(newValue.rawValue, forKey: Key.aspectRatio) }
     }
 
     var cornerRadius: CGFloat {
@@ -251,6 +285,7 @@ final class ConfigStore {
         StyleConfig(
             theme: theme,
             padding: padding,
+            aspectRatio: aspectRatio,
             cornerRadius: cornerRadius,
             outerRadius: 16,
             includeCursor: includeCursor,

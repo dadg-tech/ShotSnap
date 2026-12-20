@@ -87,10 +87,12 @@ ShotSnap eliminates every unnecessary hop:
 | Auto-beautify (shadow, corners, gradient) | **Yes** | No | No | Basic borders | Yes (manual upload) | Scriptable |
 | Smart post UI cleanup (sidebars, banners, likes) | **Yes** (on-device Vision) | No | No | No | No | No |
 | Instant clipboard / target-app paste | **Yes** | Clipboard | Clipboard | Yes (Windows) | Manual download/copy | Scriptable |
-| Interactive annotation (arrows, blur, text) | Not yet | **Strong** | **Strong** | **Strong** | No | No |
+| Quick redact / pixelate + arrow annotation | **Yes** (pure CoreGraphics) | **Strong** | **Strong** | **Strong** | No | No |
+| Aspect ratio framing (`Auto`, `1:1`, `4:5`, `16:9`) | **Yes** | No | No | No | **Yes** | Scriptable |
+| Built-in OCR text copy | **Yes** (Vision EN/RU) | No | No | **Yes** (Windows) | No | No |
+| Pin screenshot on top of screen | **Yes** (floating, resizable) | **Yes** | **Yes** | **Yes** | No | No |
+| URL scheme trigger (`shotsnap://capture`) | **Yes** | CLI | CLI | CLI | No | CLI |
 | Scrolling / full-page capture | Not yet | No | No | **Yes** (Windows) | No | No |
-| Built-in OCR text copy | Not yet (uses Vision internally) | No | No | **Yes** (Windows) | No | No |
-| Pin screenshot on top of screen | Preview pill (5 s) | **Yes** | **Yes** | **Yes** | No | No |
 
 ---
 
@@ -154,10 +156,12 @@ Accessible from the `camera.viewfinder` menu-bar icon:
 - **Capture Styled Screenshot (`⌘⇧2`)** — drag a region, press **`Space`** to toggle window highlight mode, and press **`Esc`** or right-click to cancel. Choose `⌥⇧4`, `⌃⇧4`, a `⌘⇧4` override, or **Off** instead. The default leaves native `⌘⇧4` untouched.
 - **Smart Post Cleaner** — capture the post without the feed clutter. `autoTrimUniformMargins` strips uniform outer margins; [`PostCleaner.swift`](Sources/ShotSnap/PostCleaner.swift) detects full-height vertical dividers to remove left or right sidebars (such as X/Twitter's Trending or NFL column), strips top banners like `Показать N постов`, `Show N posts`, and `New posts`, and crops bottom engagement bars using English/Russian keywords and icon-and-counter rows grouped by vertical position, such as `💬 42  🔁 12  ♡ 757`.
 - **Target Chat App Routing** — use **Paste Into** to send to the active app, Telegram, Slack, Discord, Messages, WhatsApp, Signal, or **Choose App…**.
-- **Interactive Preview Pill** — hover to pause the 5 s auto-dismiss. Try six live theme swatches or flip between **Clean** and **Raw**. Click **Copy**, **Send → \<App\>**, or **×**, or drag out the thumbnail. Dismissing the pill releases its image buffers.
+- **Interactive Preview Pill** — hover to pause the 5 s auto-dismiss. Try six live theme swatches, flip between **Clean** and **Raw**, extract text (**OCR**), **Pin** on top of screen, **Edit** (pixelate redact + vector arrows + colors + undo), reveal in **Finder**, **Copy**, **Send → \<App\>**, or drag out the thumbnail. Dismissing the pill releases its image buffers.
 - **Background Themes:** Clean (Shadow Only), Graphite, Ocean, Sunset, Aurora, Minimal Light.
 - **Padding Presets:** None (`0 pt`), Compact (`24 pt`), Balanced (`48 pt`), Spacious (`72 pt`).
-- **Toggles:** Auto-Paste (`⌘V`), Show Preview Pill, Include Cursor, Launch at Login.
+- **Aspect Ratio Framing:** `Auto`, `1:1` (Square), `4:5` (Portrait / Feed), `16:9` (Widescreen) — crop-free symmetric expansion.
+- **Automation URL Scheme:** `shotsnap://capture` (supports `?theme=clean|graphite|ocean|sunset|aurora|light&ratio=auto|1:1|4:5|16:9&clean=0|1`).
+- **Toggles:** Auto-Paste (`⌘V`), Save Copy (Same Folder as `⌘⇧4`), Shutter Sound, Show Preview Pill, Include Cursor, Launch at Login.
 - **Native Retina App Icon:** [`scripts/generate_icon.swift`](scripts/generate_icon.swift) generates `AppIcon.icns`.
 - **Live Memory Readout:** Shown directly in the menu once permissions are granted.
 
@@ -204,9 +208,13 @@ Sources/ShotSnap/
   HotkeyMonitor.swift     # Low-overhead CGEventTap (configurable shortcut, Esc, Space) + synthetic ⌘V
   OverlayController.swift # Per-screen non-activating NSPanel + dirty-rect mask + window snap
   CaptureEngine.swift     # One-shot ScreenCaptureKit capture + Quartz/AppKit coordinate mapping
-  ImageStyler.swift       # Pure CoreGraphics composite + ImageIO PNG encoder + self-test
+  ImageStyler.swift       # Pure CoreGraphics composite, aspect framing + ImageIO PNG encoder
   PostCleaner.swift       # Sidebar divider detection + strip OCR for feed banners and engagement bars
-  PreviewToast.swift      # Interactive, hover-paused preview with copy, send, and drag-out
+  TextOCR.swift           # On-device Vision text extraction (EN/RU)
+  PinnedWindow.swift      # Draggable, aspect-locked floating pinned screenshot windows
+  QuickEditor.swift       # Pure CoreGraphics pixelate redaction + vector arrow editor
+  SoundAndSave.swift      # Native shutter sound + com.apple.screencapture atomic saving
+  PreviewToast.swift      # Interactive hover-paused preview (OCR, Pin, Edit, Finder, Copy, Send)
 scripts/
   generate_icon.swift     # Generates the native Retina AppIcon.icns
 Package.swift             # SwiftPM manifest (macOS 14+, strict concurrency, release -O)

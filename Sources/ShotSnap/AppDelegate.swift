@@ -9,11 +9,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let hotkey = HotkeyMonitor()
     private let overlay = OverlayController()
     private let toast = PreviewToast()
+    private let pins = PinnedWindowManager()
+    private let editor = QuickEditorController()
     private var isCapturing = false
     private var permissionPollTimer: Timer?
     // Retained ONLY while the interactive preview pill is visible; cleared immediately on dismiss.
     private var lastShot: CapturedShot?
     private var lastStyledPNG: Data?
+    private var lastStyledSize: (width: Int, height: Int) = (0, 0)
     private var lastSavedURL: URL?
     private var lastCleanEnabled: Bool = true
     private var renderGeneration: Int = 0
@@ -45,6 +48,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         stopPermissionPolling()
         hotkey.stop()
         toast.dismiss()
+        pins.closeAll()
+    }
+
+    /// Handles `shotsnap://capture` (optional `?theme=clean|ocean|...&ratio=auto|1:1|4:5|16:9&clean=0|1`).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls where url.scheme?.lowercased() == "shotsnap" {
+            if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+                for item in comps.queryItems ?? [] {
+                    guard let value = item.value?.lowercased() else { continue }
+                    switch item.name.lowercased() {
+                    case "theme":
+                        if let theme = BackgroundTheme(rawValue: value) {
+                            config.theme = theme
+                        }
+                    case "ratio":
+                        switch value {
+                        case "auto": config.aspectRatio = .auto
+                        case "1:1", "square": config.aspectRatio = .square
+                        case "4:5", "portrait", "portrait4x5": config.aspectRatio = .portrait4x5
+                        case "16:9", "landscape", "landscape16x9": config.aspectRatio = .landscape16x9
+                        default: break
+                        }
+                    case "clean":
+                        let enabled = (value == "1" || value == "true" || value == "yes")
+                        config.stripPostUI = enabled
+                        config.autoTrimMargins = enabled
+                    default:
+                        break
+                    }
+                }
+            }
+            let host = url.host?.lowercased() ?? ""
+            if host.isEmpty || host == "capture" {
+                beginCapture()
+            }
+        }
     }
 
     private func setupStatusItem() {
@@ -221,6 +260,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         guard let self else { return }
                         self.lastShot = shot
                         self.lastStyledPNG = styled.pngData
+                        self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
                         self.lastSavedURL = savedURL
                         self.lastCleanEnabled = snapshot.stripPostUI
                         self.presentPreviewToast(
@@ -297,10 +337,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let url = self?.lastSavedURL else { return }
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 },
+                onOCR: { [weak self] in
+                    guard let self, let shot = self.lastShot else { return false }
+                    let text = TextOCR.extractText(from: shot.image)
+                    guard !text.isEmpty else { return false }
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(text, forType: .string)
+                    if self.config.playSound { SoundEffects.playTick() }
+                    return true
+                },
+                onPin: { [weak self] in
+                    guard let self, let data = self.lastStyledPNG else { return }
+                    let size = self.lastStyledSize
+                    self.pins.pin(pngData: data, pixelWidth: size.width, pixelHeight: size.height)
+                    if self.config.playSound { SoundEffects.playTick() }
+                    self.toast.dismiss()
+                },
+                onEdit: { [weak self] in
+                    guard let self, let shot = self.lastShot else { return }
+                    let savedURL = self.lastSavedURL
+                    let cleanState = self.lastCleanEnabled
+                    let baseImage: CGImage = cleanState
+                        ? PostCleaner.cleanPost(
+                            from: ImageStyler.autoTrimUniformMargins(image: shot.image, scaleFactor: shot.scaleFactor),
+                            scaleFactor: shot.scaleFactor
+                        )
+                        : shot.image
+                    let scale = shot.scaleFactor
+                    self.toast.dismiss()
+                    self.editor.open(
+                        image: baseImage,
+                        onDone: { [weak self] annotatedImage in
+                            guard let self else { return }
+                            let editedShot = CapturedShot(image: annotatedImage, scaleFactor: scale)
+                            self.lastShot = editedShot
+                            self.lastSavedURL = savedURL
+                            // Edited image is already cleaned/trimmed; avoid re-cropping annotations.
+                            self.lastCleanEnabled = false
+                            self.rerenderLastShot()
+                        },
+                        onCancel: { [weak self] in
+                            guard let self else { return }
+                            self.lastShot = shot
+                            self.lastSavedURL = savedURL
+                            self.lastCleanEnabled = cleanState
+                            self.rerenderLastShot()
+                        }
+                    )
+                },
                 onDismiss: { [weak self] in
                     guard let self, self.lastShot != nil || self.lastSavedURL != nil else { return }
                     self.lastShot = nil
                     self.lastStyledPNG = nil
+                    self.lastStyledSize = (0, 0)
                     self.lastSavedURL = nil
                     self.renderGeneration += 1
                     self.toast.dismiss()
@@ -339,6 +429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             await MainActor.run { [weak self] in
                 guard let self, self.renderGeneration == gen, self.lastShot != nil else { return }
                 self.lastStyledPNG = styled.pngData
+                self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
                 self.lastSavedURL = updatedURL
                 let pb = NSPasteboard.general
                 pb.clearContents()
@@ -501,6 +592,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let padRoot = NSMenuItem(title: "Padding", action: nil, keyEquivalent: "")
         padRoot.submenu = padMenu
         menu.addItem(padRoot)
+
+        // Aspect ratio framing submenu
+        let ratioMenu = NSMenu()
+        for preset in AspectRatioPreset.allCases {
+            let item = NSMenuItem(title: preset.title, action: #selector(selectAspectRatio(_:)), keyEquivalent: "")
+            item.representedObject = preset.rawValue
+            item.state = (config.aspectRatio == preset) ? .on : .off
+            item.target = self
+            ratioMenu.addItem(item)
+        }
+        let ratioRoot = NSMenuItem(title: "Framing", action: nil, keyEquivalent: "")
+        ratioRoot.submenu = ratioMenu
+        menu.addItem(ratioRoot)
 
         menu.addItem(.separator())
 
@@ -677,6 +781,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectPadding(_ sender: NSMenuItem) {
         if let preset = PaddingPreset(rawValue: sender.tag) {
             config.padding = preset
+        }
+    }
+
+    @objc private func selectAspectRatio(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String,
+           let preset = AspectRatioPreset(rawValue: raw) {
+            config.aspectRatio = preset
         }
     }
 
