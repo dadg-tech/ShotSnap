@@ -282,11 +282,15 @@ final class ClipRecorder {
     func start(onStorageLimit: @escaping @Sendable () -> Void = {},
                onFailure: @escaping @Sendable (Error) -> Void) async throws {
         try Task.checkCancellation()
-        let (filter, settings, scale) = try await CaptureEngine.captureSettings(
+        let (filter, settings, scale, displayID) = try await CaptureEngine.captureSettings(
             target: target, includeCursor: config.includeCursor, excludeOwnWindow: true
         )
         try Task.checkCancellation()
-        settings.minimumFrameInterval = CMTime(value: 1, timescale: config.clipFormat.framesPerSecond)
+        var resolvedConfig = config
+        if resolvedConfig.theme.usesWallpaper {
+            resolvedConfig.wallpaper = .current(displayID: displayID)
+        }
+        settings.minimumFrameInterval = CMTime(value: 1, timescale: resolvedConfig.clipFormat.framesPerSecond)
         settings.queueDepth = 4
         let directory = Self.temporaryDirectory
         try FileManager.default.createDirectory(at: Self.temporaryRoot, withIntermediateDirectories: true,
@@ -299,7 +303,8 @@ final class ClipRecorder {
         case .region: cropWindowContent = false
         }
         let output = ClipStreamOutput(
-            directory: directory, config: config, scale: scale, cropWindowContent: cropWindowContent,
+            directory: directory, config: resolvedConfig, scale: scale, displayID: displayID,
+            cropWindowContent: cropWindowContent,
             colorSpaceName: settings.colorSpaceName, spoolByteLimit: spoolByteLimit,
             onStorageLimit: onStorageLimit, onFailure: onFailure
         )
@@ -347,6 +352,7 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
     private let initialFrameContinuation: AsyncStream<Void>.Continuation
     private let config: StyleConfig
     private let scale: CGFloat
+    private let displayID: CGDirectDisplayID?
     private let cropWindowContent: Bool
     private let colorSpaceName: CFString
     private let onStorageLimit: @Sendable () -> Void
@@ -358,12 +364,14 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
     private var hasFailed = false
     private var closed = false
 
-    init(directory: URL, config: StyleConfig, scale: CGFloat, cropWindowContent: Bool, colorSpaceName: CFString,
+    init(directory: URL, config: StyleConfig, scale: CGFloat, displayID: CGDirectDisplayID?,
+         cropWindowContent: Bool, colorSpaceName: CFString,
          spoolByteLimit: Int, onStorageLimit: @escaping @Sendable () -> Void,
          onFailure: @escaping @Sendable (Error) -> Void) {
         (initialFrame, initialFrameContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.config = config
         self.scale = scale
+        self.displayID = displayID
         self.cropWindowContent = cropWindowContent
         self.colorSpaceName = colorSpaceName
         self.onStorageLimit = onStorageLimit
@@ -450,6 +458,7 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
                 let duration = min(ClipRecorder.limit,
                                    max(end - self.firstUptime, self.lastTime.seconds + frameDuration))
                 continuation.resume(returning: self.spool.session(duration: duration, scaleFactor: self.scale,
+                                                                 displayID: self.displayID,
                                                                  config: self.config, colorSpaceName: self.colorSpaceName))
             }
         }
@@ -464,15 +473,18 @@ final class ClipSession: Sendable {
     let frameTimes: [Double]
     let duration: TimeInterval
     let scaleFactor: CGFloat
+    let displayID: CGDirectDisplayID?
     let baseConfig: StyleConfig
     private let colorSpace: CGColorSpace
 
     init(spoolDirectory: URL, frameTimes: [Double], duration: TimeInterval,
-         scaleFactor: CGFloat, baseConfig: StyleConfig, colorSpaceName: CFString) {
+         scaleFactor: CGFloat, displayID: CGDirectDisplayID? = nil,
+         baseConfig: StyleConfig, colorSpaceName: CFString) {
         self.spoolDirectory = spoolDirectory
         self.frameTimes = frameTimes
         self.duration = duration
         self.scaleFactor = scaleFactor
+        self.displayID = displayID
         self.baseConfig = baseConfig
         colorSpace = CGColorSpace(name: colorSpaceName) ?? CGColorSpaceCreateDeviceRGB()
     }
@@ -598,9 +610,10 @@ final class RawClipSpool {
         return true
     }
 
-    func session(duration: TimeInterval, scaleFactor: CGFloat, config: StyleConfig, colorSpaceName: CFString) -> ClipSession {
+    func session(duration: TimeInterval, scaleFactor: CGFloat, displayID: CGDirectDisplayID? = nil,
+                 config: StyleConfig, colorSpaceName: CFString) -> ClipSession {
         ClipSession(spoolDirectory: directory, frameTimes: frameTimes, duration: duration, scaleFactor: scaleFactor,
-                    baseConfig: config, colorSpaceName: colorSpaceName)
+                    displayID: displayID, baseConfig: config, colorSpaceName: colorSpaceName)
     }
 
     func releaseBuffers() {

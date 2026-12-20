@@ -407,6 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     else { saved ? "Clip Saved" : "Clip Ready" }
         let status = String(format: "%@ • %.1f s (%@)", label, clip.duration, clip.format.rawValue.uppercased())
         toast.show(
+            displayID: session?.displayID,
             pngData: clip.pngData, width: clip.pixelWidth, height: clip.pixelHeight,
             statusText: status, currentTheme: snapshot.theme, cleanEnabled: snapshot.stripPostUI,
             sendLabel: config.pasteTargetName.isEmpty ? "Paste" : "Send → \(config.pasteTargetName)",
@@ -417,6 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let session, theme != snapshot.theme else { return }
                     var next = snapshot
                     next.theme = theme
+                    next.wallpaper = theme.usesWallpaper ? .current(displayID: session.displayID) : nil
                     self?.reexportClip(session, replacing: url, config: next, trim: trim)
                 },
                 onToggleClean: { [weak self] in
@@ -524,10 +526,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             config.lastRegionRect = rect
             config.lastRegionScale = scale
         }
-        let snapshot = config.snapshot()
+        let captureConfig = config.snapshot()
         let t0 = DispatchTime.now().uptimeNanoseconds
 
-        if snapshot.playSound {
+        if captureConfig.playSound {
             SoundEffects.playShutter()
         }
 
@@ -543,8 +545,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let captureStart = DispatchTime.now().uptimeNanoseconds
                 let shot = try await CaptureEngine.capture(
                     target: target,
-                    includeCursor: snapshot.includeCursor
+                    includeCursor: captureConfig.includeCursor
                 )
+                let snapshot = shot.resolveWallpaper(in: captureConfig)
                 Self.captureLog.debug("captureMs=\(Self.elapsedMilliseconds(since: captureStart), privacy: .public)")
 
                 let visionWarm = PostCleaner.isWarm
@@ -823,6 +826,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     ) {
         let sendLabel = config.pasteTargetName.isEmpty ? "Paste" : "Send → \(config.pasteTargetName)"
         toast.show(
+            displayID: lastShot?.displayID,
             pngData: styled.pngData,
             width: styled.pixelWidth,
             height: styled.pixelHeight,
@@ -945,7 +949,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let cleanState = self.lastCleanEnabled
                     let target = self.lastCaptureTarget
                     let trimState = self.lastCaptureTrimEnabled
-                    var mutableEditConfig = self.config.snapshot()
+                    var mutableEditConfig = shot.resolveWallpaper(in: self.config.snapshot())
                     mutableEditConfig.stripPostUI = false
                     mutableEditConfig.autoTrimMargins = false
                     let editConfig = mutableEditConfig
@@ -956,12 +960,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         ? PostCleaner.cleanPost(from: trimmedImage, scaleFactor: shot.scaleFactor)
                         : trimmedImage
                     let scale = shot.scaleFactor
+                    let displayID = shot.displayID
                     self.toast.dismiss()
                     self.editor.open(
                         image: baseImage,
                         onDone: { [weak self] annotatedImage in
                             guard let self else { return }
-                            let editedShot = CapturedShot(image: annotatedImage, scaleFactor: scale)
+                            let editedShot = CapturedShot(image: annotatedImage, scaleFactor: scale, displayID: displayID)
                             guard self.captureID == editorCaptureID else {
                                 // A newer capture replaced the UI, but the user committed this redaction/edit
                                 // for the prior capture: overwrite if saving is still enabled or A already has a file/save.
@@ -1032,7 +1037,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func rerenderLastShot(isAutomatic: Bool = false, overrideSnapshot: StyleConfig? = nil) {
         guard let shot = lastShot, let session = saveSession, session.captureID == captureID else { return }
-        let baseSnapshot = overrideSnapshot ?? config.snapshot()
+        let baseSnapshot = overrideSnapshot ?? shot.resolveWallpaper(in: config.snapshot())
         let cleanEnabled = lastCleanEnabled
         let visionWarm = PostCleaner.isWarm
         var mutableSnapshot = baseSnapshot

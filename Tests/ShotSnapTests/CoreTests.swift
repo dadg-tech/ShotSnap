@@ -105,6 +105,62 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(clamped, bounds1x)
     }
 
+    func testWallpaperVariantMatchesAppearanceAndDisplayOrientation() {
+        let assets = ["light", "dark"].flatMap { appearance in
+            ["landscape", "portrait"].map { orientation in
+                DesktopWallpaper.Asset(
+                    id: "\(appearance)-\(orientation)", subcategories: ["group"],
+                    variant: ["appearance": appearance, "orientation": orientation]
+                )
+            }
+        }
+        var wallpaper = DesktopWallpaper()
+        XCTAssertEqual(wallpaper.variantID(for: "group", mode: "automatic", assets: assets), "light-landscape")
+        wallpaper.dark = true
+        XCTAssertEqual(wallpaper.variantID(for: "group", mode: "automatic", assets: assets), "dark-landscape")
+        wallpaper.portrait = true
+        XCTAssertEqual(wallpaper.variantID(for: "group", mode: nil, assets: assets), "dark-portrait")
+        XCTAssertEqual(wallpaper.variantID(for: "group", mode: "light", assets: assets), "light-portrait")
+        XCTAssertEqual(wallpaper.variantID(for: "standalone", mode: nil, assets: assets), "standalone")
+    }
+
+    func testWallpaperBlurOnlyAffectsBackground() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let stripes = try makeImage(width: 192, height: 192) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            for x in stride(from: 0, to: 192, by: 16) {
+                context.fill(CGRect(x: x, y: 0, width: 8, height: 192))
+            }
+        }
+        let destination = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, stripes, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        let shot = try XCTUnwrap(stripes.cropping(to: CGRect(x: 0, y: 0, width: 48, height: 48)))
+        func render(_ theme: BackgroundTheme, wallpaper: URL?) throws -> CGImage {
+            var config = styleConfig
+            config.theme = theme
+            config.padding = .spacious
+            config.wallpaper = wallpaper.map { DesktopWallpaper(file: $0) }
+            let result = try XCTUnwrap(ImageStyler.styleAndEncode(image: shot, scaleFactor: 1, config: config))
+            let source = try XCTUnwrap(CGImageSourceCreateWithData(result.data as CFData, nil))
+            return try XCTUnwrap(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        }
+        let plain = try render(.wallpaper, wallpaper: url)
+        let blurred = try render(.blurredWallpaper, wallpaper: url)
+        let center = CGRect(x: 80, y: 80, width: 32, height: 32)
+        XCTAssertEqual(try pixels(in: center, of: plain), try pixels(in: center, of: blurred))
+        let edge = CGRect(x: 32, y: 4, width: 32, height: 1)
+        func contrast(_ image: CGImage) throws -> Int {
+            let data = try pixels(in: edge, of: image)
+            return abs(Int(data[4 * 4]) - Int(data[12 * 4]))
+        }
+        XCTAssertGreaterThan(try contrast(plain), 200)
+        XCTAssertLessThan(try contrast(blurred), 30)
+        XCTAssertEqual(try pixels(in: edge, of: render(.wallpaper, wallpaper: nil)),
+                       try pixels(in: edge, of: render(.graphite, wallpaper: nil)))
+    }
+
     func testStyleAndEncodePreservesCrispOnePixelLinesWhenCenteredWithOddDelta() throws {
         // 120x91 into 1:1 produces a 120x120 canvas (vertical delta = 29, odd).
         // Without integer-aligned innerOrigin, 1px horizontal lines smear across two rows.
