@@ -69,6 +69,7 @@ final class GlassButton: NSView {
             updateAppearance()
         }
     }
+    private let symbolSize: CGFloat
     var fontSize: CGFloat = 11.5
     var cornerRadius: CGFloat = 8
     var onClick: (() -> Void)?
@@ -86,12 +87,14 @@ final class GlassButton: NSView {
         symbolName: String? = nil,
         style: Style = .secondary,
         fontSize: CGFloat = 11.5,
+        symbolSize: CGFloat? = nil,
         cornerRadius: CGFloat = 8
     ) {
         self.title = title
         self.symbolName = symbolName
         self.style = style
         self.fontSize = fontSize
+        self.symbolSize = symbolSize ?? (fontSize + 1)
         self.cornerRadius = cornerRadius
         super.init(frame: frame)
 
@@ -118,7 +121,7 @@ final class GlassButton: NSView {
         super.layout()
         // Center the visible group as a unit, including icon-only states such
         // as OCR progress. Control the icon box independently of symbol bearings.
-        let side = iconView.isHidden ? 0 : max(0, min(bounds.height - 6, ceil(fontSize + 3)))
+        let side = iconView.isHidden ? 0 : max(0, min(bounds.height - 6, ceil(symbolSize + 2)))
         let gap: CGFloat = titleLabel.isHidden || iconView.isHidden ? 0 : 5
         let label = titleLabel.attributedStringValue.size()
         let width = titleLabel.isHidden ? 0 : max(0, min(ceil(label.width), bounds.width - 10 - side - gap))
@@ -130,6 +133,8 @@ final class GlassButton: NSView {
         titleLabel.frame = NSRect(x: left + side + gap - 4, y: (bounds.height - height) / 2,
                                   width: width + 8, height: height)
     }
+
+    override var mouseDownCanMoveWindow: Bool { false }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         super.hitTest(point) == nil ? nil : self
@@ -160,7 +165,7 @@ final class GlassButton: NSView {
         titleLabel.isHidden = title.isEmpty
 
         if let symbolName {
-            let cfg = NSImage.SymbolConfiguration(pointSize: fontSize + 1, weight: weight)
+            let cfg = NSImage.SymbolConfiguration(pointSize: symbolSize, weight: weight)
             iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
                 .withSymbolConfiguration(cfg)
             iconView.isHidden = iconView.image == nil

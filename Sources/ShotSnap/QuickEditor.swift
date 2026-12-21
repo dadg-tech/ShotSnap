@@ -217,12 +217,12 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
             let text = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)])
             let width = max(width, ceil(text.width) + (symbol == nil ? 12 : 32))
             let button = GlassButton(frame: NSRect(x: 0, y: 0, width: width, height: toolbarH),
-                                     title: title, symbolName: symbol, style: style, fontSize: fontSize)
+                                     title: title, symbolName: symbol, style: style, fontSize: fontSize, symbolSize: 14)
             button.widthAnchor.constraint(equalToConstant: width).isActive = true
             button.heightAnchor.constraint(equalToConstant: toolbarH).isActive = true
             button.toolTip = hint
             button.setAccessibilityRole(.button)
-            button.setAccessibilityLabel(title)
+            button.setAccessibilityLabel(title.isEmpty ? hint : title)
             return button
         }
 
@@ -231,7 +231,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
                                       hint: localized("Протяните для пикселизации. Прокрутка меняет размер блока.", "Drag to pixelate; scroll to change block size"), style: .activeTint(.systemTeal))),
             (.arrow, toolbarButton(localized("Стрелка", "Arrow"), symbol: "arrow.up.right", width: 66,
                                    hint: localized("Протяните от начала стрелки к острию", "Drag from tail to tip to draw an arrow"))),
-            (.rect, toolbarButton(localized("Рамка", "Rect"), symbol: "rectangle", width: 59,
+            (.rect, toolbarButton(localized("Рамка", "Rectangle"), symbol: "rectangle", width: 59,
                                   hint: localized("Протяните для создания рамки", "Drag to draw an outline rectangle"))),
             (.crop, toolbarButton(localized("Кадрировать", "Crop"), symbol: "crop", width: 62,
                                   hint: localized("Выберите область, которую хотите оставить", "Drag to select the area to keep when you click Done")))
@@ -572,6 +572,8 @@ private final class EditorSwatchView: NSView {
         isHovered = false
         updateRing()
     }
+
+    override var mouseDownCanMoveWindow: Bool { false }
 
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)

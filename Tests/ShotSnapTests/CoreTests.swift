@@ -785,8 +785,8 @@ final class CoreTests: XCTestCase {
                 context.fill(CGRect(x: x, y: 0, width: 1, height: 320))
             }
         }
-        func buttons(in view: NSView) -> [GlassButton] {
-            view.subviews.compactMap { $0 as? GlassButton } + view.subviews.flatMap { buttons(in: $0) }
+        func descendants(_ view: NSView) -> [NSView] {
+            view.subviews + view.subviews.flatMap { descendants($0) }
         }
         for symbol in ["checkerboard.rectangle", "arrow.up.right", "rectangle", "crop"] {
             let editor = QuickEditorController()
@@ -796,7 +796,22 @@ final class CoreTests: XCTestCase {
             defer { if panel.isVisible { panel.close() } }
             let root = try XCTUnwrap(panel.contentView)
             root.layoutSubtreeIfNeeded()
-            let controls = buttons(in: root)
+            let views = descendants(root)
+            let controls = views.compactMap { $0 as? GlassButton }
+            let swatches = views.filter { $0.bounds.size == CGSize(width: 22, height: 22) && $0.toolTip != nil }
+            XCTAssertEqual(swatches.count, 4)
+            XCTAssertTrue(panel.isMovableByWindowBackground)
+            for control in (controls as [NSView]) + swatches {
+                let center = control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: root)
+                let hit = try XCTUnwrap(root.hitTest(center))
+                XCTAssertTrue(hit === control)
+                XCTAssertFalse(hit.mouseDownCanMoveWindow)
+            }
+            for control in controls where control.symbolName != nil {
+                let icon = try XCTUnwrap(control.subviews.compactMap { $0 as? NSImageView }.first)
+                XCTAssertNotNil(icon.image)
+                XCTAssertEqual(icon.frame.size, CGSize(width: 16, height: 16))
+            }
             func press(_ symbol: String) throws {
                 let button = try XCTUnwrap(controls.first { $0.symbolName == symbol })
                 XCTAssertTrue(button.accessibilityPerformPress(), symbol)
