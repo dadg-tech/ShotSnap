@@ -8,11 +8,21 @@ private struct MenuSwitch: View {
     @ObservedObject var model: SettingsModel
 
     var body: some View {
-        Toggle(action.rawValue, isOn: model.binding(action.setting))
+        let enabled = model.binding(action.setting)
+        Toggle(action.rawValue, isOn: enabled)
             .toggleStyle(.switch)
             .labelsHidden()
-            .controlSize(.small)
+            .controlSize(.mini)
+            .tint(Color(nsColor: .controlAccentColor))
             .environment(\.appearsActive, true)
+            .fixedSize()
+            .background {
+                // In non-key menu windows AppKit can desaturate even an
+                // active SwiftUI switch. Keep the native thumb and tracking.
+                if enabled.wrappedValue {
+                    Capsule().fill(Color(nsColor: .controlAccentColor)).padding(0.5)
+                }
+            }
             .accessibilityLabel(action.rawValue)
     }
 }
