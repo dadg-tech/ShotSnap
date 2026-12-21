@@ -44,6 +44,25 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testPreviewSnapshotDoesNotFlattenTheMaterial() throws {
+        let preview = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 120, height: 60))
+        preview.configurePreviewMaterial()
+        XCTAssertEqual(preview.material, .popover)
+        XCTAssertEqual(preview.blendingMode, .behindWindow)
+        preview.layer?.backgroundColor = NSColor.gray.cgColor
+        let button = NSView(frame: NSRect(x: 10, y: 10, width: 20, height: 10))
+        button.wantsLayer = true
+        button.layer?.backgroundColor = NSColor.red.cgColor
+        preview.addSubview(button)
+        let well = CGRect(x: 10, y: 30, width: 80, height: 20)
+        let controls = try XCTUnwrap(preview.transitionControls(excluding: well))
+        let pixels = NSBitmapImageRep(cgImage: controls)
+        XCTAssertEqual(pixels.colorAt(x: 16, y: 60 - 14)?.alphaComponent, 1)
+        XCTAssertEqual(pixels.colorAt(x: 80, y: 60 - 14)?.alphaComponent, 0)
+        XCTAssertEqual(pixels.colorAt(x: 16, y: 60 - 38)?.alphaComponent, 0)
+    }
+
+    @MainActor
     func testRecordingPanelAndExportSharePreviewStyle() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
         let app = NSApplication.shared

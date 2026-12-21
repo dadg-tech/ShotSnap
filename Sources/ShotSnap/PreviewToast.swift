@@ -657,6 +657,18 @@ private final class PassiveImageView: NSImageView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+extension NSVisualEffectView {
+    func configurePreviewMaterial() {
+        material = .popover
+        blendingMode = .behindWindow
+        state = .active
+        wantsLayer = true
+        layer?.cornerRadius = 16
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+    }
+}
+
 private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
     private var pngData: Data
     private var previewImage: NSImage?
@@ -783,13 +795,7 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
     required init?(coder: NSCoder) { fatalError() }
 
     private func setupUI() {
-        material = .popover
-        blendingMode = .behindWindow
-        state = .active
-        wantsLayer = true
-        layer?.cornerRadius = 16
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
+        configurePreviewMaterial()
 
         let inset: CGFloat = 14
         let h = bounds.height

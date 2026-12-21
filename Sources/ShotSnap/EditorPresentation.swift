@@ -51,7 +51,23 @@ extension NSView {
         context.addRect(bounds)
         context.addRect(hole)
         context.clip(using: .evenOdd)
-        layer.render(in: context)
+        if self is NSVisualEffectView {
+            // Rendering the whole effect view flattens its backdrop to opaque
+            // grey. Keep only its controls and let AppKit composite the glass.
+            for view in subviews where !view.isHidden && view.alphaValue > 0 {
+                guard let child = view.layer else { continue }
+                context.saveGState()
+                context.translateBy(x: view.frame.minX, y: view.frame.minY)
+                if view.isFlipped {
+                    context.translateBy(x: 0, y: view.bounds.height)
+                    context.scaleBy(x: 1, y: -1)
+                }
+                child.render(in: context)
+                context.restoreGState()
+            }
+        } else {
+            layer.render(in: context)
+        }
         return context.makeImage()
     }
 }
@@ -168,6 +184,7 @@ class EditorPanel: NSPanel {
 /// Only the window outline and the shared image change size. Fixed-scale
 /// controls are revealed by the moving edges of the window in both directions.
 private final class EditorOverlay: NSPanel {
+    private let glass = NSVisualEffectView()
     private let card = CALayer()
     private let clip = CALayer()
     private let header = CALayer()
@@ -186,9 +203,14 @@ private final class EditorOverlay: NSPanel {
         animationBehavior = .none
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        glass.configurePreviewMaterial()
+        contentView?.addSubview(glass)
+        let surface = NSView(frame: .zero)
+        surface.autoresizingMask = [.width, .height]
         let root = CALayer()
-        contentView?.layer = root
-        contentView?.wantsLayer = true
+        surface.layer = root
+        surface.wantsLayer = true
+        contentView?.addSubview(surface)
         card.shadowOpacity = 0.32
         card.shadowRadius = 12
         card.shadowOffset = CGSize(width: 0, height: -4)
@@ -215,9 +237,22 @@ private final class EditorOverlay: NSPanel {
         let compact = anchor.compact
         let area = expanded.union(compact).insetBy(dx: -24, dy: -24)
         setFrame(area, display: false)
+        // The window server needs time to establish behind-window blur.
+        // Keep the actual material underneath the moving surface, at the
+        // preview's final size. Only the solid fill above it fades away.
+        glass.frame = compact.offsetBy(dx: -area.minX, dy: -area.minY)
+        let displaced = !expanded.contains(compact)
+        glass.alphaValue = displaced && closing ? 0 : 1
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        card.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        let solid = NSColor.windowBackgroundColor.cgColor
+        let clear = NSColor.windowBackgroundColor.withAlphaComponent(0).cgColor
+        card.backgroundColor = closing ? clear : solid
+        let fill = CAKeyframeAnimation(keyPath: "backgroundColor")
+        fill.values = closing ? [solid, solid, clear, clear] : [clear, solid, solid]
+        fill.keyTimes = closing ? [0, 0.52, 0.92, 1] : [0, 0.31, 1]
+        fill.duration = duration
+        card.add(fill, forKey: "material")
         picture.contents = image
 
         func move(_ layer: CALayer, _ small: CGRect, _ large: CGRect, fade: (Float, Float)? = nil) {
@@ -273,6 +308,15 @@ private final class EditorOverlay: NSPanel {
              EditorAnchor.fittedImage(image, in: destination))
         orderFrontRegardless()
         CATransaction.commit()
+        if displaced {
+            // Don't leave a separate patch of glass on the desktop when the
+            // user moved the editor, or the canvas is shorter than the toast.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = duration * (closing ? 0.9 : 0.3)
+                context.timingFunction = CAMediaTimingFunction(name: closing ? .easeIn : .easeOut)
+                glass.animator().alphaValue = closing ? 1 : 0
+            }
+        }
     }
 
     func clear() {
