@@ -226,15 +226,8 @@ final class SettingsTests: XCTestCase {
         try verifyCenter(panel)
         let root = try XCTUnwrap(panel.contentView)
         root.layoutSubtreeIfNeeded()
-        func find(_ view: NSView, _ symbol: String) -> GlassButton? {
-            if let button = view as? GlassButton, button.symbolName == symbol { return button }
-            for child in view.subviews {
-                if let button = find(child, symbol) { return button }
-            }
-            return nil
-        }
-        let undo = try XCTUnwrap(find(root, "arrow.uturn.backward"))
-        let redo = try XCTUnwrap(find(root, "arrow.uturn.forward"))
+        let undo = try XCTUnwrap(panel.toolbar?.items.first { $0.itemIdentifier == .markupUndo })
+        let redo = try XCTUnwrap(panel.toolbar?.items.first { $0.itemIdentifier == .markupRedo })
         let start = CGPoint(x: root.bounds.midX - 30, y: root.bounds.midY - 32)
         let end = CGPoint(x: start.x + 60, y: start.y + 45)
         for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)] {

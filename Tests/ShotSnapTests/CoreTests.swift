@@ -788,7 +788,8 @@ final class CoreTests: XCTestCase {
         func descendants(_ view: NSView) -> [NSView] {
             view.subviews + view.subviews.flatMap { descendants($0) }
         }
-        for symbol in ["checkerboard.rectangle", "arrow.up.right", "rectangle", "crop"] {
+        for tool in AnnotationTool.allCases {
+            let symbol = tool.symbol
             let editor = QuickEditorController()
             var output: CGImage?
             editor.open(image: image, onDone: { output = $0 }, onCancel: {})
@@ -796,27 +797,37 @@ final class CoreTests: XCTestCase {
             defer { if panel.isVisible { panel.close() } }
             let root = try XCTUnwrap(panel.contentView)
             root.layoutSubtreeIfNeeded()
-            let views = descendants(root)
-            let controls = views.compactMap { $0 as? GlassButton }
-            let swatches = views.filter { $0.bounds.size == CGSize(width: 22, height: 22) && $0.toolTip != nil }
-            XCTAssertEqual(swatches.count, 4)
+            let toolbar = try XCTUnwrap(panel.toolbar)
+            let chrome = try XCTUnwrap(root.superview)
+            chrome.layoutSubtreeIfNeeded()
+            func item(_ id: NSToolbarItem.Identifier) throws -> NSToolbarItem {
+                try XCTUnwrap(toolbar.visibleItems?.first { $0.itemIdentifier == id })
+            }
+            func press(_ item: NSToolbarItem) throws {
+                XCTAssertTrue(item.isEnabled)
+                XCTAssertTrue(app.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+            }
+            let tools = try XCTUnwrap(try item(.markupTools) as? NSToolbarItemGroup)
+            let colors = try XCTUnwrap(try item(.markupColors) as? NSToolbarItemGroup)
+            XCTAssertEqual(tools.subitems.count, 4)
+            XCTAssertEqual(colors.subitems.count, 4)
+            for subitem in tools.subitems + colors.subitems {
+                XCTAssertNotNil(subitem.image)
+                XCTAssertNotNil(subitem.toolTip)
+            }
             XCTAssertTrue(panel.isMovableByWindowBackground)
-            for control in (controls as [NSView]) + swatches {
-                let center = control.convert(NSPoint(x: control.bounds.midX, y: control.bounds.midY), to: root)
-                let hit = try XCTUnwrap(root.hitTest(center))
-                XCTAssertTrue(hit === control)
-                XCTAssertFalse(hit.mouseDownCanMoveWindow)
+            let controls = descendants(chrome).compactMap { $0 as? NSControl }.filter {
+                !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty && !$0.isDescendant(of: root)
             }
-            for control in controls where control.symbolName != nil {
-                let icon = try XCTUnwrap(control.subviews.compactMap { $0 as? NSImageView }.first)
-                XCTAssertNotNil(icon.image)
-                XCTAssertEqual(icon.frame.size, CGSize(width: 16, height: 16))
+            XCTAssertGreaterThanOrEqual(controls.count, 6)
+            for control in controls where control is NSButton || control is NSSegmentedControl {
+                XCTAssertFalse(control.mouseDownCanMoveWindow)
             }
-            func press(_ symbol: String) throws {
-                let button = try XCTUnwrap(controls.first { $0.symbolName == symbol })
-                XCTAssertTrue(button.accessibilityPerformPress(), symbol)
-            }
-            try press(symbol)
+            colors.selectedIndex = 1
+            try press(colors)
+            XCTAssertEqual(tools.selectedIndex, AnnotationTool.arrow.rawValue)
+            tools.selectedIndex = tool.rawValue
+            try press(tools)
             let frame = panel.frame
             let start = CGPoint(x: root.bounds.midX - 36, y: root.bounds.midY - 48)
             let end = CGPoint(x: root.bounds.midX + 36, y: root.bounds.midY + 12)
@@ -830,9 +841,9 @@ final class CoreTests: XCTestCase {
                 panel.sendEvent(event)
                 XCTAssertEqual(panel.frame, frame, symbol)
             }
-            try press("arrow.uturn.backward")
-            try press("arrow.uturn.forward")
-            try press("checkmark")
+            try press(item(.markupUndo))
+            try press(item(.markupRedo))
+            try press(item(.markupDone))
             let result = try XCTUnwrap(output)
             if symbol == "crop" {
                 XCTAssertLessThan(result.width, image.width)
