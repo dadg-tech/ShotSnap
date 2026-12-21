@@ -435,7 +435,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recordingHUD.dismiss()
         let failed = delivery.failed || (snapshot.saveToDisk && savedURL == nil)
         guard snapshot.showPreview || snapshot.needsPersistentPreview || failed else { return }
-        showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: nil,
+        showClipPreview(clip, at: url, saved: savedURL != nil, config: clip.session?.baseConfig ?? snapshot, trim: nil,
                         storageLimited: storageLimited, copied: delivery.count != nil,
                         notice: snapshot.saveToDisk && savedURL == nil ? "Не удалось сохранить" : delivery.notice, persistent: failed)
     }
@@ -665,15 +665,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 session.savedRenderGen = gen
                             }
                         }
-                        if let self, self.lastShot != nil,
-                           self.currentSavedURL != nil, self.captureID == session.captureID,
+                        if let self, self.lastShot != nil, self.captureID == session.captureID,
                            self.renderGeneration == gen, self.publishedRenderGeneration == gen {
+                            if savedURL == nil { session.persistent = true }
                             self.presentPreviewToast(
                                 styled: styled,
-                                statusText: "Сохранено • \(self.lastCaptureStatusText)",
+                                statusText: savedURL == nil ? "Не удалось сохранить" : "Сохранено • \(self.lastCaptureStatusText)",
                                 theme: snapshot.theme,
                                 cleanEnabled: canCleanNow,
-                                hasSavedFile: true
+                                hasSavedFile: savedURL != nil
                             )
                         }
                         return savedURL
@@ -736,15 +736,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func canUpdateClipboard(_ session: CaptureSaveSession, generation: Int) -> Bool {
-        session === saveSession && session.autoCopy && !shouldDeferAutomaticRerender && (session.cleanupEnabled) &&
+    private func canUpdateClipboard(_ session: CaptureSaveSession, generation: Int, automatic: Bool = true) -> Bool {
+        session === saveSession && session.autoCopy &&
+            (!automatic || (!shouldDeferAutomaticRerender && session.cleanupEnabled)) &&
             session.clipboard.owns(generation, currentCount: NSPasteboard.general.changeCount)
     }
 
     private func replaceDismissedClipboard(
-        _ styled: ImageStyler.StyledResult, session: CaptureSaveSession, generation: Int
+        _ styled: ImageStyler.StyledResult, session: CaptureSaveSession, generation: Int, automatic: Bool = true
     ) {
-        guard canUpdateClipboard(session, generation: generation) else { return }
+        guard canUpdateClipboard(session, generation: generation, automatic: automatic) else { return }
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))
@@ -1083,7 +1084,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let cleanEnabled = lastCleanEnabled
         let visionWarm = PostCleaner.isWarm
         var mutableSnapshot = baseSnapshot
-        mutableSnapshot.stripPostUI = cleanEnabled && visionWarm
+        // A confirmed edit must use the full draft, including cleanup, on the
+        // first render. Only the initial capture may use a provisional image.
+        mutableSnapshot.stripPostUI = cleanEnabled
         mutableSnapshot.autoTrimMargins = isAutomatic ? baseSnapshot.autoTrimMargins : lastCaptureTrimEnabled
         let snapshot = mutableSnapshot
 
@@ -1133,17 +1136,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let ms = Self.elapsedMilliseconds(since: t0)
             Self.captureLog.debug("styleMs=\(ms, privacy: .public) visionWarm=\(visionWarm ? 1 : 0, privacy: .public)")
             guard let self, let styled else { return }
-            // Register only after the provisional render finishes, so even an immediate
-            // callback cannot overtake its clipboard write.
-            if cleanEnabled && !visionWarm {
-                self.cleanWhenVisionIsReady(
-                    shot: shot, snapshot: snapshot, session: session, generation: gen, saveGen: saveGen
-                )
-            }
             guard self.captureID == myCaptureID, self.renderGeneration == gen, self.lastShot != nil else {
-                if isAutomatic {
-                    self.replaceDismissedClipboard(styled, session: session, generation: gen)
-                }
+                self.replaceDismissedClipboard(styled, session: session, generation: gen, automatic: isAutomatic)
                 return
             }
             if isAutomatic && self.shouldDeferAutomaticRerender {
@@ -1164,8 +1158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             self.lastStyleConfig = snapshot
             let pb = NSPasteboard.general
-            let shouldCopy = snapshot.autoCopy && session.clipboard.owns(gen, currentCount: pb.changeCount)
-                && (!isAutomatic || self.canUpdateClipboard(session, generation: gen))
+            let shouldCopy = self.canUpdateClipboard(session, generation: gen, automatic: isAutomatic)
             if shouldCopy {
                 pb.clearContents()
                 pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))

@@ -114,6 +114,7 @@ final class PreviewToast {
         )
         p.appearance = NSAppearance(named: .darkAqua)
         p.level = .floating
+        p.hidesOnDeactivate = false
         p.isOpaque = false
         p.backgroundColor = .clear
         p.hasShadow = true
