@@ -168,10 +168,10 @@ private struct DefaultAppearance: View {
     @StateObject private var appearance: AppearanceModel
 
     init(config: ConfigStore) {
-        _appearance = StateObject(wrappedValue: AppearanceModel(style: config.snapshot(), source: .sample) { style in
-            config.applyAppearance(style)
-            config.autoTrimMargins = style.autoTrimMargins
-            config.stripPostUI = style.stripPostUI
+        _appearance = StateObject(wrappedValue: AppearanceModel(style: config.snapshot(), source: .sample) { style, old in
+            config.applyAppearance(style, replacing: old)
+            if old.autoTrimMargins != style.autoTrimMargins { config.autoTrimMargins = style.autoTrimMargins }
+            if old.stripPostUI != style.stripPostUI { config.stripPostUI = style.stripPostUI }
         })
     }
 

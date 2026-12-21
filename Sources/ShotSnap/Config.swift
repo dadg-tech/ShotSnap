@@ -351,14 +351,16 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Key.autoCopy) }
     }
 
-    func applyAppearance(_ style: StyleConfig) {
-        theme = style.theme
-        padding = style.padding
-        aspectRatio = style.aspectRatio
-        cornerRadius = style.cornerRadius
-        defaults.set(style.customColor.hex, forKey: Key.customColor)
-        defaults.set(style.alignment.rawValue, forKey: Key.alignment)
-        defaults.set(style.shadowPercent, forKey: Key.shadowPercent)
+    func applyAppearance(_ style: StyleConfig, replacing old: StyleConfig? = nil) {
+        if old?.theme != style.theme { theme = style.theme }
+        if old?.padding != style.padding { padding = style.padding }
+        if old?.aspectRatio != style.aspectRatio { aspectRatio = style.aspectRatio }
+        if old?.cornerRadius != style.cornerRadius { cornerRadius = style.cornerRadius }
+        if old?.customColor != style.customColor { defaults.set(style.customColor.hex, forKey: Key.customColor) }
+        if old?.alignment != style.alignment { defaults.set(style.alignment.rawValue, forKey: Key.alignment) }
+        if old == nil || old?.shadowPercent != style.shadowPercent {
+            defaults.set(style.shadowPercent, forKey: Key.shadowPercent)
+        }
     }
 
     var customKeyTitle: String {

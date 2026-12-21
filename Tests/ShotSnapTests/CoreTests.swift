@@ -1345,6 +1345,73 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testPreviewUpdatesDuringEditsAndUsesLatestValue() async throws {
+        let raw = try makeImage(width: 2400, height: 1200)
+        let source = AppearanceSource.shot(CapturedShot(image: raw, scaleFactor: 2, displayID: nil))
+        let model = AppearanceModel(style: styleConfig, source: source, wallpapers: WallpaperPreviews(source: .init()))
+        var updates = 0
+        model.onFrame = { _ in updates += 1 }
+        // A burst of changes before the first render should produce just the latest value.
+        for _ in 0..<20 {
+            model.style.padding = .compact
+            model.style.padding = .balanced
+        }
+        for _ in 0..<100 where model.output.image == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let first = try XCTUnwrap(model.output.image)
+        XCTAssertEqual(first.width, 720 + 2 * 29)
+        XCTAssertEqual(updates, 1)
+        for value in 1...30 {
+            model.style.cornerRadius = CGFloat(value)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertGreaterThan(updates, 1, "Dragging a slider should not defer every frame until release")
+        model.style.padding = .none
+        for _ in 0..<100 where model.output.image?.width != 720 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.output.image?.width, 720)
+        XCTAssertEqual(ImageStyler.render(image: raw, scaleFactor: 2, config: model.style)?.width, 2400)
+    }
+
+    @MainActor
+    func testInteractiveRenderingCost() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_BENCHMARK_PREVIEW"] == "1")
+        let image = try makeImage(width: 3840, height: 2160) { ctx in
+            ctx.setFillColor(gray: 0.25, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 1920, height: 2160))
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: file)
+        let source = DesktopWallpaper(file: file)
+        let previews = WallpaperPreviews(source: source)
+        XCTAssertNotNil(previews.plain)
+        XCTAssertNotNil(previews.blurred)
+        let shot = CapturedShot(image: image, scaleFactor: 2, displayID: nil)
+        let renderer = PreviewRenderer(source: .shot(shot))
+        var style = styleConfig
+        style.padding = .balanced
+        for theme in [BackgroundTheme.iris, .blurredWallpaper] {
+            style.theme = theme
+            style.wallpaper = theme.usesWallpaper ? source : nil
+            for interactive in [false, true] {
+                var samples: [Double] = []
+                for i in 0...20 {
+                    style.cornerRadius = CGFloat(i * 3)
+                    style.shadowPercent = i * 5
+                    let start = CFAbsoluteTimeGetCurrent()
+                    let result = interactive
+                        ? await renderer.render(style, wallpaper: previews[theme])
+                        : ImageStyler.render(image: image, scaleFactor: 2, config: style)
+                    let elapsed = 1000 * (CFAbsoluteTimeGetCurrent() - start)
+                    XCTAssertNotNil(result)
+                    if i > 0 { samples.append(elapsed) }
+                }
+                samples.sort()
+                print("Preview 4K \(theme) interactive=\(interactive) median=\(samples[10]) ms p95=\(samples[18]) ms")
+            }
+        }
+    }
+
     private var styleConfig: StyleConfig {
         StyleConfig(
             theme: .light, padding: .none, aspectRatio: .auto, cornerRadius: 0,

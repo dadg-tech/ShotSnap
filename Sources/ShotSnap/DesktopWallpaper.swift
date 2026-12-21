@@ -21,7 +21,7 @@ struct DesktopWallpaper: Sendable {
             file: NSWorkspace.shared.desktopImageURL(for: screen),
             useSystemSelection: true,
             displayUUID: uuid.map { CFUUIDCreateString(nil, $0) as String },
-            dark: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
+            dark: NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
             portrait: screen.frame.height > screen.frame.width
         )
     }

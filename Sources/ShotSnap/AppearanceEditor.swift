@@ -15,22 +15,20 @@ enum AppearanceSource: Sendable {
         }
     }
 
-    func render(_ style: StyleConfig) -> CGImage? {
+    func prepare(_ style: StyleConfig) -> (image: CGImage, scale: CGFloat)? {
         switch self {
         case .shot(let shot):
-            return ImageStyler.render(image: shot.image, scaleFactor: shot.scaleFactor, config: style)
+            let scale = max(1, shot.scaleFactor)
+            return (ImageStyler.prepare(image: shot.image, scale: scale, config: style), scale)
         case .clip(let session, let time):
             guard let index = session.frameTimes.lastIndex(where: { $0 <= time }),
                   let first = try? session.frame(at: 0),
-                  let frame = index == 0 ? first : try? session.frame(at: index) else { return nil }
-            return ClipFrameCompositor(firstFrame: first, scaleFactor: session.scaleFactor, config: style)?
-                .renderFrame(frame)
+                  let frame = index == 0 ? first : try? session.frame(at: index),
+                  let crop = ClipFrameCompositor.crop(firstFrame: first, scaleFactor: session.scaleFactor, config: style),
+                  let image = frame.cropping(to: crop) else { return nil }
+            return (image, max(1, session.scaleFactor))
         case .sample:
-            guard let image = Self.sampleWindow else { return nil }
-            var preview = style
-            preview.stripPostUI = false
-            preview.autoTrimMargins = false
-            return ImageStyler.render(image: image, scaleFactor: 2, config: preview)
+            return Self.sampleWindow.map { ($0, 2) }
         }
     }
 
@@ -66,50 +64,132 @@ enum AppearanceSource: Sendable {
     }()
 }
 
-private actor PreviewRenderer {
-    func render(_ source: AppearanceSource, _ style: StyleConfig) -> CGImage? {
-        guard !Task.isCancelled else { return nil }
-        return source.render(style)
+struct WallpaperPreviews: Sendable {
+    let source: DesktopWallpaper
+    let plain: CGImage?
+    let blurred: CGImage?
+
+    init(source: DesktopWallpaper) {
+        self.source = source
+        plain = source.image(maxSize: 896, preview: true) ?? source.image(maxSize: 896)
+        blurred = plain.flatMap { ImageStyler.blurWallpaper($0) }
     }
+
+    subscript(theme: BackgroundTheme) -> CGImage? {
+        switch theme {
+        case .wallpaper: plain
+        case .blurredWallpaper: blurred
+        default: nil
+        }
+    }
+}
+
+/// Keep only one prepared frame per editor. Re-read clip frames and re-run
+/// margin detection / Vision only when the user changes the crop options.
+actor PreviewRenderer {
+    private let source: AppearanceSource
+    private var cached: (trim: Bool, strip: Bool, image: CGImage, scale: CGFloat)?
+
+    init(source: AppearanceSource) { self.source = source }
+
+    func render(_ style: StyleConfig, wallpaper: CGImage? = nil) -> CGImage? {
+        autoreleasepool {
+            guard !Task.isCancelled else { return nil }
+            if cached?.trim != style.autoTrimMargins || cached?.strip != style.stripPostUI {
+                guard let (image, scale) = source.prepare(style) else { return nil }
+                let fit = min(1, 720 / CGFloat(max(image.width, image.height)))
+                guard let reduced = Self.resized(image, by: fit) else { return nil }
+                cached = (style.autoTrimMargins, style.stripPostUI, reduced, scale * fit)
+            }
+            guard let cached else { return nil }
+            var preview = style
+            preview.wallpaper = nil  // Never access a file or decode a movie on a slider change.
+            if case .clip = source { preview.exportFormat = .jpeg } // Opaque white for transparent fields.
+            return ImageStyler.renderPrepared(cached.image, scale: cached.scale, config: preview,
+                                              wallpaperImage: wallpaper)
+        }
+    }
+
+    private static func resized(_ image: CGImage, by fit: CGFloat) -> CGImage? {
+        guard fit < 1 else { return image }
+        let width = max(1, Int((CGFloat(image.width) * fit).rounded()))
+        let height = max(1, Int((CGFloat(image.height) * fit).rounded()))
+        let space = image.colorSpace?.isWideGamutRGB == true ? CGColorSpace.displayP3 : CGColorSpace.sRGB
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: space)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+}
+
+@MainActor
+final class PreviewOutput: ObservableObject {
+    @Published var image: CGImage?
+    @Published var failed = false
 }
 
 @MainActor
 final class AppearanceModel: ObservableObject {
     let source: AppearanceSource
-    private let renderer = PreviewRenderer()
-    private var task: Task<Void, Never>?
-    private let onChange: ((StyleConfig) -> Void)?
-    @Published private(set) var image: NSImage?
-    @Published private(set) var failed = false
+    let output = PreviewOutput()
+    private let renderer: PreviewRenderer
+    private let wallpaper: DesktopWallpaper
+    @Published private(set) var wallpapers: WallpaperPreviews?
+    private var rendering = false
+    private var pending = false
+    private let onChange: ((StyleConfig, StyleConfig) -> Void)?
+    var onFrame: ((CGImage?) -> Void)?
     @Published var style: StyleConfig {
         didSet {
-            onChange?(style)
+            onChange?(style, oldValue)
             refresh()
         }
     }
 
-    init(style: StyleConfig, source: AppearanceSource, onChange: ((StyleConfig) -> Void)? = nil) {
+    init(style: StyleConfig, source: AppearanceSource, wallpapers: WallpaperPreviews? = nil,
+         onChange: ((StyleConfig, StyleConfig) -> Void)? = nil) {
         self.style = style
         self.source = source
+        self.renderer = PreviewRenderer(source: source)
         self.onChange = onChange
+        self.wallpaper = wallpapers?.source ?? style.wallpaper ?? .current(displayID: source.displayID)
+        self.wallpapers = wallpapers
+        if wallpapers == nil {
+            Task { [weak self, wallpaper] in
+                let images = await Task.detached(priority: .utility) { WallpaperPreviews(source: wallpaper) }.value
+                self?.wallpapers = images
+                if self?.style.theme.usesWallpaper == true { self?.refresh() }
+            }
+        }
         refresh()
     }
 
     var resolved: StyleConfig {
         var result = style
-        result.wallpaper = style.theme.usesWallpaper ? .current(displayID: source.displayID) : nil
+        result.wallpaper = style.theme.usesWallpaper ? wallpaper : nil
         return result
     }
 
+    /// Render continuously during a drag. While one frame is in flight, later
+    /// inputs replace the pending value instead of cancelling or queueing frames.
     private func refresh() {
-        task?.cancel()
-        task = Task { [weak self, source, renderer] in
-            do { try await Task.sleep(for: .milliseconds(40)) } catch { return }
-            guard let config = self?.resolved else { return }
-            let result = await renderer.render(source, config)
-            guard !Task.isCancelled else { return }
-            self?.image = result.map { NSImage(cgImage: $0, size: .zero) }
-            self?.failed = result == nil
+        pending = true
+        guard !rendering else { return }
+        rendering = true
+        Task { [weak self, renderer] in
+            while let self, self.pending {
+                self.pending = false
+                let config = self.style
+                if config.theme.usesWallpaper && self.wallpapers == nil { break }
+                let result = await renderer.render(config, wallpaper: self.wallpapers?[config.theme])
+                if self.style.theme != config.theme { continue }
+                self.output.image = result
+                if self.output.failed != (result == nil) { self.output.failed = result == nil }
+                self.onFrame?(result)
+            }
+            self?.rendering = false
         }
     }
 }
@@ -240,6 +320,22 @@ private struct RGBWell: NSViewRepresentable {
     }
 }
 
+private struct PreviewImage: View {
+    @ObservedObject var output: PreviewOutput
+    let transparent: Bool
+
+    var body: some View {
+        ZStack {
+            if let image = output.image {
+                Image(decorative: image, scale: 1).resizable().scaledToFit()
+                    .background { if transparent { Checkerboard() } }.padding(14)
+            } else if output.failed {
+                Text("Превью недоступно")
+            } else { ProgressView().controlSize(.small) }
+        }
+    }
+}
+
 struct AppearanceEditor: View {
     @ObservedObject var model: AppearanceModel
 
@@ -254,8 +350,15 @@ struct AppearanceEditor: View {
                 if theme.isTransparent {
                     Checkerboard()
                 } else if theme.usesWallpaper {
-                    Color.secondary.opacity(0.18)
-                    Image(systemName: theme == .wallpaper ? "photo" : "aqi.medium")
+                    if let image = model.wallpapers?[theme] {
+                        GeometryReader { proxy in
+                            Image(decorative: image, scale: 1).resizable().scaledToFill()
+                                .frame(width: proxy.size.width, height: proxy.size.height).clipped()
+                        }
+                    } else {
+                        Color.secondary.opacity(0.18)
+                        Image(systemName: theme == .wallpaper ? "photo" : "aqi.medium")
+                    }
                 } else {
                     let pair = theme.gradientColors
                     LinearGradient(colors: [color(pair.start), color(pair.end)],
@@ -311,7 +414,9 @@ struct AppearanceEditor: View {
                 Text("\(Int(model.style.cornerRadius)) пт").monospacedDigit().foregroundStyle(.secondary)
             }
             Slider(value: Binding(get: { model.style.cornerRadius },
-                                  set: { model.style.cornerRadius = $0.rounded() }), in: 0...64)
+                                  set: { if model.style.cornerRadius != $0.rounded() {
+                                      model.style.cornerRadius = $0.rounded()
+                                  } }), in: 0...64)
                 .accessibilityLabel("Скругление снимка")
             HStack {
                 Text("Интенсивность тени")
@@ -319,7 +424,9 @@ struct AppearanceEditor: View {
                 Text("\(Int((model.style.shadowOpacity * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary)
             }
             Slider(value: Binding(get: { model.style.shadowOpacity * 100 },
-                                  set: { model.style.shadowPercent = Int($0.rounded()) }), in: 0...100)
+                                  set: { if model.style.shadowPercent != Int($0.rounded()) {
+                                      model.style.shadowPercent = Int($0.rounded())
+                                  } }), in: 0...100)
                 .accessibilityLabel("Интенсивность тени")
         }
         .padding(16).background(.background, in: RoundedRectangle(cornerRadius: 12))
@@ -328,13 +435,7 @@ struct AppearanceEditor: View {
     var body: some View {
         HStack(alignment: .top, spacing: 18) {
             VStack(alignment: .leading, spacing: 14) {
-                ZStack {
-                    if let image = model.image {
-                        Image(nsImage: image).resizable().scaledToFit().background(Checkerboard()).padding(14)
-                    } else if model.failed {
-                        Text("Превью недоступно")
-                    } else { ProgressView().controlSize(.small) }
-                }
+                PreviewImage(output: model.output, transparent: model.style.theme.isTransparent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                 Toggle("Обрезать пустые поля", isOn: $model.style.autoTrimMargins).toggleStyle(.checkbox)
@@ -364,7 +465,8 @@ struct AppearanceRequest {
 }
 
 private struct DraftEditor: View {
-    @ObservedObject var model: AppearanceModel
+    let model: AppearanceModel
+    @ObservedObject var output: PreviewOutput
     let finish: (StyleConfig?) -> Void
 
     var body: some View {
@@ -376,7 +478,7 @@ private struct DraftEditor: View {
                 Spacer()
                 Button("Отмена") { finish(nil) }.keyboardShortcut(.cancelAction)
                 Button("Готово") { finish(model.resolved) }.keyboardShortcut(.defaultAction)
-                    .disabled(model.failed)
+                    .disabled(output.failed)
             }.padding(14)
         }
     }
@@ -400,7 +502,7 @@ final class AppearancePanel: NSPanel {
         title = "Оформление"
         contentMinSize = NSSize(width: 608, height: 420)
         let model = AppearanceModel(style: request.style, source: request.source)
-        let view = NSHostingView(rootView: DraftEditor(model: model, finish: finish))
+        let view = NSHostingView(rootView: DraftEditor(model: model, output: model.output, finish: finish))
         view.sizingOptions = []
         contentView = view
         setFrame(constrainFrameRect(frameRect(forContentRect: rect), to: anchor.screen), display: false)

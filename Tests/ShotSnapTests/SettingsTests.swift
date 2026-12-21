@@ -133,7 +133,8 @@ final class SettingsTests: XCTestCase {
         style.theme = .iris
         style.autoTrimMargins = false
         style.stripPostUI = false
-        let image = try XCTUnwrap(AppearanceSource.sample.render(style))
+        let rendered = await PreviewRenderer(source: .sample).render(style)
+        let image = try XCTUnwrap(rendered)
         let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
         var dismissed = 0
         let request = AppearanceRequest(style: style, source: .sample) { _ in XCTFail() }

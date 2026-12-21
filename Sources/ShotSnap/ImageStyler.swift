@@ -45,14 +45,22 @@ enum ImageStyler {
         scaleFactor: CGFloat,
         config: StyleConfig
     ) -> CGImage? {
+        let scale = max(1, scaleFactor)
+        let prepared = prepare(image: image, scale: scale, config: config)
+        return renderPrepared(prepared, scale: scale, config: config)
+    }
+
+    static func prepare(image: CGImage, scale: CGFloat, config: StyleConfig) -> CGImage {
+        let trimmed = config.autoTrimMargins ? autoTrimUniformMargins(image: image, scaleFactor: scale) : image
+        return config.stripPostUI ? PostCleaner.cleanPost(from: trimmed, scaleFactor: scale) : trimmed
+    }
+
+    /// Interactive previews supply a pre-scaled image, a proportional point scale
+    /// (possibly below 1) and an already decoded wallpaper. Export uses full resolution.
+    static func renderPrepared(
+        _ workingImage: CGImage, scale: CGFloat, config: StyleConfig, wallpaperImage: CGImage? = nil
+    ) -> CGImage? {
         autoreleasepool {
-            let scale = max(1.0, scaleFactor)
-            var workingImage = config.autoTrimMargins
-                ? autoTrimUniformMargins(image: image, scaleFactor: scale)
-                : image
-            if config.stripPostUI {
-                workingImage = PostCleaner.cleanPost(from: workingImage, scaleFactor: scale)
-            }
             let imgW = CGFloat(workingImage.width)
             let imgH = CGFloat(workingImage.height)
             if imgW < 1 || imgH < 1 { return nil }
@@ -93,7 +101,7 @@ enum ImageStyler {
 
             let innerR = min(config.cornerRadius * scale, min(imgW, imgH) * 0.25)
             drawBackdrop(ctx, fullRect: fullRect, innerRect: innerRect, innerR: innerR,
-                         scale: scale, config: config, opaque: isJPEG)
+                         scale: scale, config: config, opaque: isJPEG, wallpaperImage: wallpaperImage)
             drawContent(ctx, image: workingImage, innerRect: innerRect, innerR: innerR,
                         lineWidth: max(1, 0.5 * scale), theme: config.theme, interpolation: .none)
 
@@ -156,7 +164,7 @@ enum ImageStyler {
 
     fileprivate static func drawBackdrop(
         _ ctx: CGContext, fullRect: CGRect, innerRect: CGRect, innerR: CGFloat,
-        scale: CGFloat, config: StyleConfig, opaque: Bool
+        scale: CGFloat, config: StyleConfig, opaque: Bool, wallpaperImage: CGImage? = nil
     ) {
         let shadowBlur = 28.0 * scale
         let shadowOffsetY = -12.0 * scale
@@ -170,7 +178,7 @@ enum ImageStyler {
             ctx.setFillColor(CGColor(colorSpace: srgbSpace, components: [rgb.0, rgb.1, rgb.2, 1])!)
             ctx.fill(fullRect)
         } else if !config.theme.isTransparent {
-            if let background = wallpaper(config, canvas: fullRect) {
+            if let background = wallpaperImage ?? wallpaper(config, canvas: fullRect) {
                 let width = CGFloat(background.width)
                 let height = CGFloat(background.height)
                 let fill = max(fullRect.width / width, fullRect.height / height)
@@ -604,7 +612,7 @@ struct ClipFrameCompositor {
     private let cornerRadius: CGFloat
     private let theme: BackgroundTheme
 
-    init?(firstFrame: CGImage, scaleFactor: CGFloat, config: StyleConfig) {
+    static func crop(firstFrame: CGImage, scaleFactor: CGFloat, config: StyleConfig) -> CGRect? {
         let scale = max(1, scaleFactor)
         let bounds = CGRect(x: 0, y: 0, width: firstFrame.width, height: firstFrame.height)
         let trimRect = config.autoTrimMargins
@@ -614,11 +622,15 @@ struct ClipFrameCompositor {
             let trimmed = trimRect == bounds ? firstFrame : firstFrame.cropping(to: trimRect)
             guard let trimmed else { return nil }
             let cleanRect = PostCleaner.computeCleanCropRect(from: trimmed, scaleFactor: scale)
-            cropRect = cleanRect.offsetBy(dx: trimRect.minX, dy: trimRect.minY)
-        } else {
-            cropRect = trimRect
+            return cleanRect.offsetBy(dx: trimRect.minX, dy: trimRect.minY)
         }
+        return trimRect
+    }
 
+    init?(firstFrame: CGImage, scaleFactor: CGFloat, config: StyleConfig) {
+        let scale = max(1, scaleFactor)
+        guard let rect = Self.crop(firstFrame: firstFrame, scaleFactor: scale, config: config) else { return nil }
+        cropRect = rect
         let size = ImageStyler.framing(
             imageWidth: cropRect.width, imageHeight: cropRect.height, scale: scale, config: config
         )
