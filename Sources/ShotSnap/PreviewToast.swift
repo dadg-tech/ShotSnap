@@ -160,6 +160,7 @@ final class PreviewToast {
     private var isHovering = false
     private var isShowingOCRFeedback = false
     private var isExporting = false
+    private var preparedTrim: ClipTrimEditor?
     private var trimEditor: ClipTrimEditor?
     private let autoDismissDelay: TimeInterval = 5.0
 
@@ -186,6 +187,7 @@ final class PreviewToast {
            (existingView.clipURL == nil) == (clipURL == nil) {
             guard existingView.accepts(theme: currentTheme, cleanEnabled: cleanEnabled) else { return }
             closeTrim()
+            preparedTrim = nil
             previewControls = nil
             if editor == nil { cachedDraft?.resetDraft() }
             self.persistent = persistent
@@ -316,12 +318,17 @@ final class PreviewToast {
               !isExporting, !hiddenForCapture else { return }
         preparation?.cancel()
         dismissWork?.cancel()
-        let trimPanel = ClipTrimEditor(anchor: anchor, image: contentView?.thumbnailImage)
+        let trimPanel = preparedTrim ?? ClipTrimEditor(anchor: panel)
+        preparedTrim = nil
         trimEditor = trimPanel
         panel.orderOut(nil)
-        trimPanel.start(trim) { [weak self, weak trimPanel] range, failed in
+        trimPanel.start(trim, from: anchor, image: contentView?.clipPoster) { [weak self, weak trimPanel] range, failed in
             guard let self, let trimPanel, self.trimEditor === trimPanel else { return }
-            trimPanel.collapse { [weak self, weak trimPanel] in
+            if let range, range.lowerBound != trim.range.lowerBound, let image = trimPanel.posterImage {
+                // Retain the new in-point while the final GIF or MP4 export runs.
+                self.contentView?.showDraftThumbnail(image, theme: trim.style.theme)
+            }
+            trimPanel.collapse(to: anchor) { [weak self, weak trimPanel] in
                 guard let self, let trimPanel, self.trimEditor === trimPanel else { return }
                 self.closeTrim()
                 if failed {
@@ -358,10 +365,15 @@ final class PreviewToast {
                 previewControls = contentView.transitionControls(excluding: contentView.thumbnailRect)
             }
             _ = prepareAppearance(panel, request)
-            if case .shot = request.source {
-                try? await Task.sleep(for: .milliseconds(50))
-                guard !Task.isCancelled, editor == nil, !hiddenForCapture else { return }
+            try? await Task.sleep(for: .milliseconds(50))
+            guard !Task.isCancelled, editor == nil, trimEditor == nil, !hiddenForCapture, !isExporting else { return }
+            switch request.source {
+            case .shot:
                 markup.prepare()
+            case .clip:
+                if preparedTrim == nil { preparedTrim = ClipTrimEditor(anchor: panel) }
+            case .sample:
+                break
             }
         }
     }
@@ -470,7 +482,7 @@ final class PreviewToast {
     func restoreAfterCancellation() {
         guard hiddenForCapture else { return }
         hiddenForCapture = false
-        if let activeEditor = editor as EditorPanel? ?? trimEditor {
+        if let activeEditor: EditorPanel = editor ?? trimEditor {
             activeEditor.makeKeyAndOrderFront(nil)
         } else {
             panel?.orderFrontRegardless()
@@ -491,6 +503,7 @@ final class PreviewToast {
         isShowingOCRFeedback = false
         isExporting = false
         closeTrim()
+        preparedTrim = nil
         let cleanup = onCleanup
         onCleanup = nil
         if let p = panel {
@@ -706,6 +719,12 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
 
     var thumbnailView: NSView { thumbView }
     var thumbnailRect: NSRect { thumbView.convert(thumbView.bounds, to: nil) }
+    // The animated GIF can be anywhere in its loop. The encoder's PNG is
+    // always the frame visible at the selected range's lower bound.
+    var clipPoster: CGImage? {
+        previewImage?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
     var thumbnailImage: CGImage? {
         thumbView.image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
     }

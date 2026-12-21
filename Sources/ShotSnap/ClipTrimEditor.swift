@@ -10,8 +10,7 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
     private let playerView = AVPlayerView()
     private let poster = NSImageView()
     private let progress = NSProgressIndicator()
-    private let anchor: EditorAnchor
-    private let image: CGImage?
+    private(set) var posterImage: CGImage?
     private var preparation: Task<Void, Never>?
     private var movieURL: URL?
     private var onFinish: ((ClosedRange<Double>?, Bool) -> Void)?
@@ -25,12 +24,11 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
         return playerView.convert(rect, to: nil)
     }
 
-    init(anchor: EditorAnchor, image: CGImage?) {
-        self.anchor = anchor
-        self.image = image
-        let bounds = anchor.screen.visibleFrame
+    // Warm the window and playback controls without retaining a clip or encoding a movie.
+    init(anchor: NSWindow) {
+        let bounds = anchor.screen?.visibleFrame ?? anchor.frame
         let size = CGSize(width: min(600, bounds.width - 24), height: min(394, bounds.height - 84))
-        super.init(contentRect: CGRect(origin: anchor.compact.origin, size: size),
+        super.init(contentRect: CGRect(origin: anchor.frame.origin, size: size),
                    styleMask: [.titled, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
@@ -45,7 +43,6 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
         toolbar = bar
         contentMinSize = CGSize(width: min(size.width, 500), height: min(size.height, 270))
         setContentSize(size)
-        setFrame(EditorAnchor.frame(size: frame.size, from: anchor.compact, within: bounds), display: false)
 
         let root = NSView(frame: CGRect(origin: .zero, size: size))
         playerView.frame = root.bounds
@@ -60,7 +57,6 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
         poster.imageScaling = .scaleProportionallyUpOrDown
         poster.wantsLayer = true
         poster.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-        if let image { poster.image = NSImage(cgImage: image, size: .zero) }
         root.addSubview(poster)
         progress.style = .spinning
         progress.frame = CGRect(x: root.bounds.midX - 12, y: root.bounds.midY - 12, width: 24, height: 24)
@@ -70,7 +66,10 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
         contentView = root
     }
 
-    func start(_ trim: PreviewToast.Trim, finish: @escaping (ClosedRange<Double>?, Bool) -> Void) {
+    func start(_ trim: PreviewToast.Trim, from anchor: EditorAnchor, image: CGImage?,
+               finish: @escaping (ClosedRange<Double>?, Bool) -> Void) {
+        posterImage = image
+        if let image { poster.image = NSImage(cgImage: image, size: .zero) }
         onFinish = finish
         expandEditor(from: anchor, image: image, imageRect: transitionImageRect)
         progress.startAnimation(nil)
@@ -96,7 +95,10 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
                 let start = CMTime(seconds: trim.range.lowerBound, preferredTimescale: 60_000)
                 item.reversePlaybackEndTime = start
                 item.forwardPlaybackEndTime = CMTime(seconds: trim.range.upperBound, preferredTimescale: 60_000)
-                if start > .zero { await player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero) }
+                if start > .zero {
+                    let reached = await player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero)
+                    guard reached else { throw ClipError.encodingFailed }
+                }
                 try Task.checkCancellation()
                 presentTimeline(item: item, trim: trim)
                 await connectToolbar()
@@ -121,6 +123,16 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
                 }
                 let range = trim.selection(start: item.reversePlaybackEndTime.seconds,
                                            end: item.forwardPlaybackEndTime.seconds)
+                if let range, range.lowerBound != trim.range.lowerBound {
+                    // Use the held frame at the boundary, even between two samples.
+                    let generator = AVAssetImageGenerator(asset: item.asset)
+                    generator.requestedTimeToleranceBefore = .zero
+                    generator.requestedTimeToleranceAfter = .zero
+                    let time = CMTime(seconds: range.lowerBound, preferredTimescale: 60_000)
+                    let frame = try? await generator.image(at: time)
+                    guard self.onFinish != nil else { return }
+                    if let frame { self.posterImage = frame.image }
+                }
                 self.finishTrim(range, failed: range == nil)
             }
         }
@@ -200,8 +212,8 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
         finish(range, failed)
     }
 
-    func collapse(completion: @escaping @MainActor () -> Void) {
-        collapseEditor(to: anchor, image: image, imageRect: transitionImageRect, completion: completion)
+    func collapse(to anchor: EditorAnchor, completion: @escaping @MainActor () -> Void) {
+        collapseEditor(to: anchor, image: posterImage, imageRect: transitionImageRect, completion: completion)
     }
 
     func pause() { playerView.player?.pause() }
@@ -217,6 +229,9 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
         progress.stopAnimation(nil)
         pause()
         playerView.player = nil
+        poster.image = nil
+        posterImage = nil
+        contentView = nil
         if let movieURL { try? FileManager.default.removeItem(at: movieURL) }
         movieURL = nil
     }
