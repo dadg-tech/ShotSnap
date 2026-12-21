@@ -4,6 +4,19 @@ import XCTest
 @testable import ShotSnap
 
 final class SettingsTests: XCTestCase {
+    func testRGBPanelStaysOnTheOwnerDisplay() {
+        let size = CGSize(width: 312, height: 420)
+        for origin in [CGPoint(x: -1440, y: 100), CGPoint(x: 1850, y: -1080), .zero] {
+            let display = CGRect(origin: origin, size: CGSize(width: 1440, height: 860))
+            for x in [display.minX, display.midX - 450, display.maxX - 900] {
+                let window = CGRect(x: x, y: display.minY, width: 900, height: 640)
+                let anchor = CGRect(x: window.maxX - 80, y: window.minY + 96, width: 40, height: 20)
+                let point = ColorPanelPosition.origin(size: size, owner: window, anchor: anchor, visible: display)
+                XCTAssertTrue(display.contains(CGRect(origin: point, size: size)))
+            }
+        }
+    }
+
     @MainActor
     func testMenuOrderSwitchesAndConditionalRows() throws {
         _ = NSApplication.shared

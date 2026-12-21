@@ -163,8 +163,18 @@ private struct AlignmentPicker: View {
     }
 }
 
-/// Keep the standard panel and its RGB sliders, but store only opaque sRGB.
-/// A well belongs to one editor, so closing a draft disconnects its actions.
+enum ColorPanelPosition {
+    static func origin(size: CGSize, owner: CGRect, anchor: CGRect, visible: CGRect) -> CGPoint {
+        let bounds = visible.insetBy(dx: 8, dy: 8)
+        let right = owner.maxX + 10
+        let left = owner.minX - size.width - 10
+        let desiredX = right + size.width <= bounds.maxX ? right :
+            (left >= bounds.minX ? left : anchor.minX - size.width - 10)
+        return CGPoint(x: max(bounds.minX, min(desiredX, bounds.maxX - size.width)),
+                       y: max(bounds.minY, min(anchor.maxY - size.height, bounds.maxY - size.height)))
+    }
+}
+
 private struct RGBWell: NSViewRepresentable {
     var model: AppearanceModel
 
@@ -176,6 +186,20 @@ private struct RGBWell: NSViewRepresentable {
             NSColorPanel.shared.mode = .RGB
             super.activate(true)
             model?.style.theme = .custom
+            positionPanel()
+            // On its first presentation the shared panel can restore its saved
+            // frame after activation and the RGB mode can change its size.
+            DispatchQueue.main.async { [weak self] in self?.positionPanel() }
+        }
+
+        private func positionPanel() {
+            guard isActive, let window, let screen = window.screen else { return }
+            let panel = NSColorPanel.shared
+            let anchor = window.convertToScreen(convert(bounds, to: nil))
+            let point = ColorPanelPosition.origin(size: panel.frame.size, owner: window.frame,
+                                                  anchor: anchor, visible: screen.visibleFrame)
+            panel.setFrameOrigin(point)
+            panel.orderFrontRegardless()
         }
 
         @objc func changed() {
@@ -313,8 +337,8 @@ struct AppearanceEditor: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                Toggle("Обрезать пустые поля", isOn: $model.style.autoTrimMargins)
-                Toggle("Скрывать интерфейс постов", isOn: $model.style.stripPostUI)
+                Toggle("Обрезать пустые поля", isOn: $model.style.autoTrimMargins).toggleStyle(.checkbox)
+                Toggle("Скрывать интерфейс постов", isOn: $model.style.stripPostUI).toggleStyle(.checkbox)
                 if case .sample = model.source {
                     Text("Эти две опции отключены при съёмке элемента.").font(.caption).foregroundStyle(.secondary)
                 }
@@ -326,6 +350,7 @@ struct AppearanceEditor: View {
             .frame(minWidth: 212)
             ScrollView { controls }.frame(width: 324)
         }
+        .controlSize(.regular)
         .padding(18)
         .background(Color(nsColor: .windowBackgroundColor))
     }

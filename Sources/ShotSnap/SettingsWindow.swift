@@ -142,8 +142,13 @@ final class SettingsWindow: NSWindow {
 
     func present() {
         if isMiniaturized { deminiaturize(nil) }
-        NSApp.activate()
-        makeKeyAndOrderFront(nil)
+        // Let status-menu tracking finish before activating an accessory app.
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            NSApp.activate()
+            self.makeKeyAndOrderFront(nil)
+            if !NSApp.isActive { self.orderFrontRegardless() }
+        }
     }
 }
 
@@ -195,6 +200,7 @@ private struct SettingsDetail: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .controlSize(.regular)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.objectWillChange.send()
         }

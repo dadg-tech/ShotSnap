@@ -1,43 +1,49 @@
-import AppKit
+import SwiftUI
 
-/// The switch handles its own clicks. Clicks elsewhere on the row are
-/// forwarded exactly once, without ending the menu's tracking session.
+/// The menu window never becomes key. Give its native switches the same
+/// active appearance on the first draw and after a click, without activating
+/// ShotSnap or taking focus away from the intended paste target.
+private struct MenuSwitch: View {
+    let action: CaptureAction
+    @ObservedObject var model: SettingsModel
+
+    var body: some View {
+        Toggle(action.rawValue, isOn: model.binding(action.setting))
+            .toggleStyle(.switch)
+            .labelsHidden()
+            .controlSize(.small)
+            .environment(\.appearsActive, true)
+            .accessibilityLabel(action.rawValue)
+    }
+}
+
 @MainActor
 final class MenuSwitchRow: NSView {
-    private let control = NSSwitch()
     private let label: NSTextField
     private let binding: CaptureAction
     private let model: SettingsModel
+    private var highlighted = false
 
     init(_ action: CaptureAction, model: SettingsModel) {
         binding = action
         self.model = model
         label = NSTextField(labelWithString: action.rawValue)
-        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: 28))
+        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: 25))
         autoresizingMask = [.width]
         label.font = .menuFont(ofSize: 0)
         label.sizeToFit()
         label.frame.origin = NSPoint(x: 37, y: floor((bounds.height - label.frame.height) / 2))
         label.setAccessibilityElement(false)
         addSubview(label)
-        control.controlSize = .small
-        control.sizeToFit()
-        control.frame.origin = NSPoint(x: bounds.width - control.frame.width - 15,
-                                       y: floor((bounds.height - control.frame.height) / 2))
-        control.autoresizingMask = [.minXMargin]
-        control.state = model.config[keyPath: action.setting] ? .on : .off
-        control.target = self
-        control.action = #selector(changed)
-        control.setAccessibilityLabel(action.rawValue)
+        let control = NSHostingView(rootView: MenuSwitch(action: action, model: model))
+        control.sizingOptions = []
+        control.frame = NSRect(x: bounds.width - 55, y: 0, width: 40, height: bounds.height)
+        control.autoresizingMask = [.minXMargin, .height]
         addSubview(control)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    @objc private func changed() {
-        model.binding(binding.setting).wrappedValue = control.state == .on
-    }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
@@ -49,14 +55,19 @@ final class MenuSwitchRow: NSView {
     }
 
     func toggle() {
-        control.state = control.state == .on ? .off : .on
-        changed()
+        model.binding(binding.setting).wrappedValue.toggle()
     }
 
     func highlight(_ active: Bool) {
+        guard active != highlighted else { return }
+        highlighted = active
         label.textColor = active ? .selectedMenuItemTextColor : .labelColor
-        wantsLayer = true
-        layer?.cornerRadius = 5
-        layer?.backgroundColor = active ? NSColor.selectedContentBackgroundColor.cgColor : nil
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard highlighted else { return }
+        NSColor.selectedContentBackgroundColor.setFill()
+        NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 1), xRadius: 6, yRadius: 6).fill()
     }
 }
