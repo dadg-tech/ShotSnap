@@ -76,7 +76,7 @@ enum ClipEncoder {
         }
         var indices = [startIndex]
         var times: [Double] = [0]
-        if config.clipFormat == .gif && session.baseConfig.clipFormat == .mp4 {
+        if config.clipFormat == .gif {
             let fps = Double(ClipFormat.gif.framesPerSecond)
             var index = startIndex
             for tick in 1..<max(1, Int(ceil(duration * fps))) {
@@ -242,6 +242,7 @@ final class MP4ClipWriter {
 
 @MainActor
 final class ClipRecorder {
+    nonisolated static let captureFPS: Int32 = 24
     nonisolated static let limit: TimeInterval = 15
     private static let temporaryRoot = FileManager.default.temporaryDirectory
         .appendingPathComponent("shotsnap-clips", isDirectory: true)
@@ -290,7 +291,7 @@ final class ClipRecorder {
         if resolvedConfig.theme.usesWallpaper {
             resolvedConfig.wallpaper = .current(displayID: displayID)
         }
-        settings.minimumFrameInterval = CMTime(value: 1, timescale: resolvedConfig.clipFormat.framesPerSecond)
+        settings.minimumFrameInterval = CMTime(value: 1, timescale: ClipRecorder.captureFPS)
         settings.queueDepth = 4
         let directory = Self.temporaryDirectory
         try FileManager.default.createDirectory(at: Self.temporaryRoot, withIntermediateDirectories: true,
@@ -454,7 +455,7 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
                     }
                     return
                 }
-                let frameDuration = 1 / Double(self.config.clipFormat.framesPerSecond)
+                let frameDuration = 1 / Double(ClipRecorder.captureFPS)
                 let duration = min(ClipRecorder.limit,
                                    max(end - self.firstUptime, self.lastTime.seconds + frameDuration))
                 continuation.resume(returning: self.spool.session(duration: duration, scaleFactor: self.scale,

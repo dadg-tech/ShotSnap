@@ -455,7 +455,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusText: status, currentTheme: snapshot.theme, cleanEnabled: snapshot.stripPostUI,
             sendLabel: config.pasteTargetName.isEmpty ? "Вставить" : "Вставить в \(config.pasteTargetName)",
             hasSavedFile: true, clipURL: url, clipFormat: clip.format, fileSizeBytes: clip.fileSizeBytes,
-            clipTrim: session.map { PreviewToast.Trim(sourceDuration: $0.duration, range: trim ?? 0...$0.duration) },
+            clipTrim: session.map { PreviewToast.Trim(session: $0, style: snapshot, range: trim ?? 0...$0.duration) },
             persistent: persistent || snapshot.needsPersistentPreview,
             actions: PreviewToast.Actions(
                 appearance: session.map { session in

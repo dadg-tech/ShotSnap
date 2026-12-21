@@ -1,0 +1,73 @@
+import AppKit
+import AVKit
+import XCTest
+@testable import ShotSnap
+
+final class ClipTrimTests: XCTestCase {
+    @MainActor
+    func testExpandedFrameFitsSecondaryScreen() {
+        let screen = CGRect(x: -1400, y: -80, width: 1280, height: 800)
+        let toast = CGRect(x: -490, y: -50, width: 344, height: 308)
+        let frame = ClipTrimEditor.expandedFrame(from: toast, within: screen)
+        XCTAssertTrue(screen.contains(frame))
+        XCTAssertEqual(frame.maxX, toast.maxX)
+        XCTAssertEqual(frame.minY, toast.minY)
+        XCTAssertGreaterThan(frame.width, toast.width)
+    }
+
+    @MainActor
+    func testNativeTrimFromGIFAndMP4() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let spool = RawClipSpool(directory: directory.appendingPathComponent("frames"))
+        for i in 0..<10 {
+            let frame = Data(repeating: UInt8(20 * i), count: 128 * 96 * 4)
+            XCTAssertTrue(try frame.withUnsafeBytes {
+                try spool.append(bgra: XCTUnwrap($0.baseAddress), bytesPerRow: 512,
+                                 width: 128, height: 96, time: Double(i) / 5)
+            })
+        }
+        var style = ConfigStore().snapshot(forElement: true)
+        style.saveToDisk = false
+        style.autoCopy = false
+        style.theme = .iris
+        let session = spool.session(duration: 2, scaleFactor: 1, config: style, colorSpaceName: CGColorSpace.sRGB)
+        let trim = PreviewToast.Trim(session: session, style: style, range: 0.25...1.75)
+        XCTAssertEqual(trim.selection(start: .nan, end: .nan), 0...2)
+        XCTAssertNil(trim.selection(start: 2, end: 1))
+        for format in ClipFormat.allCases {
+            style.clipFormat = format
+            let clip = try await ClipEncoder.encode(session: session, config: style, to: session.exportURL(format: format))
+            let delegate = AppDelegate()
+            delegate.showClipPreview(clip, at: clip.url, saved: false, config: style, trim: trim.range, copied: false)
+            let panel = try XCTUnwrap(app.windows.first {
+                $0.isVisible && $0.contentView?.subviews.contains { $0 is ThemeSwatchButton } == true
+            })
+            let buttons = try XCTUnwrap(panel.contentView).subviews.compactMap { $0 as? GlassButton }
+            defer { _ = buttons.first { $0.symbolName == "xmark" }?.accessibilityPerformPress() }
+            try await Task.sleep(for: .milliseconds(300))
+            let initial = panel.frame
+            XCTAssertTrue(try XCTUnwrap(buttons.first { $0.symbolName == "scissors" }).accessibilityPerformPress())
+            let editor = try XCTUnwrap(panel.contentView as? ClipTrimEditor)
+            let view = try XCTUnwrap(editor.subviews.compactMap { $0 as? AVPlayerView }.first)
+            for _ in 0..<300 where view.isHidden && panel.contentView === editor {
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            XCTAssertFalse(view.isHidden)
+            XCTAssertGreaterThan(panel.frame.width, initial.width)
+            let item = try XCTUnwrap(view.player?.currentItem)
+            let url = try XCTUnwrap((item.asset as? AVURLAsset)?.url)
+            XCTAssertNotEqual(url, clip.url)
+            XCTAssertEqual(url.pathExtension, "mp4")
+            XCTAssertEqual(item.reversePlaybackEndTime.seconds, 0.25, accuracy: 0.01)
+            XCTAssertEqual(item.forwardPlaybackEndTime.seconds, 1.75, accuracy: 0.01)
+            _ = buttons.first { $0.symbolName == "xmark" }?.accessibilityPerformPress()
+            XCTAssertNil(view.player)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: clip.url.path))
+        }
+    }
+}
