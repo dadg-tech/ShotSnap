@@ -636,6 +636,8 @@ private final class QuickEditorCanvas: NSView {
         addCursorRect(imageRect, cursor: .crosshair)
     }
 
+    // Keep canvas drags with the tool even though the panel is movable by its background.
+    override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {

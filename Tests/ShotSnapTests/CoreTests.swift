@@ -775,6 +775,60 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(CaptureClipboard.allowsAutoPaste(enabled: false, cleanupPending: false))
     }
 
+    @MainActor
+    func testEditorDragsApplyEachToolWithoutMovingPanel() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let image = try makeImage(width: 480, height: 320) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            for x in stride(from: 0, to: 480, by: 2) {
+                context.fill(CGRect(x: x, y: 0, width: 1, height: 320))
+            }
+        }
+        func buttons(in view: NSView) -> [GlassButton] {
+            view.subviews.compactMap { $0 as? GlassButton } + view.subviews.flatMap { buttons(in: $0) }
+        }
+        for symbol in ["checkerboard.rectangle", "arrow.up.right", "rectangle", "crop"] {
+            let editor = QuickEditorController()
+            var output: CGImage?
+            editor.open(image: image, onDone: { output = $0 }, onCancel: {})
+            let panel = try XCTUnwrap(app.windows.first { $0.delegate === editor })
+            defer { if panel.isVisible { panel.close() } }
+            let root = try XCTUnwrap(panel.contentView)
+            root.layoutSubtreeIfNeeded()
+            let controls = buttons(in: root)
+            func press(_ symbol: String) throws {
+                let button = try XCTUnwrap(controls.first { $0.symbolName == symbol })
+                XCTAssertTrue(button.accessibilityPerformPress(), symbol)
+            }
+            try press(symbol)
+            let frame = panel.frame
+            let start = CGPoint(x: root.bounds.midX - 36, y: root.bounds.midY - 48)
+            let end = CGPoint(x: root.bounds.midX + 36, y: root.bounds.midY + 12)
+            let canvas = try XCTUnwrap(root.hitTest(start))
+            XCTAssertFalse(canvas.mouseDownCanMoveWindow, symbol)
+            // Route events through the panel so AppKit chooses the gesture recipient.
+            for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                panel.sendEvent(event)
+                XCTAssertEqual(panel.frame, frame, symbol)
+            }
+            try press("arrow.uturn.backward")
+            try press("arrow.uturn.forward")
+            try press("checkmark")
+            let result = try XCTUnwrap(output)
+            if symbol == "crop" {
+                XCTAssertLessThan(result.width, image.width)
+                XCTAssertLessThan(result.height, image.height)
+            } else {
+                let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+                XCTAssertNotEqual(try pixels(in: bounds, of: result), try pixels(in: bounds, of: image), symbol)
+            }
+        }
+    }
+
     func testAnnotationsModifyTheirRegionsWithoutResizing() throws {
         let image = try makeImage(width: 128, height: 96) { context in
             context.setFillColor(gray: 0, alpha: 1)
