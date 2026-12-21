@@ -9,6 +9,7 @@ struct EditorAnchor {
     let screen: NSScreen
     let thumbnail: NSRect
     let controls: CGImage?
+    var markup: (style: StyleConfig, scale: CGFloat)?
 
     @MainActor init?(_ window: NSWindow, thumbnail: NSRect? = nil, controls: CGImage? = nil) {
         guard let screen = window.screen else { return nil }
@@ -26,6 +27,29 @@ struct EditorAnchor {
         let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
         return CGRect(x: well.midX - size.width / 2, y: well.midY - size.height / 2,
                       width: size.width, height: size.height)
+    }
+
+    /// Markup contains only the screenshot. Its destination is the inner
+    /// rectangle of the styled thumbnail, including any crop made in Markup.
+    struct MarkupLayout: Sendable {
+        let canvas: CGRect
+        let content: CGRect
+        let radius: CGFloat
+        let scale: CGFloat
+
+        init(imageSize: CGSize, scale: CGFloat, style: StyleConfig, well: CGRect) {
+            let size = ImageStyler.framing(imageWidth: imageSize.width, imageHeight: imageSize.height,
+                                           scale: scale, config: style)
+            let fit = min(well.width / size.width, well.height / size.height)
+            let origin = style.alignment.origin(freeWidth: size.width - imageSize.width,
+                                                freeHeight: size.height - imageSize.height)
+            canvas = CGRect(x: well.midX - size.width * fit / 2, y: well.midY - size.height * fit / 2,
+                            width: size.width * fit, height: size.height * fit)
+            content = CGRect(x: canvas.minX + origin.x * fit, y: canvas.minY + origin.y * fit,
+                             width: imageSize.width * fit, height: imageSize.height * fit)
+            self.scale = scale * fit
+            radius = min(style.cornerRadius * self.scale, min(content.width, content.height) * 0.25)
+        }
     }
 
     static func frame(size: NSSize, from compact: NSRect, within bounds: NSRect) -> NSRect {
@@ -199,6 +223,8 @@ private final class EditorOverlay: NSPanel {
     private let header = CALayer()
     private let footer = CALayer()
     private let editor = CALayer()
+    private let backdrop = CALayer()
+    private var backdropTask: Task<Void, Never>?
     private let picture = CALayer()
 
     init() {
@@ -231,7 +257,7 @@ private final class EditorOverlay: NSPanel {
         picture.contentsGravity = .resizeAspect
         root.addSublayer(card)
         card.addSublayer(clip)
-        for layer in [editor, picture, header, footer] { clip.addSublayer(layer) }
+        for layer in [editor, backdrop, picture, header, footer] { clip.addSublayer(layer) }
     }
 
     func revealPreview(_ preview: NSPanel) {
@@ -340,8 +366,28 @@ private final class EditorOverlay: NSPanel {
         }
         // Reveal the inspector on the right as space becomes available.
         move(editor, large.offsetBy(dx: 0, dy: small.height - large.height), large, fade: (0.28, 0.90))
-        move(picture, EditorAnchor.fittedImage(image, in: well),
-             EditorAnchor.fittedImage(image, in: destination))
+        let source = EditorAnchor.fittedImage(image, in: destination)
+        picture.cornerRadius = 0
+        picture.masksToBounds = false
+        if closing, let markup = anchor.markup, let image, !well.isEmpty {
+            let layout = EditorAnchor.MarkupLayout(imageSize: CGSize(width: image.width, height: image.height),
+                                                  scale: max(1, markup.scale), style: markup.style, well: well)
+            // Both rectangles follow the same curve. The margin grows from
+            // zero while the screenshot moves directly to its final position.
+            move(backdrop, layout.canvas, source, fade: (0.07, 0.65))
+            move(picture, layout.content, source)
+            if layout.radius > 0 {
+                picture.masksToBounds = true
+                picture.cornerRadius = layout.radius
+                let rounding = CABasicAnimation(keyPath: "cornerRadius")
+                rounding.fromValue = 0
+                rounding.duration = duration * 0.7
+                picture.add(rounding, forKey: "rounding")
+            }
+            prepareBackdrop(layout, style: markup.style, density: anchor.screen.backingScaleFactor)
+        } else {
+            move(picture, EditorAnchor.fittedImage(image, in: well), source)
+        }
         orderFrontRegardless()
         CATransaction.commit()
         revealDeadline = displaced && closing ? CACurrentMediaTime() + duration * 0.9 : 0
@@ -356,12 +402,30 @@ private final class EditorOverlay: NSPanel {
         }
     }
 
+    private func prepareBackdrop(_ layout: EditorAnchor.MarkupLayout, style: StyleConfig, density: CGFloat) {
+        // Never reuse the previous thumbnail here. It may contain pixels
+        // that were just cropped or redacted. Render only the small backdrop.
+        backdropTask = Task { [weak self] in
+            let image = await Task.detached(priority: .userInitiated) {
+                ImageStyler.previewBackdrop(canvas: layout.canvas, content: layout.content,
+                                            radius: layout.radius, scale: layout.scale, density: density, config: style)
+            }.value
+            guard !Task.isCancelled, let self else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            backdrop.contents = image
+            CATransaction.commit()
+        }
+    }
+
     func clear() {
+        backdropTask?.cancel()
+        backdropTask = nil
         guard isVisible else { return }
         orderOut(nil)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for layer in [card, clip, header, footer, editor, picture] {
+        for layer in [card, clip, header, footer, editor, backdrop, picture] {
             layer.removeAllAnimations()
             layer.contents = nil
         }

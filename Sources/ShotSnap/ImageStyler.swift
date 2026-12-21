@@ -183,6 +183,24 @@ enum ImageStyler {
         return CGSize(width: ceil(width), height: ceil(height))
     }
 
+    static func previewBackdrop(canvas: CGRect, content: CGRect, radius: CGFloat,
+                                scale: CGFloat, density: CGFloat, config: StyleConfig) -> CGImage? {
+        let width = Int(ceil(canvas.width * density))
+        let height = Int(ceil(canvas.height * density))
+        guard width > 0, height > 0,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: srgbSpace,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let sx = CGFloat(width) / canvas.width
+        let sy = CGFloat(height) / canvas.height
+        let local = content.offsetBy(dx: -canvas.minX, dy: -canvas.minY)
+        drawBackdrop(context, fullRect: CGRect(x: 0, y: 0, width: width, height: height),
+                     innerRect: local.applying(CGAffineTransform(scaleX: sx, y: sy)),
+                     innerR: radius * density, scale: scale * density, config: config,
+                     opaque: config.exportFormat == .jpeg)
+        return context.makeImage()
+    }
+
     fileprivate static func drawBackdrop(
         _ ctx: CGContext, fullRect: CGRect, innerRect: CGRect, innerR: CGFloat,
         scale: CGFloat, config: StyleConfig, opaque: Bool, wallpaperImage: CGImage? = nil

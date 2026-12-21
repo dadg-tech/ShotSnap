@@ -44,6 +44,41 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testMarkupReturnsInsideStyledThumbnailAfterCrop() throws {
+        var style = ConfigStore().snapshot()
+        style.padding = .compact
+        style.aspectRatio = .square
+        style.cornerRadius = 12
+        style.shadowPercent = 0
+        style.exportFormat = .png
+        let well = CGRect(x: 10, y: 20, width: 300, height: 100)
+        // A 304 × 104 crop with 48 pixels of padding becomes a 400 × 400 canvas.
+        func layout() -> EditorAnchor.MarkupLayout {
+            EditorAnchor.MarkupLayout(imageSize: CGSize(width: 304, height: 104),
+                                      scale: 2, style: style, well: well)
+        }
+        style.alignment = .topRight
+        let top = layout()
+        XCTAssertEqual(top.canvas, CGRect(x: 110, y: 20, width: 100, height: 100))
+        XCTAssertEqual(top.content, CGRect(x: 134, y: 94, width: 76, height: 26))
+        XCTAssertEqual(top.radius, 6)
+        style.alignment = .bottomLeft
+        XCTAssertEqual(layout().content.origin, top.canvas.origin)
+        style.alignment = .center
+        let centered = layout()
+        XCTAssertEqual(centered.content, CGRect(x: 122, y: 57, width: 76, height: 26))
+        for theme in [BackgroundTheme.clean, .iris] {
+            style.theme = theme
+            let image = try XCTUnwrap(ImageStyler.previewBackdrop(
+                canvas: centered.canvas, content: centered.content, radius: centered.radius,
+                scale: centered.scale, density: 2, config: style))
+            XCTAssertEqual(image.width, 200)
+            let pixels = NSBitmapImageRep(cgImage: image)
+            XCTAssertEqual(pixels.colorAt(x: 5, y: 5)?.alphaComponent, theme == .clean ? 0 : 1)
+        }
+    }
+
+    @MainActor
     func testPreviewSnapshotDoesNotFlattenTheMaterial() throws {
         let preview = NSVisualEffectView(frame: NSRect(x: 0, y: 0, width: 120, height: 60))
         preview.configurePreviewMaterial()
