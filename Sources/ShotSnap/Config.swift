@@ -307,7 +307,7 @@ final class ConfigStore {
 
     var theme: BackgroundTheme {
         get {
-            defaults.string(forKey: Key.theme).flatMap(BackgroundTheme.init(rawValue:)) ?? .ocean
+            defaults.string(forKey: Key.theme).flatMap(BackgroundTheme.init(rawValue:)) ?? .clean
         }
         set { defaults.set(newValue.rawValue, forKey: Key.theme) }
     }

@@ -32,7 +32,7 @@ final class MenuSwitchRow: NSView {
     private let label: NSTextField
     private let binding: CaptureAction
     private let model: SettingsModel
-    private var highlighted = false
+    private let selection = NSVisualEffectView()
 
     init(_ action: CaptureAction, model: SettingsModel) {
         binding = action
@@ -40,6 +40,18 @@ final class MenuSwitchRow: NSView {
         label = NSTextField(labelWithString: action.rawValue)
         super.init(frame: NSRect(x: 0, y: 0, width: 260, height: 25))
         autoresizingMask = [.width]
+        selection.frame = bounds.insetBy(dx: 6, dy: 1)
+        selection.autoresizingMask = [.width, .height]
+        selection.material = .selection
+        selection.blendingMode = .withinWindow
+        selection.state = .active
+        selection.isEmphasized = true
+        selection.wantsLayer = true
+        selection.layer?.cornerRadius = 6
+        selection.layer?.masksToBounds = true
+        selection.isHidden = true
+        selection.setAccessibilityElement(false)
+        addSubview(selection)
         label.font = .menuFont(ofSize: 0)
         label.sizeToFit()
         label.frame.origin = NSPoint(x: 37, y: floor((bounds.height - label.frame.height) / 2))
@@ -57,7 +69,7 @@ final class MenuSwitchRow: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit === label ? self : hit
+        return hit === label || hit === selection ? self : hit
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -69,15 +81,7 @@ final class MenuSwitchRow: NSView {
     }
 
     func highlight(_ active: Bool) {
-        guard active != highlighted else { return }
-        highlighted = active
+        selection.isHidden = !active
         label.textColor = active ? .selectedMenuItemTextColor : .labelColor
-        needsDisplay = true
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        guard highlighted else { return }
-        NSColor.selectedContentBackgroundColor.setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 6, dy: 1), xRadius: 6, yRadius: 6).fill()
     }
 }
