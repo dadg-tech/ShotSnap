@@ -317,7 +317,7 @@ private final class OverlayView: NSView {
     // Only the drawn frame interpolates. Hit testing and capture always use the AX frame.
     private var animation: Task<Void, Never>?
     private var animatedRect: CGRect?
-    private var elementHintText = OverlayView.elementHint
+    private lazy var elementHintText = elementHint
     private var pressedElement: CGRect?
     private var dragStart: NSPoint?
     private var currentRect: NSRect = .null
@@ -339,15 +339,15 @@ private final class OverlayView: NSView {
         .font: NSFont.systemFont(ofSize: 13, weight: .medium),
         .foregroundColor: NSColor.white
     ]
-    private static let elementHint = NSAttributedString(
-        string: "Smart  •  Scroll or ↑ ↓ to change level  •  Space for region  •  Esc to cancel",
-        attributes: hintAttributes
+    private let elementHint = NSAttributedString(
+        string: localized("Элемент  •  Прокрутка или ↑ ↓ — уровень  •  Пробел — область  •  Esc — отмена", "Smart  •  Scroll or ↑ ↓ to change level  •  Space for region  •  Esc to cancel"),
+        attributes: OverlayView.hintAttributes
     )
-    private static let unavailableHint = NSAttributedString(
-        string: "No accessible element here  •  Space to select a region  •  Esc to cancel", attributes: hintAttributes
+    private let unavailableHint = NSAttributedString(
+        string: localized("Нет доступных элементов  •  Пробел — область  •  Esc — отмена", "No accessible element here  •  Space to select a region  •  Esc to cancel"), attributes: OverlayView.hintAttributes
     )
-    private static let containerHint = NSAttributedString(
-        string: "Only the full area is available  •  Click to capture  •  Space to select a region", attributes: hintAttributes
+    private let containerHint = NSAttributedString(
+        string: localized("Доступна вся область  •  Щелчок — снять  •  Пробел — выбрать область", "Only the full area is available  •  Click to capture  •  Space to select a region"), attributes: OverlayView.hintAttributes
     )
     private static let clipStroke = NSColor.systemRed.withAlphaComponent(0.95).cgColor
     private static let clipFill = NSColor.systemRed.withAlphaComponent(0.16).cgColor
@@ -441,7 +441,7 @@ private final class OverlayView: NSView {
     }
 
     func highlight(_ global: CGRect?, onlyContainer: Bool) {
-        let hint = global == nil ? Self.unavailableHint : (onlyContainer ? Self.containerHint : Self.elementHint)
+        let hint = global == nil ? unavailableHint : (onlyContainer ? containerHint : elementHint)
         if elementHintText !== hint {
             elementHintText = hint
             updateHint()
@@ -645,9 +645,9 @@ private final class OverlayView: NSView {
 
     private var hintText: NSAttributedString {
         if controller.elementMode { return elementHintText }
-        let otherMode = windowMode ? "Region" : "Window"
-        let prefix = controller.isSelectingClip ? "" : "G Clip  ·  "
-        return NSAttributedString(string: prefix + "Space \(otherMode)  ·  Esc Cancel", attributes: Self.hintAttributes)
+        let otherMode = windowMode ? localized("Область", "Region") : localized("Окно", "Window")
+        let prefix = controller.isSelectingClip ? "" : localized("G Клип  ·  ", "G Clip  ·  ")
+        return NSAttributedString(string: prefix + localized("Пробел — \(otherMode)  ·  Esc — отмена", "Space \(otherMode)  ·  Esc Cancel"), attributes: Self.hintAttributes)
     }
 
     private func updateHint() {

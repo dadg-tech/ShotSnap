@@ -2,12 +2,18 @@ import SwiftUI
 import ServiceManagement
 import Carbon.HIToolbox
 
-enum SettingsSection: String, CaseIterable {
-    case general = "Основные"
-    case delivery = "После съёмки"
-    case appearance = "Оформление"
-    case clips = "Клипы"
-    case shortcuts = "Сочетания клавиш"
+enum SettingsSection: CaseIterable {
+    case general, delivery, appearance, clips, shortcuts
+
+    var title: String {
+        switch self {
+        case .general: localized("Основные", "General")
+        case .delivery: localized("После съёмки", "After Capture")
+        case .appearance: localized("Оформление", "Appearance")
+        case .clips: localized("Клипы", "Clips")
+        case .shortcuts: localized("Сочетания клавиш", "Keyboard Shortcuts")
+        }
+    }
 
     var symbol: String {
         switch self {
@@ -20,10 +26,16 @@ enum SettingsSection: String, CaseIterable {
     }
 }
 
-enum CaptureAction: String, CaseIterable {
-    case copy = "Копировать в буфер"
-    case save = "Сохранять файл"
-    case preview = "Показывать превью"
+enum CaptureAction: CaseIterable {
+    case copy, save, preview
+
+    var title: String {
+        switch self {
+        case .copy: localized("Копировать в буфер", "Copy to Clipboard")
+        case .save: localized("Сохранять файл", "Save File")
+        case .preview: localized("Показывать превью", "Show Preview")
+        }
+    }
 
     @MainActor var setting: ReferenceWritableKeyPath<ConfigStore, Bool> {
         switch self {
@@ -37,6 +49,12 @@ enum CaptureAction: String, CaseIterable {
 @MainActor
 final class SettingsModel: ObservableObject {
     @Published var section = SettingsSection.general
+    @Published var language = AppLanguage.preference {
+        didSet {
+            AppLanguage.preference = language
+            app?.languageDidChange()
+        }
+    }
     let config: ConfigStore
     weak var app: AppDelegate?
 
@@ -66,9 +84,9 @@ final class SettingsModel: ObservableObject {
 
     func recordShortcut() {
         let dialog = NSAlert()
-        dialog.messageText = "Нажмите сочетание клавиш"
-        dialog.informativeText = "Используйте букву или цифру вместе с ⌘, ⌥ или ⌃. Esc отменяет запись."
-        dialog.addButton(withTitle: "Отмена")
+        dialog.messageText = localized("Нажмите сочетание клавиш", "Press a keyboard shortcut")
+        dialog.informativeText = localized("Используйте букву или цифру вместе с ⌘, ⌥ или ⌃. Esc отменяет запись.", "Use a letter or number with ⌘, ⌥ or ⌃. Press Esc to cancel.")
+        dialog.addButton(withTitle: localized("Отмена", "Cancel"))
         app?.pauseHotkeys()
         defer { app?.applyHotkeys() }
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
@@ -83,7 +101,7 @@ final class SettingsModel: ObservableObject {
                   !(event.keyCode == kVK_ANSI_2 && flags == [.command, .shift, .option]),
                   !(flags == [.command] && [kVK_ANSI_V, kVK_ANSI_Q].contains(Int(event.keyCode))) else {
                 NSSound.beep()
-                dialog.informativeText = "Сочетание недоступно. Попробуйте другую букву или цифру с ⌘, ⌥ или ⌃."
+                dialog.informativeText = localized("Сочетание недоступно. Попробуйте другую букву или цифру с ⌘, ⌥ или ⌃.", "Shortcut unavailable. Try another letter or number with ⌘, ⌥ or ⌃.")
                 return nil
             }
             self.objectWillChange.send()
@@ -105,7 +123,7 @@ final class SettingsWindow: NSWindow {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 924, height: 600),
                    styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
-        title = "Настройки ShotSnap"
+        title = localized("Настройки ShotSnap", "ShotSnap Settings")
         let split = NSSplitViewController()
         let navigation = NSHostingController(rootView: SettingsSidebar(model: model))
         let detail = NSHostingController(rootView: SettingsDetail(model: model))
@@ -173,14 +191,15 @@ private struct SettingsSidebar: View {
 
     var body: some View {
         List(SettingsSection.allCases, id: \.self, selection: $model.section) { section in
-            Label(section.rawValue, systemImage: section.symbol)
+            Label(section.title, systemImage: section.symbol)
         }
         .listStyle(.sidebar)
+        .id(model.language)
         .safeAreaInset(edge: .bottom, alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("ShotSnap").fontWeight(.medium)
                 if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
-                    Text("Версия \(version)").font(.caption)
+                    Text(localized("Версия \(version)", "Version \(version)")).font(.caption)
                 }
             }
             .foregroundStyle(.secondary)
@@ -221,7 +240,7 @@ private struct SettingsDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(model.section.rawValue).font(.title2.bold()).padding(.horizontal, 20).padding(.top, 18)
+            Text(model.section.title).font(.title2.bold()).padding(.horizontal, 20).padding(.top, 18)
             if model.section == .appearance {
                 DefaultAppearance(config: config)
             } else {
@@ -244,40 +263,45 @@ private struct SettingsDetail: View {
 
     @ViewBuilder private var general: some View {
         Section {
-            Toggle("Запускать при входе", isOn: Binding(get: {
+            Picker(localized("Язык", "Language"), selection: $model.language) {
+                Text(localized("Системный", "System Default")).tag(AppLanguage.system)
+                Text("Русский").tag(AppLanguage.ru)
+                Text("English").tag(AppLanguage.en)
+            }
+            Toggle(localized("Запускать при входе", "Open at Login"), isOn: Binding(get: {
                 SMAppService.mainApp.status == .enabled
             }, set: { _ in
                 model.app?.toggleLaunchAtLogin()
                 model.objectWillChange.send()
             }))
             if SMAppService.mainApp.status == .requiresApproval {
-                Button("Разрешить запуск при входе…") { SMAppService.openSystemSettingsLoginItems() }
+                Button(localized("Разрешить запуск при входе…", "Allow Opening at Login…")) { SMAppService.openSystemSettingsLoginItems() }
             }
-            Toggle("Звук затвора", isOn: model.binding(\.playSound))
-            Toggle("Показывать курсор на снимке", isOn: model.binding(\.includeCursor))
+            Toggle(localized("Звук затвора", "Shutter Sound"), isOn: model.binding(\.playSound))
+            Toggle(localized("Показывать курсор на снимке", "Show Pointer in Captures"), isOn: model.binding(\.includeCursor))
         }
-        Section("Разрешения macOS") {
-            permission("Запись экрана", "Для снимков и записи клипов", granted: CGPreflightScreenCaptureAccess()) {
+        Section(localized("Разрешения macOS", "macOS Permissions")) {
+            permission(localized("Запись экрана", "Screen Recording"), localized("Для снимков и записи клипов", "For screenshots and clips"), granted: CGPreflightScreenCaptureAccess()) {
                 model.app?.openScreenRecordingSettings()
             }
-            permission("Универсальный доступ", "Для съёмки элементов, сочетаний клавиш и вставки",
+            permission(localized("Универсальный доступ", "Accessibility"), localized("Для съёмки элементов, сочетаний клавиш и вставки", "For element capture, shortcuts and pasting"),
                        granted: AXIsProcessTrusted()) { model.app?.openAccessibilitySettings() }
-            permission("Мониторинг ввода", "Если сочетания клавиш не срабатывают",
+            permission(localized("Мониторинг ввода", "Input Monitoring"), localized("Если сочетания клавиш не срабатывают", "If keyboard shortcuts don’t work"),
                        granted: CGPreflightListenEventAccess()) { model.app?.openInputMonitoringSettings() }
         }
-        Section("Диагностика") {
+        Section(localized("Диагностика", "Diagnostics")) {
             let active = model.app?.shortcutsActive ?? false
-            LabeledContent("Сочетания клавиш", value: !config.interceptShortcut ? "Выключены" :
-                           (active ? "Работают" : "Проверьте разрешения"))
+            LabeledContent(localized("Сочетания клавиш", "Keyboard Shortcuts"), value: !config.interceptShortcut ? localized("Выключены", "Off") :
+                           (active ? localized("Работают", "Active") : localized("Проверьте разрешения", "Check permissions")))
             let memory = ImageStyler.currentPhysicalFootprintMB()
-            LabeledContent("Занято памяти", value: String(format: "%.1f МБ", memory > 0 ? memory : ImageStyler.currentResidentMB()))
+            LabeledContent(localized("Занято памяти", "Memory Usage"), value: String(format: localized("%.1f МБ", "%.1f MB"), memory > 0 ? memory : ImageStyler.currentResidentMB()))
         }
     }
 
     private func permission(_ title: String, _ note: String, granted: Bool, open: @escaping () -> Void) -> some View {
         LabeledContent {
-            if granted { Label("Разрешено", systemImage: "checkmark.circle").foregroundStyle(.secondary) }
-            else { Button("Открыть настройки…", action: open) }
+            if granted { Label(localized("Разрешено", "Allowed"), systemImage: "checkmark.circle").foregroundStyle(.secondary) }
+            else { Button(localized("Открыть настройки…", "Open Settings…"), action: open) }
         } label: {
             Text(title)
             Text(note)
@@ -298,39 +322,39 @@ private struct SettingsDetail: View {
     @ViewBuilder private var delivery: some View {
         Section {
             ForEach(CaptureAction.allCases, id: \.self) { item in
-                Toggle(item.rawValue, isOn: model.binding(item.setting))
+                Toggle(item.title, isOn: model.binding(item.setting))
             }
             if config.snapshot().needsPersistentPreview {
-                Text("Все действия выключены. Превью останется на экране до закрытия или нового захвата.")
+                Text(localized("Все действия выключены. Превью останется на экране до закрытия или нового захвата.", "All actions are off. The preview stays open until you close it or take another capture."))
                     .foregroundStyle(.secondary)
             }
         }
         Section {
-            Toggle("Вставлять автоматически", isOn: model.binding(\.autoPaste))
+            Toggle(localized("Вставлять автоматически", "Paste Automatically"), isOn: model.binding(\.autoPaste))
             let apps = targets
-            Picker("Куда вставлять", selection: Binding(get: { config.pasteTargetBundleID }, set: { value in
+            Picker(localized("Куда вставлять", "Paste Into"), selection: Binding(get: { config.pasteTargetBundleID }, set: { value in
                 config.pasteTargetName = apps.first(where: { $0.bundleID == value })?.name ?? ""
                 config.pasteTargetBundleID = value
                 model.objectWillChange.send()
             })) {
-                Text("Активное приложение").tag("")
+                Text(localized("Активное приложение", "Active App")).tag("")
                 ForEach(apps, id: \.bundleID) { app in Text(app.name).tag(app.bundleID) }
             }
-            Button("Выбрать приложение…") {
+            Button(localized("Выбрать приложение…", "Choose App…")) {
                 model.app?.chooseCustomTargetApp()
                 model.objectWillChange.send()
             }
             if !config.autoCopy && config.autoPaste {
-                Text("Для вставки ShotSnap временно меняет буфер и пытается вернуть его содержимое. Медленное приложение может получить прежние данные. Менеджеры буфера могут сохранить снимок в истории.")
+                Text(localized("Для вставки ShotSnap временно меняет буфер и пытается вернуть его содержимое. Медленное приложение может получить прежние данные. Менеджеры буфера могут сохранить снимок в истории.", "ShotSnap temporarily replaces the clipboard and tries to restore it after pasting. A slow app may receive the previous content. Clipboard managers may keep the capture in their history."))
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
-        Section("Файлы") {
-            Picker("Формат снимка", selection: model.binding(\.exportFormat)) {
+        Section(localized("Файлы", "Files")) {
+            Picker(localized("Формат снимка", "Screenshot Format"), selection: model.binding(\.exportFormat)) {
                 Text("PNG").tag(ExportFormat.png)
                 Text("JPEG").tag(ExportFormat.jpeg)
             }.pickerStyle(.segmented)
-            LabeledContent("Папка снимков") {
+            LabeledContent(localized("Папка снимков", "Capture Folder")) {
                 let directory = ScreenshotSaver.saveDirectory()
                 Button(directory.path) { NSWorkspace.shared.open(directory) }
                     .buttonStyle(.link).lineLimit(1).truncationMode(.middle).help(directory.path)
@@ -340,34 +364,34 @@ private struct SettingsDetail: View {
 
     private var clips: some View {
         Section {
-            Picker("Формат записи", selection: Binding(get: { config.clipFormat }, set: { format in
+            Picker(localized("Формат экспорта", "Export Format"), selection: Binding(get: { config.clipFormat }, set: { format in
                 model.app?.setClipFormat(format)
             })) {
                 Text("GIF").tag(ClipFormat.gif)
                 Text("MP4").tag(ClipFormat.mp4)
             }.pickerStyle(.segmented)
-            Text("Клипы используют общие параметры оформления и действия после съёмки. При отключённом сохранении для клипа создаётся временный файл.")
+            Text(localized("Клипы используют общие параметры оформления и действия после съёмки. При отключённом сохранении для клипа создаётся временный файл.", "Clips share appearance and post-capture settings. If saving is off, ShotSnap creates a temporary file."))
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
 
     @ViewBuilder private var shortcuts: some View {
         Section {
-            Picker("Снять область", selection: Binding(get: { config.hotkeyPreset }, set: model.chooseShortcut)) {
+            Picker(localized("Снять область", "Capture Region"), selection: Binding(get: { config.hotkeyPreset }, set: model.chooseShortcut)) {
                 ForEach(HotkeyPreset.allCases.filter { $0 != .custom }, id: \.self) { preset in
-                    Text(preset == .disabled ? "Выключить сочетания" : preset.shortLabel).tag(preset)
+                    Text(preset == .disabled ? localized("Выключить сочетания", "Disable Shortcuts") : preset.shortLabel).tag(preset)
                 }
                 if config.customKeyCode >= 0 { Text(config.customShortcutLabel).tag(HotkeyPreset.custom) }
             }
-            Button("Задать своё сочетание…") { model.recordShortcut() }
-            LabeledContent("Снять элемент", value: config.interceptShortcut ? "⌘⌥⇧2" : "Выключено")
+            Button(localized("Задать своё сочетание…", "Record Shortcut…")) { model.recordShortcut() }
+            LabeledContent(localized("Снять элемент", "Capture Element"), value: config.interceptShortcut ? "⌘⌥⇧2" : localized("Выключено", "Off"))
             if config.hotkeyPreset == .cmdShift4 {
-                Text("Это сочетание используется для системных снимков macOS.").foregroundStyle(.secondary)
+                Text(localized("Это сочетание используется для системных снимков macOS.", "macOS uses this shortcut for screenshots.")).foregroundStyle(.secondary)
             }
         }
         Section {
-            Button("Восстановить по умолчанию") { model.resetShortcuts() }
-            Text("Снять область ⌘⇧2  ·  Снять элемент ⌘⌥⇧2").foregroundStyle(.secondary)
+            Button(localized("Восстановить по умолчанию", "Restore Defaults")) { model.resetShortcuts() }
+            Text(localized("Снять область ⌘⇧2  ·  Снять элемент ⌘⌥⇧2", "Capture Region ⌘⇧2  ·  Capture Element ⌘⌥⇧2")).foregroundStyle(.secondary)
         }
     }
 }

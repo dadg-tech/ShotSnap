@@ -55,6 +55,8 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.shotsnap.app.pli
 
 ## Capture settings
 
+ShotSnap follows the system language by default. Choose **Settings → General → Language** (**Настройки → Основные → Язык**) to switch between English and Russian.
+
 Open the ShotSnap menu to capture a region (**Снять область**), select an element (**Снять элемент**), or record a clip (**Записать клип…**). **Повторить захват** takes a fresh shot of the last region or element. **Недавние** lists up to ten saved files that still exist. **Открыть папку** opens the macOS screenshot folder.
 
 The three switches under **После съёмки** also appear in **Настройки… → После съёмки**. Changes affect future screenshots and clips.
@@ -99,9 +101,11 @@ Smart selects the nearest suitable article or a high-confidence card. Otherwise 
 Scroll or use the arrow keys to change levels while the page stays in place. Nearly identical frames
 and oversized wrappers that extend far outside their parent are skipped.
 If no element or only the full area is available, press Space to drag a region or right-click to cancel.
-Element captures skip automatic margin trimming and post cleanup. Use the scissors button to preview cleanup for that shot or OCR to copy text. Your usual save and auto-paste settings still apply.
+Element captures skip automatic margin trimming and post cleanup. Use the sparkles button to preview cleanup for that shot or OCR to copy text. Your usual save and auto-paste settings still apply.
 
-**Record a clip:** Press `⌘⇧2`, tap `G`, and select the area. Press `Space` to stop or `Esc` to cancel. The clip preview shows its dimensions and file size. Use **Обрезать** to set the start and end, pick a theme, or export to the other format without re-recording. Choose the default format in **Настройки… → Клипы**.
+**Record a clip:** Choose **Record Clip…** or press `⌘⇧2` then `G`. Choose GIF or MP4 in the segmented control and select the area. Pressing `G` again keeps clip mode active. Press `Space` to stop or `Esc` to cancel. Both formats capture up to 24 fps. GIF export samples up to 18 fps.
+
+**Trim a clip:** Click **Trim** in the preview to open the macOS trimming timeline in the same panel. A temporary MP4 provides playback. Confirm to export the selected range from the original frames or cancel to keep the existing clip. Reopen Trim to adjust either end. Set the default export format in **Settings → Clips**.
 
 **Wallpaper** uses the desktop image of the captured display. For macOS Aerials, ShotSnap reads the local wallpaper selection and uses a still frame matching the display orientation and light or dark appearance. **Wallpaper (Blurred)** softens only the background. Both fall back to Graphite if macOS provides no readable image. The URL theme values are `wallpaper` and `wallpaper-blur`.
 

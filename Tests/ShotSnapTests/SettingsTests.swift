@@ -4,6 +4,30 @@ import XCTest
 @testable import ShotSnap
 
 final class SettingsTests: XCTestCase {
+    func testLanguageResolution() {
+        XCTAssertEqual(AppLanguage.system.resolved(preferred: ["ru-RU", "en"]), .ru)
+        XCTAssertEqual(AppLanguage.system.resolved(preferred: ["fr", "en-GB", "ru"]), .en)
+        XCTAssertEqual(AppLanguage.system.resolved(preferred: ["ja"]), .en)
+        XCTAssertEqual(AppLanguage.ru.resolved(preferred: ["en"]), .ru)
+        XCTAssertEqual(AppLanguage.en.resolved(preferred: ["ru"]), .en)
+    }
+
+    @MainActor
+    func testLanguageChoiceUpdatesMenuAndPersists() {
+        _ = NSApplication.shared
+        let original = AppLanguage.preference
+        defer { AppLanguage.preference = original }
+        let model = SettingsModel(config: ConfigStore())
+        let app = AppDelegate()
+        let menu = NSMenu()
+        for (language, title) in [(AppLanguage.ru, "Записать клип…"), (.en, "Record Clip…")] {
+            model.language = language
+            app.populateMenu(menu)
+            XCTAssertEqual(menu.items[2].title, title)
+            XCTAssertEqual(SettingsModel(config: ConfigStore()).language, language)
+        }
+    }
+
     @MainActor
     func testFreshInstallIsTransparentAndExplicitThemeSurvivesReload() throws {
         let suite = "ShotSnapTests-\(UUID().uuidString)"
@@ -41,9 +65,9 @@ final class SettingsTests: XCTestCase {
         let menu = NSMenu()
         app.populateMenu(menu)
         XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title), [
-            "Снять область", "Снять элемент", "Записать клип…", "После съёмки",
-            "Копировать в буфер", "Сохранять файл", "Показывать превью",
-            "Открыть папку", "Настройки…", "Выйти"
+            localized("Снять область", "Capture Region"), localized("Снять элемент", "Capture Element"), localized("Записать клип…", "Record Clip…"), localized("После съёмки", "After Capture"),
+            localized("Копировать в буфер", "Copy to Clipboard"), localized("Сохранять файл", "Save File"), localized("Показывать превью", "Show Preview"),
+            localized("Открыть папку", "Open Folder"), localized("Настройки…", "Settings…"), localized("Выйти", "Quit")
         ])
         XCTAssertEqual(menu.items.filter(\.isSeparatorItem).count, 3)
         XCTAssertEqual(menu.items[0].keyEquivalent, "2")
@@ -53,8 +77,8 @@ final class SettingsTests: XCTestCase {
         for item in menu.items where item.action != nil && item.view == nil {
             XCTAssertNotNil(item.image, item.title)
         }
-        let copy = try XCTUnwrap(menu.item(withTitle: "Копировать в буфер")?.view as? MenuSwitchRow)
-        let save = try XCTUnwrap(menu.item(withTitle: "Сохранять файл")?.view as? MenuSwitchRow)
+        let copy = try XCTUnwrap(menu.item(withTitle: localized("Копировать в буфер", "Copy to Clipboard"))?.view as? MenuSwitchRow)
+        let save = try XCTUnwrap(menu.item(withTitle: localized("Сохранять файл", "Save File"))?.view as? MenuSwitchRow)
         let selection = try XCTUnwrap(copy.subviews.compactMap { $0 as? NSVisualEffectView }.first)
         XCTAssertEqual(selection.material, .selection)
         copy.highlight(true)
@@ -72,13 +96,13 @@ final class SettingsTests: XCTestCase {
         config.recentFilePaths = [#filePath, "/nonexistent/\(UUID().uuidString)"]
         config.hotkeyPreset = .disabled
         app.populateMenu(menu)
-        XCTAssertEqual(menu.items[3].title, "Повторить захват")
+        XCTAssertEqual(menu.items[3].title, localized("Повторить захват", "Repeat Capture"))
         XCTAssertEqual(menu.items.compactMap(\.submenu).count, 1)
-        XCTAssertEqual(menu.item(withTitle: "Недавние")?.submenu?.items.map(\.title), ["SettingsTests.swift"])
+        XCTAssertEqual(menu.item(withTitle: localized("Недавние", "Recent"))?.submenu?.items.map(\.title), ["SettingsTests.swift"])
         XCTAssertTrue(menu.items.prefix(2).allSatisfy { $0.keyEquivalent.isEmpty })
         config.recentFilePaths = []
         app.populateMenu(menu)
-        XCTAssertNil(menu.item(withTitle: "Недавние"))
+        XCTAssertNil(menu.item(withTitle: localized("Недавние", "Recent")))
     }
 
     @MainActor
@@ -178,8 +202,8 @@ final class SettingsTests: XCTestCase {
             XCTAssertTrue(common.isSubset(of: palette))
             XCTAssertTrue(palette.contains(theme))
         }
-        for (name, title, width) in [("text.viewfinder", "OCR", 57.6), ("doc.on.clipboard", "Вставить", 134.0),
-                                     ("slider.horizontal.3", "Оформление", 124.0)] {
+        for (name, title, width) in [("text.viewfinder", "OCR", 57.6), ("doc.on.clipboard", localized("Вставить", "Paste"), 134.0),
+                                     ("slider.horizontal.3", localized("Оформление", "Appearance"), 124.0)] {
             let height = NSButton(title: title, target: nil, action: nil).intrinsicContentSize.height
             let button = GlassButton(frame: CGRect(x: 0, y: 0, width: width, height: height),
                                      title: title, symbolName: name,
@@ -231,13 +255,13 @@ final class SettingsTests: XCTestCase {
         func button(_ label: String) -> GlassButton? {
             content.subviews.compactMap { $0 as? GlassButton }.first { $0.toolTip == label }
         }
-        defer { _ = button("Закрыть")?.accessibilityPerformPress() }
+        defer { _ = button(localized("Закрыть", "Close"))?.accessibilityPerformPress() }
         let initial = content.subviews.compactMap { $0 as? ThemeSwatchButton }
         for theme in [BackgroundTheme.apricot, .jade, .blackCherry] {
             let swatch = try XCTUnwrap(initial.first { $0.theme == theme })
             XCTAssertTrue(swatch.accessibilityPerformPress())
             XCTAssertTrue(swatch.isSelected)
-            let copy = try XCTUnwrap(button("Скопировать файл клипа"))
+            let copy = try XCTUnwrap(button(localized("Скопировать файл клипа", "Copy Clip File")))
             XCTAssertFalse(copy.isHidden)
             XCTAssertTrue(copy.isEnabled)
         }
@@ -286,14 +310,14 @@ final class SettingsTests: XCTestCase {
                                                onDismiss: { dismissed += 1 })
             toast.show(displayID: nil, pngData: data, width: image.width, height: image.height,
                        statusText: "Проверка превью", currentTheme: theme, cleanEnabled: false,
-                       sendLabel: "Вставить", persistent: true, actions: actions)
+                       sendLabel: localized("Вставить в Telegram", "Paste into Telegram"), persistent: true, actions: actions)
         }
         show()
         let panel = try XCTUnwrap(app.windows.first { window in
-            window.contentView?.subviews.contains(where: { ($0 as? GlassButton)?.title == "Оформление" }) == true
+            window.contentView?.subviews.contains(where: { ($0 as? GlassButton)?.title == localized("Оформление", "Appearance") }) == true
         })
         let button = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? GlassButton }
-            .first { $0.title == "Оформление" })
+            .first { $0.title == localized("Оформление", "Appearance") })
         toast.hideForCapture()
         XCTAssertFalse(panel.isVisible)
         show()
@@ -308,8 +332,8 @@ final class SettingsTests: XCTestCase {
         func action(_ title: String) throws -> GlassButton {
             try XCTUnwrap(content.subviews.compactMap { $0 as? GlassButton }.first { $0.title == title && !$0.isHidden })
         }
-        let nativeHeight = NSButton(title: "Копировать", target: nil, action: nil).intrinsicContentSize.height
-        for name in ["Копировать", "Вставить", "OCR", "Оформление"] {
+        let nativeHeight = NSButton(title: localized("Копировать", "Copy"), target: nil, action: nil).intrinsicContentSize.height
+        for name in [localized("Копировать", "Copy"), localized("Вставить", "Paste"), "OCR", localized("Оформление", "Appearance")] {
             XCTAssertEqual(try action(name).frame.height, nativeHeight, accuracy: 0.5)
         }
         XCTAssertTrue(try swatch(.apricot).accessibilityPerformPress())
@@ -318,10 +342,12 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(app.windows.contains { $0 is AppearancePanel && $0.isVisible })
         XCTAssertTrue(try swatch(.jade).isSelected)
         XCTAssertEqual(applied, [.apricot, .jade])
-        XCTAssertTrue(try action("Копировать").accessibilityPerformPress())
-        XCTAssertTrue(try action("Вставить").isEnabled)
+        XCTAssertTrue(try action(localized("Копировать", "Copy")).accessibilityPerformPress())
+        XCTAssertTrue(try action(localized("Вставить", "Paste")).isEnabled)
+        XCTAssertEqual(try action(localized("Вставить", "Paste")).accessibilityLabel(),
+                       localized("Вставить в Telegram", "Paste into Telegram"))
         XCTAssertTrue(try action("OCR").isEnabled)
-        XCTAssertNil(content.subviews.first { ($0 as? GlassButton)?.title == "Готово" })
+        XCTAssertNil(content.subviews.first { ($0 as? GlassButton)?.title == localized("Готово", "Done") })
         XCTAssertTrue(copied.isEmpty)
         show(.apricot) // A stale save completion must not release a queued action.
         XCTAssertTrue(try swatch(.jade).isSelected)
@@ -331,7 +357,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(copied, [.jade])
         XCTAssertTrue(try swatch(.blackCherry).accessibilityPerformPress())
         XCTAssertEqual(applied, [.apricot, .jade, .blackCherry])
-        XCTAssertTrue(try action("Вставить").isEnabled)
+        XCTAssertTrue(try action(localized("Вставить", "Paste")).isEnabled)
         XCTAssertTrue(try swatch(.blackCherry).isSelected)
         toast.setPhotoRendering(false) // A failed export restores the old image and actions.
         XCTAssertTrue(try swatch(.jade).isSelected)

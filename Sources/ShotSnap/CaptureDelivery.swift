@@ -42,7 +42,7 @@ final class CaptureDelivery {
         case .image(let styled):
             let image = NSPasteboardItem()
             guard image.setData(styled.data, forType: .init(styled.mimeType.identifier)) else {
-                return Result(notice: "Ошибка копирования", failed: true)
+                return Result(notice: localized("Ошибка копирования", "Copy failed"), failed: true)
             }
             item = image
         case .clip(let url): item = url as NSURL
@@ -56,14 +56,14 @@ final class CaptureDelivery {
                 board.clearContents()
                 if board.writeObjects([item]) { result.count = board.changeCount }
             }
-            if result.count == nil { return Result(notice: "Ошибка копирования", failed: true) }
+            if result.count == nil { return Result(notice: localized("Ошибка копирования", "Copy failed"), failed: true) }
         }
         guard config.autoPaste else { return result }
         guard permitted() else {
-            return Result(count: result.count, notice: "Нет доступа для вставки", failed: true)
+            return Result(count: result.count, notice: localized("Нет доступа для вставки", "No permission to paste"), failed: true)
         }
         guard CaptureClipboard.allowsAutoPaste(enabled: config.autoPaste, cleanupPending: cleanupPending) else {
-            return Result(count: result.count, notice: "Вставка отменена при очистке", failed: true)
+            return Result(count: result.count, notice: localized("Вставка отменена при очистке", "Paste cancelled during cleanup"), failed: true)
         }
 
         var ready = false
@@ -77,8 +77,8 @@ final class CaptureDelivery {
                 return ready
             }, send: send)
         }
-        result.notice = sent ? "Вставка запрошена" :
-            (ready ? "Буфер недоступен или изменён" : "Цель вставки недоступна")
+        result.notice = sent ? localized("Вставка запрошена", "Paste requested") :
+            (ready ? localized("Буфер недоступен или изменён", "Clipboard unavailable or changed") : localized("Цель вставки недоступна", "Paste target unavailable"))
         result.failed = !sent
         return result
     }

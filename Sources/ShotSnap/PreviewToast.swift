@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// Use the current AppKit button metrics for the compact panel's action rows.
 @MainActor
 private enum PreviewLayout {
-    static let buttonHeight = NSButton(title: "Копировать", target: nil, action: nil).intrinsicContentSize.height
+    static let buttonHeight = NSButton(title: localized("Копировать", "Copy"), target: nil, action: nil).intrinsicContentSize.height
     static let actionsY: CGFloat = 14
     static let toolsY = actionsY + buttonHeight + 6
     static let appearanceY = toolsY + buttonHeight + 6
@@ -276,14 +276,14 @@ final class PreviewToast {
     }
 
     func setClipEncoding(_ format: ClipFormat?, error: Bool = false) {
-        setExporting(format.map { "Экспорт \($0.rawValue.uppercased())…" },
-                     failure: error ? "Ошибка экспорта. Показан прежний клип" : nil)
+        setExporting(format.map { localized("Экспорт \($0.rawValue.uppercased())…", "Exporting \($0.rawValue.uppercased())…") },
+                     failure: error ? localized("Ошибка экспорта. Показан прежний клип", "Export failed. Showing previous clip") : nil)
     }
 
     func setPhotoRendering(_ active: Bool) {
         guard contentView?.clipURL == nil else { return }
-        setExporting(active ? "Применяю оформление…" : nil,
-                     failure: active ? nil : "Не удалось применить оформление")
+        setExporting(active ? localized("Применяю оформление…", "Applying style…") : nil,
+                     failure: active ? nil : localized("Не удалось применить оформление", "Could not apply style"))
     }
 
     private func setExporting(_ message: String?, failure: String?) {
@@ -528,7 +528,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let pinButton: GlassButton
     private let editButton: GlassButton
     private let liveButton: GlassButton
-    private let trimButton = GlassButton(frame: .zero, title: "Обрезать", symbolName: "scissors",
+    private let trimButton = GlassButton(frame: .zero, title: localized("Обрезать", "Trim"), symbolName: "scissors",
                                          fontSize: NSFont.smallSystemFontSize)
     private var clipTrim: PreviewToast.Trim?
     private(set) var clipURL: URL?
@@ -539,7 +539,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let sendButton: GlassButton
     private let appearanceButton = GlassButton(
         frame: NSRect(x: 14, y: PreviewLayout.appearanceY, width: 124, height: PreviewLayout.buttonHeight),
-        title: "Оформление", symbolName: "slider.horizontal.3", fontSize: NSFont.systemFontSize
+        title: localized("Оформление", "Appearance"), symbolName: "slider.horizontal.3", fontSize: NSFont.systemFontSize
     )
     private var swatchButtons: [ThemeSwatchButton] = []
     private var wallpapers: WallpaperPreviews?
@@ -640,7 +640,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         )
         self.copyButton = GlassButton(
             frame: NSRect(x: inset + revealW + gap, y: actionY, width: copyW, height: actionH),
-            title: "Копировать",
+            title: localized("Копировать", "Copy"),
             symbolName: "doc.on.doc",
             style: .secondary,
             fontSize: NSFont.systemFontSize,
@@ -708,7 +708,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         statusLabel.stringValue = statusText
         addSubview(statusLabel)
 
-        closeButton.toolTip = "Закрыть"
+        closeButton.toolTip = localized("Закрыть", "Close")
         closeButton.onClick = onDismissRequested
         addSubview(closeButton)
 
@@ -741,41 +741,41 @@ private final class ToastContentView: NSView, NSDraggingSource {
         addSubview(dimensionLabel)
 
         // Tools row
-        cleanButton.toolTip = cleanEnabled ? "Отключить очистку поста" : "Включить очистку поста"
+        cleanButton.toolTip = cleanEnabled ? localized("Отключить очистку поста", "Disable post cleanup") : localized("Включить очистку поста", "Enable post cleanup")
         cleanButton.onClick = { [weak self] in self?.beginAppearance(toggleClean: true) }
         addSubview(cleanButton)
 
-        ocrButton.toolTip = "Скопировать распознанный текст"
+        ocrButton.toolTip = localized("Скопировать распознанный текст", "Copy recognized text")
         ocrButton.onClick = { [weak self] in self?.handleOCRClick() }
         addSubview(ocrButton)
 
-        pinButton.toolTip = "Закрепить на экране"
+        pinButton.toolTip = localized("Закрепить на экране", "Pin to Screen")
         pinButton.onClick = { [weak self] in self?.actions.onPin() }
         addSubview(pinButton)
 
-        editButton.toolTip = "Добавить пометки или скрыть часть снимка"
+        editButton.toolTip = localized("Добавить пометки или скрыть часть снимка", "Annotate or redact the screenshot")
         editButton.onClick = { [weak self] in self?.actions.onEdit() }
         addSubview(editButton)
 
-        liveButton.toolTip = "Записать клип этой области"
+        liveButton.toolTip = localized("Записать клип этой области", "Record a clip of this area")
         liveButton.onClick = { [weak self] in
             guard let self else { return }
             if let toggle = self.actions.onToggleClipFormat { toggle() }
             else { self.actions.onLive?() }
         }
         addSubview(liveButton)
-        trimButton.toolTip = "Выбрать начало и конец клипа"
+        trimButton.toolTip = localized("Выбрать начало и конец клипа", "Select clip start and end")
         trimButton.onClick = { [weak self] in self?.beginTrim() }
         addSubview(trimButton)
         layoutTools()
 
         // Bottom primary action row
-        revealButton.toolTip = "Показать в Finder"
+        revealButton.toolTip = localized("Показать в Finder", "Show in Finder")
         revealButton.isEnabled = hasSavedFile
         revealButton.onClick = { [weak self] in self?.actions.onRevealInFinder() }
         addSubview(revealButton)
 
-        copyButton.toolTip = clipURL == nil ? "Скопировать снимок" : "Скопировать файл клипа"
+        copyButton.toolTip = clipURL == nil ? localized("Скопировать снимок", "Copy Screenshot") : localized("Скопировать файл клипа", "Copy Clip File")
         copyButton.onClick = { [weak self] in self?.handleCopyClick() }
         addSubview(copyButton)
 
@@ -792,8 +792,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
                 if self.isExporting {
                     self.pendingTool = (button, NSWorkspace.shared.frontmostApplication?.processIdentifier,
                                         NSPasteboard.general.changeCount)
-                    self.statusLabel.stringValue = button === self.copyButton ? "Готовлю к копированию…" :
-                        (button === self.sendButton ? "Готовлю к вставке…" : "Применяю оформление…")
+                    self.statusLabel.stringValue = button === self.copyButton ? localized("Готовлю к копированию…", "Preparing to copy…") :
+                        (button === self.sendButton ? localized("Готовлю к вставке…", "Preparing to paste…") : localized("Применяю оформление…", "Applying style…"))
                 } else {
                     action?()
                 }
@@ -810,12 +810,12 @@ private final class ToastContentView: NSView, NSDraggingSource {
         guard window?.isVisible == true, !isExporting, button.isEnabled, !button.isHidden else { return }
         if button === sendButton &&
             (pending.target == nil || pending.target != NSWorkspace.shared.frontmostApplication?.processIdentifier) {
-            statusLabel.stringValue = "Приложение сменилось. Повторите вставку"
+            statusLabel.stringValue = localized("Приложение сменилось. Повторите вставку", "App changed. Try pasting again")
             return
         }
         if (button === sendButton || button === copyButton || button === ocrButton),
            pending.changeCount != NSPasteboard.general.changeCount, !actions.ownsClipboard() {
-            statusLabel.stringValue = "Буфер изменился. Повторите действие"
+            statusLabel.stringValue = localized("Буфер изменился. Повторите действие", "Clipboard changed. Try again")
             return
         }
         button.onClick?()
@@ -877,7 +877,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     func showCleanupFailure() {
-        statusText = "Не удалось очистить снимок"
+        statusText = localized("Не удалось очистить снимок", "Could not clean up screenshot")
         statusLabel.stringValue = statusText
     }
 
@@ -919,7 +919,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         sendButton.toolTip = sendLabel
         revealButton.isEnabled = hasSavedFile
 
-        cleanButton.toolTip = cleanEnabled ? "Отключить очистку поста" : "Включить очистку поста"
+        cleanButton.toolTip = cleanEnabled ? localized("Отключить очистку поста", "Disable post cleanup") : localized("Включить очистку поста", "Enable post cleanup")
         cleanButton.style = cleanEnabled ? .activeTint(.systemTeal) : .secondary
 
     }
@@ -928,7 +928,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         let destination = clipURL == nil ? format : format.toggled
         liveButton.title = destination.rawValue.uppercased()
         if clipURL != nil {
-            liveButton.toolTip = "Экспорт в \(liveButton.title)"
+            liveButton.toolTip = localized("Экспорт в \(liveButton.title)", "Export as \(liveButton.title)")
             liveButton.title = localized("В ", "To ") + destination.rawValue.uppercased()
             liveButton.symbolName = "arrow.triangle.2.circlepath"
             liveButton.style = .secondary
@@ -954,7 +954,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     private func updateDimensions() {
-        let dimensions = "\(imgWidth)×\(imgHeight)"
+        let dimensions = "\(imgWidth) × \(imgHeight)"
         if let fileSizeBytes {
             let size = ByteCountFormatter.string(fromByteCount: fileSizeBytes, countStyle: .file)
             dimensionLabel.stringValue = "\(dimensions) • \(size)"
@@ -1100,7 +1100,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     private func showOCRResult(_ found: Bool) {
         isReading = false
-        ocrButton.title = found ? "" : "Нет"
+        ocrButton.title = found ? "" : localized("Нет", "None")
         ocrButton.symbolName = found ? "checkmark" : "exclamationmark.circle"
         ocrButton.style = found ? .activeTint(.systemGreen) : .secondary
         let reset = DispatchWorkItem { [weak self] in
@@ -1117,11 +1117,11 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private func handleCopyClick() {
         actions.onCopy()
         copyFeedbackReset?.cancel()
-        copyButton.title = "Готово"
+        copyButton.title = localized("Готово", "Done")
         copyButton.symbolName = "checkmark"
         copyButton.style = .activeTint(.systemGreen)
         let reset = DispatchWorkItem { [weak self] in
-            self?.copyButton.title = "Копировать"
+            self?.copyButton.title = localized("Копировать", "Copy")
             self?.copyButton.symbolName = "doc.on.doc"
             self?.copyButton.style = .secondary
             self?.copyFeedbackReset = nil

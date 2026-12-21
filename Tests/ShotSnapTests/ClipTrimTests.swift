@@ -57,6 +57,13 @@ final class ClipTrimTests: XCTestCase {
                 try await Task.sleep(for: .milliseconds(40))
             }
             XCTAssertFalse(view.isHidden)
+            try await Task.sleep(for: .milliseconds(600))
+            func buttonsIn(_ parent: NSView) -> [NSButton] {
+                parent.subviews.compactMap { $0 as? NSButton } + parent.subviews.flatMap(buttonsIn)
+            }
+            let nativeButtons = buttonsIn(view)
+            let cancel = try XCTUnwrap(nativeButtons.first { $0.keyEquivalent == "\u{1B}" })
+            let apply = try XCTUnwrap(nativeButtons.first { $0.keyEquivalent == "\r" })
             XCTAssertGreaterThan(panel.frame.width, initial.width)
             let item = try XCTUnwrap(view.player?.currentItem)
             let url = try XCTUnwrap((item.asset as? AVURLAsset)?.url)
@@ -64,10 +71,40 @@ final class ClipTrimTests: XCTestCase {
             XCTAssertEqual(url.pathExtension, "mp4")
             XCTAssertEqual(item.reversePlaybackEndTime.seconds, 0.25, accuracy: 0.01)
             XCTAssertEqual(item.forwardPlaybackEndTime.seconds, 1.75, accuracy: 0.01)
-            _ = buttons.first { $0.symbolName == "xmark" }?.accessibilityPerformPress()
+            if format == .mp4 {
+                // The local AVKit timeline is 600 pt wide with its left handle at 0.25 s.
+                // Dispatch only to the synthetic panel, never to the system event stream.
+                for (type, x) in [(NSEvent.EventType.leftMouseDown, 143), (.leftMouseDragged, 200), (.leftMouseUp, 200)] {
+                    let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 38),
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                        context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                    panel.sendEvent(event)
+                }
+                try await Task.sleep(for: .milliseconds(500))
+                XCTAssertTrue(apply.isEnabled)
+                apply.performClick(nil)
+            } else {
+                cancel.performClick(nil)
+            }
+            for _ in 0..<80 where panel.contentView === editor {
+                try await Task.sleep(for: .milliseconds(40))
+            }
+            XCTAssertEqual(panel.frame, initial)
+            XCTAssertTrue(buttons.contains { $0.window === panel && $0.symbolName == "doc.on.doc" })
             XCTAssertNil(view.player)
             XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
             XCTAssertTrue(FileManager.default.fileExists(atPath: clip.url.path))
+            if format == .mp4 {
+                let copy = try XCTUnwrap(buttons.first { $0.symbolName == "doc.on.doc" })
+                for _ in 0..<120 where !copy.isEnabled {
+                    try await Task.sleep(for: .milliseconds(40))
+                }
+                let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                let output = try XCTUnwrap(files.first { $0.pathExtension == "mp4" && $0 != clip.url })
+                let duration = try await AVURLAsset(url: output).load(.duration)
+                XCTAssertGreaterThan(duration.seconds, 0)
+                XCTAssertLessThan(duration.seconds, trim.range.upperBound - trim.range.lowerBound)
+            }
         }
     }
 }

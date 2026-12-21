@@ -98,14 +98,14 @@ final class RecordingHUD {
         glass.addSubview(badge)
 
         let stop = GlassButton(frame: CGRect(x: 149, y: 10, width: 75, height: 24),
-                               title: "Stop", symbolName: "stop.fill", style: .activeTint(.systemRed), fontSize: 13)
+                               title: localized("Стоп", "Stop"), symbolName: "stop.fill", style: .activeTint(.systemRed), fontSize: 13)
         stop.onClick = onStop
-        stop.toolTip = "Stop recording (Space or Return)"
+        stop.toolTip = localized("Остановить запись (Пробел или Return)", "Stop recording (Space or Return)")
         glass.addSubview(stop)
         let cancel = GlassButton(frame: CGRect(x: 231, y: 10, width: 24, height: 24),
                                  symbolName: "xmark", style: .iconOnly, fontSize: 11)
         cancel.onClick = onCancel
-        cancel.toolTip = "Cancel recording (Esc)"
+        cancel.toolTip = localized("Отменить запись (Esc)", "Cancel recording (Esc)")
         glass.addSubview(cancel)
 
         panel.contentView = glass
@@ -214,7 +214,7 @@ final class RecordingHUD {
         glass.addSubview(spinner)
         spinner.startAnimation(nil)
 
-        let label = NSTextField(labelWithString: "Encoding \(format.rawValue.uppercased())…")
+        let label = NSTextField(labelWithString: localized("Экспорт \(format.rawValue.uppercased())…", "Encoding \(format.rawValue.uppercased())…"))
         label.font = .systemFont(ofSize: 12, weight: .semibold)
         label.sizeToFit()
         let groupWidth = spinner.frame.width + 8 + label.frame.width

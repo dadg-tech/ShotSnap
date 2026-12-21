@@ -25,7 +25,7 @@ enum BackgroundTheme: String, CaseIterable, Sendable {
 
     var title: String {
         switch self {
-        case .clean: return "Прозрачный"
+        case .clean: return localized("Прозрачный", "Transparent")
         case .graphite: return "Graphite"
         case .ocean: return "Ocean"
         case .sunset: return "Sunset"
@@ -35,9 +35,9 @@ enum BackgroundTheme: String, CaseIterable, Sendable {
         case .apricot: return "Apricot"
         case .jade: return "Jade"
         case .blackCherry: return "Black Cherry"
-        case .custom: return "Свой цвет"
-        case .wallpaper: return "Обои"
-        case .blurredWallpaper: return "Обои с размытием"
+        case .custom: return localized("Свой цвет", "Custom Color")
+        case .wallpaper: return localized("Обои", "Wallpaper")
+        case .blurredWallpaper: return localized("Обои с размытием", "Blurred Wallpaper")
         }
     }
 

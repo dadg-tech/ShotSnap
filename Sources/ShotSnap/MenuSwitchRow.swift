@@ -9,7 +9,7 @@ private struct MenuSwitch: View {
 
     var body: some View {
         let enabled = model.binding(action.setting)
-        Toggle(action.rawValue, isOn: enabled)
+        Toggle(action.title, isOn: enabled)
             .toggleStyle(.switch)
             .labelsHidden()
             .controlSize(.mini)
@@ -23,7 +23,7 @@ private struct MenuSwitch: View {
                     Capsule().fill(Color(nsColor: .controlAccentColor)).padding(0.5)
                 }
             }
-            .accessibilityLabel(action.rawValue)
+            .accessibilityLabel(action.title)
     }
 }
 
@@ -37,7 +37,7 @@ final class MenuSwitchRow: NSView {
     init(_ action: CaptureAction, model: SettingsModel) {
         binding = action
         self.model = model
-        label = NSTextField(labelWithString: action.rawValue)
+        label = NSTextField(labelWithString: action.title)
         super.init(frame: NSRect(x: 0, y: 0, width: 260, height: 25))
         autoresizingMask = [.width]
         selection.frame = bounds.insetBy(dx: 6, dy: 1)

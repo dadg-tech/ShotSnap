@@ -225,14 +225,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    func languageDidChange() {
+        settingsWindow?.title = localized("Настройки ShotSnap", "ShotSnap Settings")
+        updateStatusIcon()
+    }
+
     private func updateStatusIcon() {
         guard let button = statusItem?.button else { return }
         let ready = CGPreflightScreenCaptureAccess() && (!config.interceptShortcut || hotkey.isRunning)
         let symbol = ready ? "camera.viewfinder" : "exclamationmark.triangle"
-        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: ready ? "ShotSnap Ready" : "ShotSnap Needs Permissions")
+        let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: ready ? localized("Приложение ShotSnap готово", "ShotSnap Ready") : localized("ShotSnap требуются разрешения", "ShotSnap Needs Permissions"))
         icon?.isTemplate = true
         button.image = icon
-        button.toolTip = ready ? "ShotSnap" : "ShotSnap — проверьте разрешения в настройках"
+        button.toolTip = ready ? "ShotSnap" : localized("ShotSnap — проверьте разрешения в настройках", "ShotSnap — check permissions in Settings")
         if settingsWindow?.isVisible == true { settings.objectWillChange.send() }
     }
 
@@ -439,21 +444,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard snapshot.showPreview || snapshot.needsPersistentPreview || failed else { return }
         showClipPreview(clip, at: url, saved: savedURL != nil, config: clip.session?.baseConfig ?? snapshot, trim: nil,
                         storageLimited: storageLimited, copied: delivery.count != nil,
-                        notice: snapshot.saveToDisk && savedURL == nil ? "Не удалось сохранить" : delivery.notice, persistent: failed)
+                        notice: snapshot.saveToDisk && savedURL == nil ? localized("Не удалось сохранить", "Could not save") : delivery.notice, persistent: failed)
     }
 
     func showClipPreview(_ clip: RecordedClip, at url: URL, saved: Bool, config snapshot: StyleConfig,
                                  trim: ClosedRange<TimeInterval>?, storageLimited: Bool = false, copied: Bool,
                                  notice: String? = nil, persistent: Bool = false) {
         let session = clip.session
-        let label = notice ?? (storageLimited ? "Лимит записи" :
-            (copied ? (saved ? "Сохранено и скопировано" : "Скопировано") : (saved ? "Сохранено" : "Клип готов")))
-        let status = String(format: "%@ • %.1f с (%@)", label, clip.duration, clip.format.rawValue.uppercased())
+        let label = notice ?? (storageLimited ? localized("Лимит записи", "Recording limit reached") :
+            (copied ? (saved ? localized("Сохранено и скопировано", "Saved and copied") : localized("Скопировано", "Copied")) : (saved ? localized("Сохранено", "Saved") : localized("Клип готов", "Clip ready"))))
+        let status = String(format: localized("%@ • %.1f с (%@)", "%@ • %.1f s (%@)"), label, clip.duration, clip.format.rawValue.uppercased())
         toast.show(
             displayID: session?.displayID,
             pngData: clip.pngData, width: clip.pixelWidth, height: clip.pixelHeight,
             statusText: status, currentTheme: snapshot.theme, cleanEnabled: snapshot.stripPostUI,
-            sendLabel: config.pasteTargetName.isEmpty ? "Вставить" : "Вставить в \(config.pasteTargetName)",
+            sendLabel: config.pasteTargetName.isEmpty ? localized("Вставить", "Paste") : localized("Вставить в \(config.pasteTargetName)", "Paste into \(config.pasteTargetName)"),
             hasSavedFile: true, clipURL: url, clipFormat: clip.format, fileSizeBytes: clip.fileSizeBytes,
             clipTrim: session.map { PreviewToast.Trim(session: $0, style: snapshot, range: trim ?? 0...$0.duration) },
             persistent: persistent || snapshot.needsPersistentPreview,
@@ -625,8 +630,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 session.clipboard.changeCount = delivery.count
                 session.autoCopy = snapshot.autoCopy
                 let elapsedMs = Self.elapsedMilliseconds(since: t0)
-                let label = delivery.notice ?? (delivery.count != nil ? "Скопировано" : "Снимок готов")
-                let statusText = String(format: "%@ • %.0f мс", label, elapsedMs)
+                let label = delivery.notice ?? (delivery.count != nil ? localized("Скопировано", "Copied") : localized("Снимок готов", "Screenshot ready"))
+                let statusText = String(format: localized("%@ • %.0f мс", "%@ • %.0f ms"), label, elapsedMs)
                 session.persistent = snapshot.needsPersistentPreview || delivery.failed
 
                 // With no other destination, confirm the save before dropping the
@@ -651,7 +656,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
                     self.lastCleanEnabled = snapshot.stripPostUI
                     self.lastCaptureTrimEnabled = snapshot.autoTrimMargins
-                    self.lastCaptureStatusText = saveOnly ? "Не удалось сохранить" : statusText
+                    self.lastCaptureStatusText = saveOnly ? localized("Не удалось сохранить", "Could not save") : statusText
                     self.publishedRenderGeneration = gen
                     self.presentPreviewToast(
                         styled: styled,
@@ -681,7 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             if savedURL == nil { session.persistent = true }
                             self.presentPreviewToast(
                                 styled: styled,
-                                statusText: savedURL == nil ? "Не удалось сохранить" : "Сохранено • \(self.lastCaptureStatusText)",
+                                statusText: savedURL == nil ? localized("Не удалось сохранить", "Could not save") : localized("Сохранено • \(self.lastCaptureStatusText)", "Saved • \(self.lastCaptureStatusText)"),
                                 theme: snapshot.theme,
                                 cleanEnabled: canCleanNow,
                                 hasSavedFile: savedURL != nil
@@ -831,7 +836,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard success else {
                     if self.saveSession === session, self.renderGeneration == generation,
                        self.lastShot != nil {
-                        self.lastCaptureStatusText = "Не удалось очистить снимок"
+                        self.lastCaptureStatusText = localized("Не удалось очистить снимок", "Could not clean up screenshot")
                         self.toast.showCleanupFailure()
                     }
                     return
@@ -878,7 +883,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cleanEnabled: Bool,
         hasSavedFile: Bool
     ) {
-        let sendLabel = config.pasteTargetName.isEmpty ? "Вставить" : "Вставить в \(config.pasteTargetName)"
+        let sendLabel = config.pasteTargetName.isEmpty ? localized("Вставить", "Paste") : localized("Вставить в \(config.pasteTargetName)", "Paste into \(config.pasteTargetName)")
         toast.show(
             displayID: lastShot?.displayID,
             pngData: styled.pngData,
@@ -1185,8 +1190,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))
                 self.saveSession?.clipboard.changeCount = pb.changeCount
             }
-            let label = shouldCopy ? "Скопировано" : "Снимок готов"
-            let statusText = String(format: "%@ • %.0f мс", label, ms)
+            let label = shouldCopy ? localized("Скопировано", "Copied") : localized("Снимок готов", "Screenshot ready")
+            let statusText = String(format: localized("%@ • %.0f мс", "%@ • %.0f ms"), label, ms)
             self.lastCaptureStatusText = statusText
             self.publishedRenderGeneration = gen
             self.presentPreviewToast(
@@ -1306,18 +1311,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         let shortcut = config.captureKey
-        command("Снять область", "viewfinder", #selector(beginCapture), shortcut.character,
+        command(localized("Снять область", "Capture Region"), "viewfinder", #selector(beginCapture), shortcut.character,
                 NSEvent.ModifierFlags(rawValue: UInt(shortcut.flags.rawValue)))
-        command("Снять элемент", "cursorarrow.rays", #selector(beginElementCapture),
+        command(localized("Снять элемент", "Capture Element"), "cursorarrow.rays", #selector(beginElementCapture),
                 config.interceptShortcut ? "2" : "", [.command, .option, .shift])
-        command("Записать клип…", "record.circle", #selector(beginClipSelection))
+        command(localized("Записать клип…", "Record Clip…"), "record.circle", #selector(beginClipSelection))
         if config.lastRegionRect != nil {
-            command("Повторить захват", "arrow.clockwise", #selector(captureLastRegion))
+            command(localized("Повторить захват", "Repeat Capture"), "arrow.clockwise", #selector(captureLastRegion))
         }
         menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: "После съёмки"))
+        menu.addItem(.sectionHeader(title: localized("После съёмки", "After Capture")))
         for action in CaptureAction.allCases {
-            let item = NSMenuItem(title: action.rawValue, action: #selector(toggleFromMenu(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: action.title, action: #selector(toggleFromMenu(_:)), keyEquivalent: "")
             item.target = self
             item.view = MenuSwitchRow(action, model: settings)
             menu.addItem(item)
@@ -1334,12 +1339,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.target = self
                 recent.addItem(item)
             }
-            command("Недавние", "clock", nil).submenu = recent
+            command(localized("Недавние", "Recent"), "clock", nil).submenu = recent
         }
-        command("Открыть папку", "folder", #selector(openScreenshotsFolder))
+        command(localized("Открыть папку", "Open Folder"), "folder", #selector(openScreenshotsFolder))
         menu.addItem(.separator())
-        command("Настройки…", "gearshape", #selector(openSettings), ",")
-        command("Выйти", "power", #selector(quit), "q")
+        command(localized("Настройки…", "Settings…"), "gearshape", #selector(openSettings), ",")
+        command(localized("Выйти", "Quit"), "power", #selector(quit), "q")
     }
 
     func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
@@ -1418,7 +1423,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func chooseCustomTargetApp() {
         let panel = NSOpenPanel()
-        panel.title = "Выберите приложение для вставки"
+        panel.title = localized("Выберите приложение для вставки", "Choose an App to Paste Into")
         panel.allowedContentTypes = [.applicationBundle]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false

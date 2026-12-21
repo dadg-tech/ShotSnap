@@ -207,14 +207,17 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
         let style: NSWindow.StyleMask = [.borderless, .nonactivatingPanel]
         let maxHeight = floor(bounds.height * 0.80)
         let inset: CGFloat = 14
-        let toolbarH: CGFloat = 30
+        let toolbarH: CGFloat = 28
         let headerGap: CGFloat = 12
         let chromeHeight = inset * 2 + toolbarH + headerGap + 1
 
         func toolbarButton(_ title: String, symbol: String? = nil, width: CGFloat,
                            hint: String, style: GlassButton.Style = .secondary) -> GlassButton {
+            let fontSize: CGFloat = if case .primary = style { 13 } else { 11 }
+            let text = (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: fontSize, weight: .semibold)])
+            let width = max(width, ceil(text.width) + (symbol == nil ? 12 : 32))
             let button = GlassButton(frame: NSRect(x: 0, y: 0, width: width, height: toolbarH),
-                                     title: title, symbolName: symbol, style: style)
+                                     title: title, symbolName: symbol, style: style, fontSize: fontSize)
             button.widthAnchor.constraint(equalToConstant: width).isActive = true
             button.heightAnchor.constraint(equalToConstant: toolbarH).isActive = true
             button.toolTip = hint
@@ -224,14 +227,14 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
         }
 
         let toolButtons: [(tool: AnnotationTool, button: GlassButton)] = [
-            (.pixelate, toolbarButton("Pixelate", symbol: "checkerboard.rectangle", width: 80,
-                                      hint: "Drag to pixelate; scroll to change block size", style: .activeTint(.systemTeal))),
-            (.arrow, toolbarButton("Arrow", symbol: "arrow.up.right", width: 66,
-                                   hint: "Drag from tail to tip to draw an arrow")),
-            (.rect, toolbarButton("Rect", symbol: "rectangle", width: 59,
-                                  hint: "Drag to draw an outline rectangle")),
-            (.crop, toolbarButton("Crop", symbol: "crop", width: 62,
-                                  hint: "Drag to select the area to keep when you click Done"))
+            (.pixelate, toolbarButton(localized("Мозаика", "Pixelate"), symbol: "checkerboard.rectangle", width: 80,
+                                      hint: localized("Протяните для пикселизации. Прокрутка меняет размер блока.", "Drag to pixelate; scroll to change block size"), style: .activeTint(.systemTeal))),
+            (.arrow, toolbarButton(localized("Стрелка", "Arrow"), symbol: "arrow.up.right", width: 66,
+                                   hint: localized("Протяните от начала стрелки к острию", "Drag from tail to tip to draw an arrow"))),
+            (.rect, toolbarButton(localized("Рамка", "Rect"), symbol: "rectangle", width: 59,
+                                  hint: localized("Протяните для создания рамки", "Drag to draw an outline rectangle"))),
+            (.crop, toolbarButton(localized("Кадрировать", "Crop"), symbol: "crop", width: 62,
+                                  hint: localized("Выберите область, которую хотите оставить", "Drag to select the area to keep when you click Done")))
         ]
 
         var swatchButtons: [EditorSwatchView] = []
@@ -251,11 +254,11 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
         let swatchStack = Self.horizontalStack(swatchButtons, spacing: 6)
         swatchStack.alphaValue = 0.35
 
-        let undoButton = toolbarButton("Undo", symbol: "arrow.uturn.backward", width: 64, hint: "Undo (⌘Z)")
-        let redoButton = toolbarButton("Redo", symbol: "arrow.uturn.forward", width: 64, hint: "Redo (⌘⇧Z)")
-        let cancelButton = toolbarButton("Cancel", width: 58, hint: "Discard edits (Esc)")
-        let doneButton = toolbarButton("Done", symbol: "checkmark", width: 64,
-                                       hint: "Apply edits (Return)", style: .primary)
+        let undoButton = toolbarButton("", symbol: "arrow.uturn.backward", width: 32, hint: localized("Отменить (⌘Z)", "Undo (⌘Z)"))
+        let redoButton = toolbarButton("", symbol: "arrow.uturn.forward", width: 32, hint: localized("Повторить (⌘⇧Z)", "Redo (⌘⇧Z)"))
+        let cancelButton = toolbarButton(localized("Отмена", "Cancel"), width: 58, hint: localized("Отменить правки (Esc)", "Discard edits (Esc)"))
+        let doneButton = toolbarButton(localized("Готово", "Done"), symbol: "checkmark", width: 64,
+                                       hint: localized("Применить правки (Return)", "Apply edits (Return)"), style: .primary)
         undoButton.isEnabled = false
         redoButton.isEnabled = false
 
@@ -516,7 +519,8 @@ private final class EditorSwatchView: NSView {
         self.isSelected = selected
         super.init(frame: frame)
         wantsLayer = true
-        toolTip = "\(color.name) annotation color"
+        let name = ["Red": "Красный", "Amber": "Янтарный", "Cyan": "Голубой", "White": "Белый"][color.name] ?? color.name
+        toolTip = localized("Цвет пометок — \(name)", "\(color.name) annotation color")
 
         ringLayer.frame = bounds
         ringLayer.cornerRadius = bounds.width * 0.5
@@ -614,7 +618,7 @@ private final class QuickEditorCanvas: NSView {
         }
         super.init(frame: .zero)
         setAccessibilityRole(.image)
-        setAccessibilityLabel("Screenshot canvas")
+        setAccessibilityLabel(localized("Полотно снимка", "Screenshot canvas"))
         updateToolTip()
     }
 
@@ -693,10 +697,10 @@ private final class QuickEditorCanvas: NSView {
         case .pixelate:
             let automatic = AnnotationRenderer.pixelBlockSize(nil, in: imageBounds)
             let size = pixelBlockSize.map { "\(Int($0.rounded())) px" } ?? "Auto (\(automatic) px)"
-            toolTip = "Pixelation: \(size). Scroll to adjust."
-        case .arrow: toolTip = "Drag from tail to tip to draw an arrow"
-        case .rect: toolTip = "Drag to draw an outline rectangle"
-        case .crop: toolTip = "Drag to select the area to keep"
+            toolTip = localized("Размер блока — \(size). Прокрутите для изменения.", "Pixelation: \(size). Scroll to adjust.")
+        case .arrow: toolTip = localized("Протяните от начала стрелки к острию", "Drag from tail to tip to draw an arrow")
+        case .rect: toolTip = localized("Протяните для создания рамки", "Drag to draw an outline rectangle")
+        case .crop: toolTip = localized("Выберите область для кадрирования", "Drag to select the area to keep")
         }
     }
 

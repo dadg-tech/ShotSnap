@@ -65,6 +65,13 @@ cat > "${CONTENTS}/Info.plist" <<'EOF'
     <string>local.shotsnap.app</string>
     <key>CFBundleName</key>
     <string>ShotSnap</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>ru</string>
+    </array>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleURLTypes</key>

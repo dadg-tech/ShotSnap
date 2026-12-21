@@ -102,6 +102,11 @@ final class GlassButton: NSView {
         return true
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
     private func updateAppearance() {
         let weight: NSFont.Weight = {
             if case .primary = style { return .semibold }
@@ -129,12 +134,13 @@ final class GlassButton: NSView {
         switch style {
         case .primary:
             fg = .white
+            let accent = NSColor.controlAccentColor
             if isPressed {
-                bg = NSColor(calibratedRed: 0.04, green: 0.42, blue: 0.90, alpha: 1.0)
+                bg = accent.blended(withFraction: 0.15, of: .black) ?? accent
             } else if isHovered {
-                bg = NSColor(calibratedRed: 0.14, green: 0.56, blue: 1.0, alpha: 1.0)
+                bg = accent.blended(withFraction: 0.10, of: .white) ?? accent
             } else {
-                bg = NSColor(calibratedRed: 0.08, green: 0.49, blue: 0.98, alpha: 0.96)
+                bg = accent
             }
             border = NSColor(calibratedWhite: 1.0, alpha: 0.24)
 

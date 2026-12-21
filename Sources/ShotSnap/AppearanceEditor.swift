@@ -228,8 +228,8 @@ private struct AlignmentPicker: View {
         .topLeading, .top, .topTrailing, .leading, .center, .trailing, .bottomLeading, .bottom, .bottomTrailing
     ]
     private let names = [
-        "Слева вверху", "Вверху", "Справа вверху", "Слева", "По центру", "Справа",
-        "Слева внизу", "Внизу", "Справа внизу"
+        localized("Слева вверху", "Top left"), localized("Вверху", "Top"), localized("Справа вверху", "Top right"), localized("Слева", "Left"), localized("По центру", "Center"), localized("Справа", "Right"),
+        localized("Слева внизу", "Bottom left"), localized("Внизу", "Bottom"), localized("Справа внизу", "Bottom right")
     ]
 
     var body: some View {
@@ -315,7 +315,7 @@ private struct RGBWell: NSViewRepresentable {
         let well = Well()
         well.target = well
         well.action = #selector(Well.changed)
-        well.setAccessibilityLabel("Свой цвет RGB")
+        well.setAccessibilityLabel(localized("Свой цвет RGB", "Custom RGB Color"))
         return well
     }
 
@@ -344,7 +344,7 @@ private struct PreviewImage: View {
                 Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
                     .background { if transparent { Checkerboard() } }.padding(14)
             } else if output.failed {
-                Text("Превью недоступно")
+                Text(localized("Превью недоступно", "Preview unavailable"))
             } else { ProgressView().controlSize(.small) }
         }
     }
@@ -393,7 +393,7 @@ struct AppearanceEditor: View {
     private var controls: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack {
-                Text("Фон").fontWeight(.medium)
+                Text(localized("Фон", "Background")).fontWeight(.medium)
                 Spacer()
                 Text(model.style.theme.title).foregroundStyle(.secondary)
             }
@@ -401,39 +401,39 @@ struct AppearanceEditor: View {
                 ForEach(BackgroundTheme.presets, id: \.self) { swatch($0) }
             }
             HStack {
-                Button("Свой цвет RGB") { model.style.theme = .custom }
+                Button(localized("Свой цвет RGB", "Custom RGB Color")) { model.style.theme = .custom }
                 Spacer()
                 Text(String(format: "#%06X", model.style.customColor.hex)).monospaced().foregroundStyle(.secondary)
                 RGBWell(model: model).fixedSize()
             }
             Divider()
-            Picker("Отступ", selection: $model.style.padding) {
-                ForEach(PaddingPreset.allCases, id: \.self) { Text("\($0.rawValue) пт").tag($0) }
+            Picker(localized("Отступ", "Padding"), selection: $model.style.padding) {
+                ForEach(PaddingPreset.allCases, id: \.self) { Text(localized("\($0.rawValue) пт", "\($0.rawValue) pt")).tag($0) }
             }.pickerStyle(.segmented)
-            Picker("Пропорции", selection: $model.style.aspectRatio) {
-                Text("Авто").tag(AspectRatioPreset.auto)
+            Picker(localized("Пропорции", "Aspect Ratio"), selection: $model.style.aspectRatio) {
+                Text(localized("Авто", "Auto")).tag(AspectRatioPreset.auto)
                 Text("1:1").tag(AspectRatioPreset.square)
                 Text("4:5").tag(AspectRatioPreset.portrait4x5)
                 Text("16:9").tag(AspectRatioPreset.landscape16x9)
             }.pickerStyle(.segmented)
             HStack {
-                Text("Выравнивание")
+                Text(localized("Выравнивание", "Alignment"))
                 Spacer()
                 AlignmentPicker(selection: $model.style.alignment)
             }
             Divider()
             HStack {
-                Text("Скругление снимка")
+                Text(localized("Скругление снимка", "Corner Radius"))
                 Spacer()
-                Text("\(Int(model.style.cornerRadius)) пт").monospacedDigit().foregroundStyle(.secondary)
+                Text(localized("\(Int(model.style.cornerRadius)) пт", "\(Int(model.style.cornerRadius)) pt")).monospacedDigit().foregroundStyle(.secondary)
             }
             Slider(value: Binding(get: { model.style.cornerRadius },
                                   set: { if model.style.cornerRadius != $0.rounded() {
                                       model.style.cornerRadius = $0.rounded()
                                   } }), in: 0...64)
-                .accessibilityLabel("Скругление снимка")
+                .accessibilityLabel(localized("Скругление снимка", "Corner Radius"))
             HStack {
-                Text("Интенсивность тени")
+                Text(localized("Интенсивность тени", "Shadow Intensity"))
                 Spacer()
                 Text("\(Int((model.style.shadowOpacity * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary)
             }
@@ -441,7 +441,7 @@ struct AppearanceEditor: View {
                                   set: { if model.style.shadowPercent != Int($0.rounded()) {
                                       model.style.shadowPercent = Int($0.rounded())
                                   } }), in: 0...100)
-                .accessibilityLabel("Интенсивность тени")
+                .accessibilityLabel(localized("Интенсивность тени", "Shadow Intensity"))
         }
         .padding(16).background(.background, in: RoundedRectangle(cornerRadius: 12))
     }
@@ -452,13 +452,13 @@ struct AppearanceEditor: View {
                 PreviewImage(output: model.output, transparent: model.style.theme.isTransparent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                Toggle("Обрезать пустые поля", isOn: $model.style.autoTrimMargins).toggleStyle(.checkbox)
-                Toggle("Скрывать интерфейс постов", isOn: $model.style.stripPostUI).toggleStyle(.checkbox)
+                Toggle(localized("Обрезать пустые поля", "Trim Empty Margins"), isOn: $model.style.autoTrimMargins).toggleStyle(.checkbox)
+                Toggle(localized("Скрывать интерфейс постов", "Hide Post Controls"), isOn: $model.style.stripPostUI).toggleStyle(.checkbox)
                 if case .sample = model.source {
-                    Text("Эти две опции отключены при съёмке элемента.").font(.caption).foregroundStyle(.secondary)
+                    Text(localized("Эти две опции отключены при съёмке элемента.", "These options are disabled for element captures.")).font(.caption).foregroundStyle(.secondary)
                 }
                 if model.style.theme == .clean {
-                    Text("Прозрачность сохраняется в PNG. В JPEG, GIF и MP4 поля будут белыми.")
+                    Text(localized("Прозрачность сохраняется в PNG. В JPEG, GIF и MP4 поля будут белыми.", "PNG preserves transparency. JPEG, GIF and MP4 use white margins."))
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -488,10 +488,10 @@ private struct DraftEditor: View {
             AppearanceEditor(model: model)
             Divider()
             HStack {
-                Text("Только для этого захвата").foregroundStyle(.secondary)
+                Text(localized("Только для этого захвата", "Only for this capture")).foregroundStyle(.secondary)
                 Spacer()
-                Button("Отмена") { finish(nil) }.keyboardShortcut(.cancelAction)
-                Button("Готово") { finish(model.resolved) }.keyboardShortcut(.defaultAction)
+                Button(localized("Отмена", "Cancel")) { finish(nil) }.keyboardShortcut(.cancelAction)
+                Button(localized("Готово", "Done")) { finish(model.resolved) }.keyboardShortcut(.defaultAction)
                     .disabled(output.failed)
             }.padding(14)
         }
@@ -513,7 +513,7 @@ final class AppearancePanel: NSPanel {
         hidesOnDeactivate = false
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        title = "Оформление"
+        title = localized("Оформление", "Appearance")
         contentMinSize = NSSize(width: 608, height: 420)
         let model = AppearanceModel(style: request.style, source: request.source, wallpapers: request.wallpapers)
         let view = NSHostingView(rootView: DraftEditor(model: model, output: model.output, finish: finish))
