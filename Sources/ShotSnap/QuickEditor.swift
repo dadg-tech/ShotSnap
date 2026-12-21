@@ -223,10 +223,42 @@ private extension AnnotationColor {
     }
 }
 
+/// Keep the system color popover and its standard "Show Colors" command.
+/// The last dot only shows a color when it isn't already one of the presets.
+private final class MarkupColorWell: WindowRGBWell {
+    var custom = false { didSet { needsDisplay = true } }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let rect = NSRect(x: bounds.midX - 10, y: bounds.midY - 10, width: 20, height: 20)
+        Self.wheel.draw(in: rect)
+        if custom {
+            color.setFill()
+            let dot = NSBezierPath(ovalIn: rect.insetBy(dx: 2, dy: 2))
+            dot.fill()
+            NSColor.white.setStroke()
+            dot.lineWidth = 1
+            dot.stroke()
+        }
+    }
+
+    private static let wheel = NSImage(size: NSSize(width: 20, height: 20), flipped: false) { rect in
+        let center = NSPoint(x: rect.midX, y: rect.midY)
+        NSBezierPath(ovalIn: rect).addClip()
+        for angle in stride(from: 0, to: 360, by: 3) {
+            let wedge = NSBezierPath()
+            wedge.move(to: center)
+            wedge.appendArc(withCenter: center, radius: 10, startAngle: CGFloat(angle), endAngle: CGFloat(angle + 5))
+            NSColor(hue: CGFloat(angle) / 360, saturation: 0.9, brightness: 1, alpha: 1).setFill()
+            wedge.fill()
+        }
+        NSGradient(starting: .white, ending: .white.withAlphaComponent(0))?.draw(in: rect, relativeCenterPosition: .zero)
+        return true
+    }
+}
+
 extension NSToolbarItem.Identifier {
     static let markupTools = Self("Markup.Tools")
     static let markupColors = Self("Markup.Colors")
-    static let markupCustomColor = Self("Markup.CustomColor")
     static let markupUndo = Self("Markup.Undo")
     static let markupRedo = Self("Markup.Redo")
     static let markupCancel = Self("Markup.Cancel")
@@ -239,8 +271,8 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         let panel: NSPanel
         let canvas: QuickEditorCanvas
         let tools: NSToolbarItemGroup
-        let colors: NSToolbarItemGroup
-        let colorWell: WindowRGBWell
+        let colors: NSSegmentedControl
+        let colorWell: MarkupColorWell
         let undo: NSToolbarItem
         let redo: NSToolbarItem
         let onDone: (CGImage) -> Void
@@ -283,12 +315,18 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
                           labels: AnnotationTool.allCases.map(\.label),
                           images: AnnotationTool.allCases.map { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: $0.label)! },
                           action: #selector(chooseTool))
-        let colors = group(.markupColors, title: localized("Цвет", "Color"),
-                           labels: AnnotationColor.presets.map(\.label),
-                           images: AnnotationColor.presets.map(\.icon), action: #selector(chooseColor))
-        let colorWell = WindowRGBWell()
-        colorWell.colorWellStyle = .expanded
-        colorWell.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        let colors = NSSegmentedControl(images: AnnotationColor.presets.map(\.icon), trackingMode: .selectOne,
+                                        target: self, action: #selector(chooseColor))
+        colors.segmentStyle = .texturedRounded
+        colors.selectedSegment = 0
+        for (index, color) in AnnotationColor.presets.enumerated() {
+            colors.setWidth(32, forSegment: index)
+            colors.setToolTip(color.label, forSegment: index)
+        }
+        let colorWell = MarkupColorWell()
+        colorWell.colorWellStyle = .minimal
+        colorWell.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        colorWell.heightAnchor.constraint(equalToConstant: 30).isActive = true
         colorWell.supportsAlpha = false
         colorWell.color = AnnotationColor.red.nsColor
         colorWell.target = self
@@ -340,13 +378,11 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
 
     private func group(_ id: NSToolbarItem.Identifier, title: String, labels: [String],
                        images: [NSImage], action: Selector) -> NSToolbarItemGroup {
-        // The well shows the current color, so a preset must not stay highlighted after a custom choice.
-        let mode: NSToolbarItemGroup.SelectionMode = id == .markupColors ? .momentary : .selectOne
-        let group = NSToolbarItemGroup(itemIdentifier: id, images: images, selectionMode: mode,
+        let group = NSToolbarItemGroup(itemIdentifier: id, images: images, selectionMode: .selectOne,
                                        labels: labels, target: self, action: action)
         group.label = title
         group.controlRepresentation = .expanded
-        if id == .markupTools { group.selectedIndex = 0 }
+        group.selectedIndex = 0
         for (item, label) in zip(group.subitems, labels) { item.toolTip = label }
         return group
     }
@@ -369,7 +405,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.markupTools, .markupColors, .markupCustomColor, .flexibleSpace,
+        [.markupTools, .markupColors, .flexibleSpace,
          .markupUndo, .markupRedo, .space, .markupCancel, .markupDone]
     }
 
@@ -381,13 +417,17 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch id {
         case .markupTools: return session?.tools
-        case .markupColors: return session?.colors
-        case .markupCustomColor:
-            let custom = NSToolbarItem(itemIdentifier: id)
-            custom.label = localized("Свой цвет", "Custom Color")
-            custom.view = session?.colorWell
-            custom.autovalidates = false
-            return custom
+        case .markupColors:
+            guard let session else { return nil }
+            let palette = NSToolbarItem(itemIdentifier: id)
+            let stack = NSStackView(views: [session.colors, session.colorWell])
+            stack.spacing = 4
+            stack.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0)
+            stack.alignment = .centerY
+            palette.label = localized("Цвет", "Color")
+            palette.view = stack
+            palette.autovalidates = false
+            return palette
         case .markupUndo: return session?.undo
         case .markupRedo: return session?.redo
         case .markupCancel:
@@ -409,16 +449,22 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         s.canvas.tool = AnnotationTool.allCases[group.selectedIndex]
     }
 
-    @objc private func chooseColor(_ group: NSToolbarItemGroup) {
-        guard let s = session, AnnotationColor.presets.indices.contains(group.selectedIndex) else { return }
-        let color = AnnotationColor.presets[group.selectedIndex]
+    @objc private func chooseColor(_ control: NSSegmentedControl) {
+        guard let s = session, AnnotationColor.presets.indices.contains(control.selectedSegment) else { return }
+        let color = AnnotationColor.presets[control.selectedSegment]
         s.colorWell.disconnect()
         s.colorWell.color = color.nsColor
+        s.colorWell.custom = false
         applyColor(color, in: s)
     }
 
     @objc private func chooseCustomColor(_ well: NSColorWell) {
         guard let s = session, s.colorWell === well, let rgb = well.color.usingColorSpace(.sRGB) else { return }
+        let match = AnnotationColor.presets.firstIndex {
+            abs($0.r - rgb.redComponent) < 0.002 && abs($0.g - rgb.greenComponent) < 0.002 && abs($0.b - rgb.blueComponent) < 0.002
+        }
+        s.colors.selectedSegment = match ?? -1
+        s.colorWell.custom = match == nil
         applyColor(AnnotationColor(name: "Custom", r: rgb.redComponent, g: rgb.greenComponent, b: rgb.blueComponent), in: s)
     }
 

@@ -808,16 +808,22 @@ final class CoreTests: XCTestCase {
                 XCTAssertTrue(app.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
             }
             let tools = try XCTUnwrap(try item(.markupTools) as? NSToolbarItemGroup)
-            let colors = try XCTUnwrap(try item(.markupColors) as? NSToolbarItemGroup)
+            let palette = try XCTUnwrap(try item(.markupColors).view)
+            let colors = try XCTUnwrap(palette.subviews.compactMap { $0 as? NSSegmentedControl }.first)
             XCTAssertEqual(tools.subitems.count, 4)
-            XCTAssertEqual(colors.subitems.count, 4)
-            let well = try XCTUnwrap(try item(.markupCustomColor).view as? NSColorWell)
+            XCTAssertEqual(colors.segmentCount, 4)
+            let well = try XCTUnwrap(palette.subviews.compactMap { $0 as? NSColorWell }.first)
             XCTAssertFalse(well.mouseDownCanMoveWindow)
             XCTAssertFalse(well.supportsAlpha)
-            XCTAssertEqual(colors.selectionMode, .momentary)
+            XCTAssertEqual(colors.selectedSegment, 0)
+            XCTAssertEqual(well.colorWellStyle, .minimal)
+            for i in 0..<colors.segmentCount {
+                XCTAssertNotNil(colors.image(forSegment: i))
+                XCTAssertNotNil(colors.toolTip(forSegment: i))
+            }
             XCTAssertEqual(try XCTUnwrap(well.color.usingColorSpace(.sRGB)).redComponent,
                            AnnotationColor.red.r, accuracy: 0.001)
-            for subitem in tools.subitems + colors.subitems {
+            for subitem in tools.subitems {
                 XCTAssertNotNil(subitem.image)
                 XCTAssertNotNil(subitem.toolTip)
             }
@@ -829,15 +835,23 @@ final class CoreTests: XCTestCase {
             for control in controls where control is NSButton || control is NSSegmentedControl {
                 XCTAssertFalse(control.mouseDownCanMoveWindow)
             }
-            colors.selectedIndex = 1
-            try press(colors)
+            colors.selectedSegment = 1
+            XCTAssertTrue(colors.sendAction(colors.action, to: colors.target))
+            XCTAssertEqual(colors.selectedSegment, 1)
+            let amber = well.color
             XCTAssertEqual(tools.selectedIndex, AnnotationTool.arrow.rawValue)
             tools.selectedIndex = tool.rawValue
             try press(tools)
             if tool.usesColor {
                 well.color = NSColor(srgbRed: 0.5, green: 0.25, blue: 0.95, alpha: 1)
                 XCTAssertTrue(well.sendAction(well.action, to: well.target))
+                XCTAssertEqual(colors.selectedSegment, -1)
                 XCTAssertEqual(tools.selectedIndex, tool.rawValue)
+                well.color = amber
+                XCTAssertTrue(well.sendAction(well.action, to: well.target))
+                XCTAssertEqual(colors.selectedSegment, 1)
+                well.color = NSColor(srgbRed: 0.5, green: 0.25, blue: 0.95, alpha: 1)
+                XCTAssertTrue(well.sendAction(well.action, to: well.target))
             }
             let frame = panel.frame
             let start = CGPoint(x: root.bounds.midX - 36, y: root.bounds.midY - 48)
