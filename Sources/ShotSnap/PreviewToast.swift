@@ -66,7 +66,6 @@ final class PreviewToast {
         if let existingPanel = panel, let existingView = contentView,
            (existingView.clipURL == nil) == (clipURL == nil) {
             self.persistent = persistent
-            existingView.refreshWallpaper(displayID: displayID)
             existingView.update(
                 pngData: pngData,
                 width: width,
@@ -81,6 +80,7 @@ final class PreviewToast {
                 clipTrim: clipTrim,
                 actions: actions
             )
+            existingView.refreshWallpaper(displayID: displayID)
             existingView.setClipFormat(clipFormat)
             setClipEncoding(nil)
             onCleanup = actions.onDismiss
@@ -287,6 +287,9 @@ private final class ThemeSwatchButton: NSView {
         super.init(frame: frame)
         wantsLayer = true
         toolTip = theme.title
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        setAccessibilityLabel(theme.title)
 
         let outer = bounds
         ringLayer.frame = outer
@@ -378,6 +381,11 @@ private final class ThemeSwatchButton: NSView {
         updateRing()
     }
 
+    override func accessibilityPerformPress() -> Bool {
+        onClick?(theme)
+        return true
+    }
+
     override func mouseUp(with event: NSEvent) {
         let pt = convert(event.locationInWindow, from: nil)
         if bounds.contains(pt) {
@@ -424,7 +432,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let pinButton: GlassButton
     private let editButton: GlassButton
     private let liveButton: GlassButton
-    private let trimButton = GlassButton(frame: .zero, title: "Trim", symbolName: "timeline.selection", fontSize: 11)
+    private let trimButton = GlassButton(frame: NSRect(x: 0, y: 0, width: 100, height: 26),
+                                        title: "Обрезать", symbolName: "timeline.selection", fontSize: 11)
     private var trimEditor: ClipTrimEditor?
     private var clipTrim: PreviewToast.Trim?
     private(set) var clipURL: URL?
@@ -440,6 +449,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     func refreshWallpaper(displayID: CGDirectDisplayID?) {
         wallpaperTask?.cancel()
+        guard swatchButtons.contains(where: { $0.theme.usesWallpaper }) else { return }
         let source = DesktopWallpaper.current(displayID: displayID)
         wallpaperTask = Task { [weak self] in
             let (plain, blurred) = await Task.detached(priority: .utility) {
@@ -511,7 +521,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         self.cleanButton = GlassButton(
             frame: NSRect(x: inset, y: toolsY, width: cleanW, height: toolH),
-            title: cleanEnabled ? "Clean" : "Raw",
+            title: "",
             symbolName: "scissors",
             style: cleanEnabled ? .activeTint(.systemTeal) : .secondary,
             fontSize: 11,
@@ -527,7 +537,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         )
         self.pinButton = GlassButton(
             frame: NSRect(x: inset + cleanW + ocrW + gap * 2, y: toolsY, width: smallW, height: toolH),
-            title: "Pin",
+            title: "",
             symbolName: "pin",
             style: .secondary,
             fontSize: 11,
@@ -535,20 +545,20 @@ private final class ToastContentView: NSView, NSDraggingSource {
         )
         self.editButton = GlassButton(
             frame: NSRect(x: inset + cleanW + ocrW + smallW + gap * 3, y: toolsY, width: smallW, height: toolH),
-            title: "Edit",
+            title: "",
             symbolName: "pencil.tip",
             style: .secondary,
             fontSize: 11,
             cornerRadius: 8
         )
 
-        self.liveButton = GlassButton(frame: .zero, symbolName: "record.circle",
+        self.liveButton = GlassButton(frame: NSRect(x: 0, y: 0, width: 58, height: 26), symbolName: "record.circle",
                                      style: .activeTint(.systemRed), fontSize: 11, cornerRadius: 8)
 
         let actionY: CGFloat = 14
         let actionH: CGFloat = 30
         let revealW: CGFloat = 34
-        let copyW: CGFloat = 82
+        let copyW: CGFloat = 108
         let sendX = inset + revealW + gap + copyW + gap
 
         self.revealButton = GlassButton(
@@ -560,7 +570,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         )
         self.copyButton = GlassButton(
             frame: NSRect(x: inset + revealW + gap, y: actionY, width: copyW, height: actionH),
-            title: "Copy",
+            title: "Копировать",
             symbolName: "doc.on.doc",
             style: .secondary,
             fontSize: 11.5,
@@ -628,7 +638,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         statusLabel.stringValue = statusText
         addSubview(statusLabel)
 
-        closeButton.toolTip = "Close"
+        closeButton.toolTip = "Закрыть"
         closeButton.onClick = onDismissRequested
         addSubview(closeButton)
 
@@ -661,41 +671,41 @@ private final class ToastContentView: NSView, NSDraggingSource {
         addSubview(dimensionLabel)
 
         // Tools row
-        cleanButton.toolTip = "Toggle Smart Post Cleanup"
+        cleanButton.toolTip = cleanEnabled ? "Отключить очистку поста" : "Включить очистку поста"
         cleanButton.onClick = { [weak self] in self?.beginAppearance(toggleClean: true) }
         addSubview(cleanButton)
 
-        ocrButton.toolTip = "Copy text from screenshot (EN/RU)"
+        ocrButton.toolTip = "Скопировать распознанный текст"
         ocrButton.onClick = { [weak self] in self?.handleOCRClick() }
         addSubview(ocrButton)
 
-        pinButton.toolTip = "Pin floating screenshot on screen"
+        pinButton.toolTip = "Закрепить на экране"
         pinButton.onClick = { [weak self] in self?.actions.onPin() }
         addSubview(pinButton)
 
-        editButton.toolTip = "Pixelate or annotate screenshot"
+        editButton.toolTip = "Добавить пометки или скрыть часть снимка"
         editButton.onClick = { [weak self] in self?.actions.onEdit() }
         addSubview(editButton)
 
-        liveButton.toolTip = "Record live clip of this area"
+        liveButton.toolTip = "Записать клип этой области"
         liveButton.onClick = { [weak self] in
             guard let self else { return }
             if let toggle = self.actions.onToggleClipFormat { toggle() }
             else { self.actions.onLive?() }
         }
         addSubview(liveButton)
-        trimButton.toolTip = "Set the clip start and end"
+        trimButton.toolTip = "Выбрать начало и конец клипа"
         trimButton.onClick = { [weak self] in self?.beginTrim() }
         addSubview(trimButton)
         layoutTools()
 
         // Bottom primary action row
-        revealButton.toolTip = "Reveal in Finder"
+        revealButton.toolTip = "Показать в Finder"
         revealButton.isEnabled = hasSavedFile
         revealButton.onClick = { [weak self] in self?.actions.onRevealInFinder() }
         addSubview(revealButton)
 
-        copyButton.toolTip = clipURL == nil ? "Copy image to clipboard" : "Copy clip file to clipboard"
+        copyButton.toolTip = clipURL == nil ? "Скопировать снимок" : "Скопировать файл клипа"
         copyButton.onClick = { [weak self] in self?.handleCopyClick() }
         addSubview(copyButton)
 
@@ -733,7 +743,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     func showCleanupFailure() {
-        statusText = "Cleanup failed • Raw"
+        statusText = "Не удалось очистить снимок"
         statusLabel.stringValue = statusText
     }
 
@@ -774,7 +784,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         sendButton.toolTip = sendLabel
         revealButton.isEnabled = hasSavedFile
 
-        cleanButton.title = cleanEnabled ? "Clean" : "Raw"
+        cleanButton.toolTip = cleanEnabled ? "Отключить очистку поста" : "Включить очистку поста"
         cleanButton.style = cleanEnabled ? .activeTint(.systemTeal) : .secondary
 
     }
@@ -783,7 +793,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         let destination = clipURL == nil ? format : format.toggled
         liveButton.title = destination.rawValue.uppercased()
         if clipURL != nil {
-            liveButton.toolTip = "Export as \(liveButton.title)"
+            liveButton.toolTip = "Экспорт в \(liveButton.title)"
             liveButton.symbolName = "arrow.triangle.2.circlepath"
             liveButton.style = .secondary
         }
@@ -801,9 +811,9 @@ private final class ToastContentView: NSView, NSDraggingSource {
         thumbMouseDownPoint = nil
         window?.invalidateCursorRects(for: self)
         if let format {
-            statusLabel.stringValue = "Encoding \(format.rawValue.uppercased())…"
+            statusLabel.stringValue = "Экспорт \(format.rawValue.uppercased())…"
         } else {
-            statusLabel.stringValue = error ? "Export failed • Previous clip shown" : statusText
+            statusLabel.stringValue = error ? "Ошибка экспорта. Показан прежний клип" : statusText
         }
     }
 
@@ -948,7 +958,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         ocrFeedbackReset?.cancel()
         ocrFeedbackReset = nil
         isReading = true
-        ocrButton.title = "Reading…"
+        ocrButton.title = ""
         ocrButton.symbolName = "ellipsis"
         ocrButton.style = .secondary
         onOCRFeedbackChanged(true)
@@ -959,7 +969,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     private func showOCRResult(_ found: Bool) {
         isReading = false
-        ocrButton.title = found ? "Copied" : "No Text"
+        ocrButton.title = found ? "" : "Нет"
         ocrButton.symbolName = found ? "checkmark" : "exclamationmark.circle"
         ocrButton.style = found ? .activeTint(.systemGreen) : .secondary
         let reset = DispatchWorkItem { [weak self] in
@@ -976,11 +986,11 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private func handleCopyClick() {
         actions.onCopy()
         copyFeedbackReset?.cancel()
-        copyButton.title = "Copied"
+        copyButton.title = "Готово"
         copyButton.symbolName = "checkmark"
         copyButton.style = .activeTint(.systemGreen)
         let reset = DispatchWorkItem { [weak self] in
-            self?.copyButton.title = "Copy"
+            self?.copyButton.title = "Копировать"
             self?.copyButton.symbolName = "doc.on.doc"
             self?.copyButton.style = .secondary
             self?.copyFeedbackReset = nil
@@ -994,7 +1004,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        onDismissRequested()
+        if !operation.isEmpty { onDismissRequested() }
     }
 }
 
@@ -1009,8 +1019,8 @@ private final class ClipTrimEditor: NSView {
     init(frame: CGRect, trim: PreviewToast.Trim) {
         duration = trim.sourceDuration
         super.init(frame: frame)
-        for (index, row) in [(startLabel, startSlider, "Start", trim.range.lowerBound),
-                             (endLabel, endSlider, "End", trim.range.upperBound)].enumerated() {
+        for (index, row) in [(startLabel, startSlider, "Начало", trim.range.lowerBound),
+                             (endLabel, endSlider, "Конец", trim.range.upperBound)].enumerated() {
             let (label, slider, title, value) = row
             let y: CGFloat = index == 0 ? 53 : 29
             label.frame = CGRect(x: 0, y: y + 2, width: 75, height: 17)
@@ -1026,11 +1036,11 @@ private final class ClipTrimEditor: NSView {
             addSubview(label)
             addSubview(slider)
         }
-        let reset = NSButton(title: "Reset", target: self, action: #selector(resetRange))
+        let reset = NSButton(title: "Сброс", target: self, action: #selector(resetRange))
         reset.frame = CGRect(x: 0, y: 0, width: 66, height: 24)
-        let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancelTrim))
+        let cancel = NSButton(title: "Отмена", target: self, action: #selector(cancelTrim))
         cancel.frame = CGRect(x: bounds.width - 154, y: 0, width: 73, height: 24)
-        let apply = NSButton(title: "Apply", target: self, action: #selector(applyTrim))
+        let apply = NSButton(title: "Готово", target: self, action: #selector(applyTrim))
         apply.frame = CGRect(x: bounds.width - 75, y: 0, width: 75, height: 24)
         for button in [reset, cancel, apply] {
             button.bezelStyle = .rounded
@@ -1054,8 +1064,8 @@ private final class ClipTrimEditor: NSView {
     }
 
     private func updateLabels() {
-        startLabel.stringValue = String(format: "Start %.2f s", startSlider.doubleValue)
-        endLabel.stringValue = String(format: "End %.2f s", endSlider.doubleValue)
+        startLabel.stringValue = String(format: "С %.2f с", startSlider.doubleValue)
+        endLabel.stringValue = String(format: "До %.2f с", endSlider.doubleValue)
     }
 
     @objc private func resetRange() {

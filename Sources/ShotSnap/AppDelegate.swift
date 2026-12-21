@@ -446,12 +446,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let session = clip.session
         let label = notice ?? (storageLimited ? "Лимит записи" :
             (copied ? (saved ? "Сохранено и скопировано" : "Скопировано") : (saved ? "Сохранено" : "Клип готов")))
-        let status = String(format: "%@ • %.1f s (%@)", label, clip.duration, clip.format.rawValue.uppercased())
+        let status = String(format: "%@ • %.1f с (%@)", label, clip.duration, clip.format.rawValue.uppercased())
         toast.show(
             displayID: session?.displayID,
             pngData: clip.pngData, width: clip.pixelWidth, height: clip.pixelHeight,
             statusText: status, currentTheme: snapshot.theme, cleanEnabled: snapshot.stripPostUI,
-            sendLabel: config.pasteTargetName.isEmpty ? "Paste" : "Send → \(config.pasteTargetName)",
+            sendLabel: config.pasteTargetName.isEmpty ? "Вставить" : "Вставить в \(config.pasteTargetName)",
             hasSavedFile: true, clipURL: url, clipFormat: clip.format, fileSizeBytes: clip.fileSizeBytes,
             clipTrim: session.map { PreviewToast.Trim(sourceDuration: $0.duration, range: trim ?? 0...$0.duration) },
             persistent: persistent || snapshot.needsPersistentPreview,
@@ -462,8 +462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 },
                 onSend: { [weak self] in
-                    guard let self else { return }
-                    guard let expectedChangeCount = self.deliveryService.clips.copy(url) else { return }
+                    guard let self, let expectedChangeCount = self.deliveryService.clips.copy(url) else { return }
                     let targetID = self.config.pasteTargetBundleID
                     Task {
                         if targetID.isEmpty {
@@ -820,7 +819,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard success else {
                     if self.saveSession === session, self.renderGeneration == generation,
                        self.lastShot != nil {
-                        self.lastCaptureStatusText = "Cleanup failed • Raw"
+                        self.lastCaptureStatusText = "Не удалось очистить снимок"
                         self.toast.showCleanupFailure()
                     }
                     return
@@ -867,7 +866,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         cleanEnabled: Bool,
         hasSavedFile: Bool
     ) {
-        let sendLabel = config.pasteTargetName.isEmpty ? "Paste" : "Send → \(config.pasteTargetName)"
+        let sendLabel = config.pasteTargetName.isEmpty ? "Вставить" : "Вставить в \(config.pasteTargetName)"
         toast.show(
             displayID: lastShot?.displayID,
             pngData: styled.pngData,
@@ -1173,7 +1172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.saveSession?.clipboard.changeCount = pb.changeCount
             }
             let label = shouldCopy ? "Скопировано" : "Снимок готов"
-            let statusText = String(format: "%@ • %.0f ms", label, ms)
+            let statusText = String(format: "%@ • %.0f мс", label, ms)
             self.lastCaptureStatusText = statusText
             self.publishedRenderGeneration = gen
             self.presentPreviewToast(

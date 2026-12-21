@@ -163,22 +163,64 @@ private struct AlignmentPicker: View {
     }
 }
 
+/// Keep the standard panel and its RGB sliders, but store only opaque sRGB.
+/// A well belongs to one editor, so closing a draft disconnects its actions.
+private struct RGBWell: NSViewRepresentable {
+    var model: AppearanceModel
+
+    final class Well: NSColorWell {
+        weak var model: AppearanceModel?
+
+        override func activate(_ exclusive: Bool) {
+            NSColorPanel.shared.showsAlpha = false
+            NSColorPanel.shared.mode = .RGB
+            super.activate(true)
+            model?.style.theme = .custom
+        }
+
+        @objc func changed() {
+            guard var next = model?.style, let c = color.usingColorSpace(.sRGB) else { return }
+            func byte(_ channel: CGFloat) -> Int { min(255, max(0, Int((channel * 255).rounded()))) }
+            next.customColor = RGB(byte(c.redComponent) << 16 | byte(c.greenComponent) << 8 | byte(c.blueComponent))
+            next.theme = .custom
+            model?.style = next
+        }
+
+        func disconnect() {
+            guard isActive else { return }
+            deactivate()
+            NSColorPanel.shared.orderOut(nil)
+        }
+    }
+
+    func makeNSView(context: Context) -> Well {
+        let well = Well()
+        well.target = well
+        well.action = #selector(Well.changed)
+        well.setAccessibilityLabel("Свой цвет RGB")
+        return well
+    }
+
+    func updateNSView(_ well: Well, context: Context) {
+        well.model = model
+        if model.style.theme != .custom { well.disconnect() }
+        if !well.isActive {
+            let rgb = model.style.customColor.components
+            well.color = NSColor(srgbRed: rgb.0, green: rgb.1, blue: rgb.2, alpha: 1)
+        }
+    }
+
+    static func dismantleNSView(_ well: Well, coordinator: ()) {
+        well.disconnect()
+        well.model = nil
+    }
+}
+
 struct AppearanceEditor: View {
     @ObservedObject var model: AppearanceModel
 
     private func color(_ rgb: (CGFloat, CGFloat, CGFloat)) -> Color {
         Color(.sRGB, red: rgb.0, green: rgb.1, blue: rgb.2)
-    }
-
-    private var rgb: Binding<Color> {
-        Binding(get: { color(model.style.customColor.components) }, set: { value in
-            guard let c = NSColor(value).usingColorSpace(.sRGB) else { return }
-            func byte(_ channel: CGFloat) -> Int { min(255, max(0, Int((channel * 255).rounded()))) }
-            var next = model.style
-            next.customColor = RGB(byte(c.redComponent) << 16 | byte(c.greenComponent) << 8 | byte(c.blueComponent))
-            next.theme = .custom
-            model.style = next
-        })
     }
 
     private func swatch(_ theme: BackgroundTheme) -> some View {
@@ -221,7 +263,7 @@ struct AppearanceEditor: View {
                 Button("Свой цвет RGB") { model.style.theme = .custom }.buttonStyle(.plain)
                 Spacer()
                 Text(String(format: "#%06X", model.style.customColor.hex)).monospaced().foregroundStyle(.secondary)
-                ColorPicker("Цвет RGB", selection: rgb, supportsOpacity: false).labelsHidden()
+                RGBWell(model: model).frame(width: 44, height: 24)
             }
             Divider()
             Picker("Отступ", selection: $model.style.padding) {
@@ -244,14 +286,16 @@ struct AppearanceEditor: View {
                 Spacer()
                 Text("\(Int(model.style.cornerRadius)) пт").monospacedDigit().foregroundStyle(.secondary)
             }
-            Slider(value: $model.style.cornerRadius, in: 0...64, step: 1).accessibilityLabel("Скругление снимка")
+            Slider(value: Binding(get: { model.style.cornerRadius },
+                                  set: { model.style.cornerRadius = $0.rounded() }), in: 0...64)
+                .accessibilityLabel("Скругление снимка")
             HStack {
                 Text("Интенсивность тени")
                 Spacer()
                 Text("\(Int((model.style.shadowOpacity * 100).rounded()))%").monospacedDigit().foregroundStyle(.secondary)
             }
             Slider(value: Binding(get: { model.style.shadowOpacity * 100 },
-                                  set: { model.style.shadowPercent = Int($0.rounded()) }), in: 0...100, step: 1)
+                                  set: { model.style.shadowPercent = Int($0.rounded()) }), in: 0...100)
                 .accessibilityLabel("Интенсивность тени")
         }
         .padding(16).background(.background, in: RoundedRectangle(cornerRadius: 12))
@@ -268,7 +312,7 @@ struct AppearanceEditor: View {
                     } else { ProgressView().controlSize(.small) }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 12))
+                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                 Toggle("Обрезать пустые поля", isOn: $model.style.autoTrimMargins)
                 Toggle("Скрывать интерфейс постов", isOn: $model.style.stripPostUI)
                 if case .sample = model.source {
@@ -283,6 +327,7 @@ struct AppearanceEditor: View {
             ScrollView { controls }.frame(width: 324)
         }
         .padding(18)
+        .background(Color(nsColor: .windowBackgroundColor))
     }
 }
 

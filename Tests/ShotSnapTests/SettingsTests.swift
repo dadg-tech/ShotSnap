@@ -107,4 +107,53 @@ final class SettingsTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(controller.splitViewItems[1].viewController.view.bounds.width, 604)
         }
     }
+
+    /// Opt in on a Mac with a window server. This opens the real, non-activating
+    /// toast over the desktop using a synthetic image and no screen capture.
+    @MainActor
+    func testFloatingPreviewAndDraftSurviveCancelledCapture() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let toast = PreviewToast()
+        defer { toast.dismiss() }
+        var style = ConfigStore().snapshot()
+        style.theme = .iris
+        style.autoTrimMargins = false
+        style.stripPostUI = false
+        let image = try XCTUnwrap(AppearanceSource.sample.render(style))
+        let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        var dismissed = 0
+        let request = AppearanceRequest(style: style, source: .sample) { _ in XCTFail() }
+        let actions = PreviewToast.Actions(appearance: request, onSend: {}, onCopy: {}, onRevealInFinder: {},
+                                           onOpenPreview: {}, onDismiss: { dismissed += 1 })
+        func show() {
+            toast.show(displayID: nil, pngData: data, width: image.width, height: image.height,
+                       statusText: "Проверка превью", currentTheme: style.theme, cleanEnabled: false,
+                       sendLabel: "Вставить", persistent: true, actions: actions)
+        }
+        show()
+        let panel = try XCTUnwrap(app.windows.first { window in
+            window.contentView?.subviews.contains(where: { ($0 as? GlassButton)?.title == "Оформление" }) == true
+        })
+        let button = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? GlassButton }
+            .first { $0.title == "Оформление" })
+        toast.hideForCapture()
+        XCTAssertFalse(panel.isVisible)
+        show()
+        XCTAssertFalse(panel.isVisible)
+        toast.restoreAfterCancellation()
+        try await Task.sleep(for: .milliseconds(5250))
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(button.accessibilityPerformPress())
+        let editor = try XCTUnwrap(app.windows.compactMap { $0 as? AppearancePanel }.first(where: \.isVisible))
+        XCTAssertFalse(panel.isVisible)
+        toast.hideForCapture()
+        XCTAssertFalse(editor.isVisible)
+        toast.restoreAfterCancellation()
+        XCTAssertTrue(editor.isVisible)
+        XCTAssertEqual(dismissed, 0)
+        toast.dismiss()
+        XCTAssertFalse(editor.isVisible)
+        XCTAssertEqual(dismissed, 1)
+    }
 }

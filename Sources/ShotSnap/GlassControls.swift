@@ -53,6 +53,8 @@ final class GlassButton: NSView {
         self.cornerRadius = cornerRadius
         super.init(frame: frame)
 
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
         layer?.cornerCurve = .continuous
@@ -88,6 +90,20 @@ final class GlassButton: NSView {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func accessibilityLabel() -> String? {
+        toolTip ?? (title.isEmpty ? nil : title)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, let onClick else { return false }
+        onClick()
+        return true
+    }
 
     private func updateAppearance() {
         let weight: NSFont.Weight = {

@@ -1286,6 +1286,56 @@ final class CoreTests: XCTestCase {
         }
     }
 
+    func testFramingAtBothDisplayScalesAndEveryAspectRatio() throws {
+        let shot = try makeImage(width: 84, height: 60)
+        var config = styleConfig
+        config.theme = .clean
+        config.shadowPercent = 0
+        for scale: CGFloat in [1, 2] {
+            for ratio in AspectRatioPreset.allCases {
+                config.aspectRatio = ratio
+                for padding in [PaddingPreset.none, .balanced] {
+                    config.padding = padding
+                    let margin = CGFloat(padding.rawValue) * scale * 2
+                    let w = 84 + margin, h = 60 + margin
+                    let width = ratio.ratio.map { ceil(max(w, h * $0)) } ?? w
+                    let height = ratio.ratio.map { ceil(max(h, w / $0)) } ?? h
+                    for position in ShotAlignment.allCases {
+                        config.alignment = position
+                        let output = try XCTUnwrap(ImageStyler.render(image: shot, scaleFactor: scale, config: config))
+                        XCTAssertEqual(output.width, Int(width))
+                        XCTAssertEqual(output.height, Int(height))
+                        let x = floor((width - 84) * CGFloat(position.rawValue % 3) / 2)
+                        let y = ceil((height - 60) * CGFloat(position.rawValue / 3) / 2)
+                        let origin = CGRect(x: x, y: y, width: 1, height: 1)
+                        XCTAssertEqual(try pixels(in: origin, of: output)[3], 255)
+                        XCTAssertEqual(try pixels(in: origin.offsetBy(dx: 83, dy: 59), of: output)[3], 255)
+                    }
+                }
+            }
+        }
+    }
+
+    func testNewGradientsRunFromTopLeftToBottomRight() throws {
+        let image = try makeImage(width: 44, height: 40)
+        var style = styleConfig
+        style.padding = .balanced
+        style.shadowPercent = 0
+        for theme in [BackgroundTheme.iris, .apricot, .jade, .blackCherry] {
+            style.theme = theme
+            let output = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: style))
+            let ends = theme.gradientColors
+            for (x, y, rgb) in [(0, 0, ends.start), (output.width - 1, output.height - 1, ends.end)] {
+                let point = CGRect(x: x, y: y, width: 1, height: 1)
+                let pixel = try pixels(in: point, of: output)
+                XCTAssertEqual(CGFloat(pixel[0]), rgb.0 * 255, accuracy: 2)
+                XCTAssertEqual(CGFloat(pixel[1]), rgb.1 * 255, accuracy: 2)
+                XCTAssertEqual(CGFloat(pixel[2]), rgb.2 * 255, accuracy: 2)
+                XCTAssertEqual(pixel[3], 255)
+            }
+        }
+    }
+
     func testPaletteUsesReferenceColors() {
         XCTAssertEqual(BackgroundTheme.presets.count, 12)
         for (theme, start, end) in [(BackgroundTheme.iris, 0xB9D9FF, 0x9674F5), (.apricot, 0xFFE7AE, 0xFF9479),
