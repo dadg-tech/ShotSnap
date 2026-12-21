@@ -20,6 +20,8 @@ struct CaptureClipboard {
 @MainActor
 private final class CaptureSaveSession {
     let captureID: Int
+    var autoCopy = true
+    var persistent = false
     var latestSaveGen = 0
     // The clipboard outlives the toast. Only a newer render or copy invalidates ownership.
     var clipboard = CaptureClipboard()
@@ -27,20 +29,17 @@ private final class CaptureSaveSession {
     var savedRenderGen: Int?
     var lastTask: Task<URL?, Never>?
 
-    // Element cleanup is opt-in per capture, including after the toast disappears.
-    var elementCleanup: Bool?
+    var cleanupEnabled: Bool
 
-    init(captureID: Int, isElement: Bool) {
-        elementCleanup = isElement ? false : nil
+    init(captureID: Int, cleanupEnabled: Bool) {
+        self.cleanupEnabled = cleanupEnabled
         self.captureID = captureID
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private enum PasteResult {
-        case pasted, appUnavailable, clipboardChanged
-    }
+    private let temporaryPaste = TemporaryPaste(board: .general)
 
     private var statusItem: NSStatusItem?
     private let config = ConfigStore.shared
@@ -125,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        temporaryPaste.finish()
         stopPermissionPolling()
         hotkey.stop()
         toast.dismiss()
@@ -208,6 +208,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             guard let self else { return }
             self.hotkey.setCaptureMode(.idle)
             self.finishRecordingTap()
+            self.toast.restoreAfterCancellation()
         }
     }
 
@@ -274,7 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             CGRequestScreenCaptureAccess()
             return
         }
-        toast.dismiss()
+        toast.hideForCapture()
         if !element && config.stripPostUI {
             // Warm Vision lazily while the user drags so post cleaning feels instant with 0 idle RAM.
             PostCleaner.warmUp()
@@ -286,11 +287,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func beginClipRecording(target: CaptureTarget, config snapshot: StyleConfig) {
         guard !isCapturing else { return }
-        toast.dismiss()
+        toast.hideForCapture()
         isCapturing = true
-        captureID += 1
-        renderGeneration += 1
-        saveSession = nil
         let recorder = ClipRecorder(target: target, config: snapshot)
         self.recorder = recorder
         recordingConfig = snapshot
@@ -404,9 +402,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recordingStartup?.cancel()
         recordingStartup = nil
         isCapturing = false
+        toast.restoreAfterCancellation()
     }
 
     private func presentRecordedClip(_ clip: RecordedClip, config snapshot: StyleConfig, storageLimited: Bool) async {
+        toast.dismiss()
+        captureID += 1
+        renderGeneration += 1
+        saveSession = nil
         let savedURL = snapshot.saveToDisk ? await Task.detached(priority: .userInitiated) {
             ScreenshotSaver.saveClip(from: clip.url)
         }.value : nil
@@ -415,29 +418,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? FileManager.default.removeItem(at: clip.url)
             config.addRecentFilePath(url.path)
         }
-        let expectedChangeCount = clipClipboard.copy(url)
+        let delivery = await deliver(.clip(url), using: snapshot)
         for oldURL in temporaryClipExports { try? FileManager.default.removeItem(at: oldURL) }
         temporaryClipExports = savedURL == nil ? [url] : []
         recordingHUD.dismiss()
-        let targetID = snapshot.pasteTargetBundleID
-        if snapshot.autoPaste && AXIsProcessTrusted() {
-            if targetID.isEmpty {
-                HotkeyMonitor.postPasteCommand()
-            } else {
-                _ = await Self.activateAndPaste(bundleID: targetID, expectedChangeCount: expectedChangeCount)
-            }
-        }
-        guard snapshot.showPreview else { return }
+        let failed = delivery.failed || (snapshot.saveToDisk && savedURL == nil)
+        guard snapshot.showPreview || snapshot.needsPersistentPreview || failed else { return }
         showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: nil,
-                        storageLimited: storageLimited)
+                        storageLimited: storageLimited, copied: delivery.count != nil,
+                        notice: delivery.notice ?? (failed ? "Не удалось сохранить" : nil), persistent: failed)
     }
 
     private func showClipPreview(_ clip: RecordedClip, at url: URL, saved: Bool, config snapshot: StyleConfig,
-                                 trim: ClosedRange<TimeInterval>?, storageLimited: Bool = false, copied: Bool = true) {
+                                 trim: ClosedRange<TimeInterval>?, storageLimited: Bool = false, copied: Bool,
+                                 notice: String? = nil, persistent: Bool = false) {
         let session = clip.session
-        let label = if storageLimited { "Storage limit • Clip copied" }
-                    else if copied { saved ? "Clip Saved & Copied" : "Clip Copied" }
-                    else { saved ? "Clip Saved" : "Clip Ready" }
+        let label = notice ?? (storageLimited ? "Лимит записи" :
+            (copied ? (saved ? "Сохранено и скопировано" : "Скопировано") : (saved ? "Сохранено" : "Клип готов")))
         let status = String(format: "%@ • %.1f s (%@)", label, clip.duration, clip.format.rawValue.uppercased())
         toast.show(
             displayID: session?.displayID,
@@ -446,6 +443,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sendLabel: config.pasteTargetName.isEmpty ? "Paste" : "Send → \(config.pasteTargetName)",
             hasSavedFile: true, clipURL: url, clipFormat: clip.format, fileSizeBytes: clip.fileSizeBytes,
             clipTrim: session.map { PreviewToast.Trim(sourceDuration: $0.duration, range: trim ?? 0...$0.duration) },
+            persistent: persistent || snapshot.needsPersistentPreview,
             actions: PreviewToast.Actions(
                 onSelectTheme: { [weak self] theme in
                     guard let session, theme != snapshot.theme else { return }
@@ -463,7 +461,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 },
                 onSend: { [weak self] in
                     guard let self else { return }
-                    let expectedChangeCount = self.clipClipboard.copy(url)
+                    guard let expectedChangeCount = self.clipClipboard.copy(url) else { return }
                     let targetID = self.config.pasteTargetBundleID
                     Task {
                         if targetID.isEmpty {
@@ -501,7 +499,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                               trim: ClosedRange<TimeInterval>?) {
         guard clipExport == nil else { return }
         let outputURL = session.exportURL(format: snapshot.clipFormat)
-        let clipboardGeneration = clipClipboard.beginReplacement(of: previousURL)
+        let clipboardGeneration = snapshot.autoCopy ? clipClipboard.beginReplacement(of: previousURL) : nil
         toast.setClipEncoding(snapshot.clipFormat)
         clipExport = Task(priority: .userInitiated) { [weak self] in
             var savedURL: URL?
@@ -542,26 +540,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func performCapture(target: CaptureTarget) {
-        toast.dismiss()
+        toast.hideForCapture()
         isCapturing = true
-        captureID += 1
-        renderGeneration += 1
-        let myCaptureID = captureID
-        let gen = renderGeneration
-        let session = CaptureSaveSession(captureID: myCaptureID, isElement: target.isElement)
-        saveSession = session
-        publishedRenderGeneration = nil
-        session.clipboard.generation = gen
-        isOCRActive = false
-        pendingVisionRerender = nil
-
-        switch target.kind {
-        case let .region(rect, scale), let .element(rect, scale):
-            config.lastRegionIsElement = target.isElement
-            config.lastRegionRect = rect
-            config.lastRegionScale = scale
-        case .window: break
-        }
         let captureConfig = config.snapshot(forElement: target.isElement)
         let t0 = DispatchTime.now().uptimeNanoseconds
 
@@ -571,11 +551,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         Task { [weak self] in
             guard let self else { return }
-            var ownsCapturingFlag = true
             defer {
-                if ownsCapturingFlag {
-                    self.isCapturing = false
-                }
+                self.isCapturing = false
+                self.toast.restoreAfterCancellation()
             }
             do {
                 let captureStart = DispatchTime.now().uptimeNanoseconds
@@ -586,6 +564,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let snapshot = shot.resolveWallpaper(in: captureConfig)
                 Self.captureLog.debug("captureMs=\(Self.elapsedMilliseconds(since: captureStart), privacy: .public)")
 
+                // Never auto-paste the provisional, uncleaned image. If a paste
+                // was requested, wait for Vision before preparing a single result.
+                if snapshot.stripPostUI && snapshot.autoPaste && !PostCleaner.isWarm {
+                    _ = await withCheckedContinuation { continuation in
+                        PostCleaner.warmUp { continuation.resume(returning: $0) }
+                    }
+                }
                 let visionWarm = PostCleaner.isWarm
                 let canCleanNow = snapshot.stripPostUI && visionWarm
                 let waiting = snapshot.stripPostUI && !visionWarm
@@ -603,25 +588,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 Self.captureLog.debug("styleMs=\(Self.elapsedMilliseconds(since: styleStart), privacy: .public) visionWarm=\(visionWarm ? 1 : 0, privacy: .public)")
                 guard let styled else { return }
 
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))
-                let expectedChangeCount = pb.changeCount
-                session.clipboard.changeCount = expectedChangeCount
-                let elapsedMs = Self.elapsedMilliseconds(since: t0)
-                Self.captureLog.debug("clipboardMs=\(elapsedMs, privacy: .public)")
-
-                let canAutoPaste = CaptureClipboard.allowsAutoPaste(
-                    enabled: snapshot.autoPaste, cleanupPending: waiting
-                ) && AXIsProcessTrusted()
-                let targetBundleID = snapshot.pasteTargetBundleID
-                var statusText = String(format: waiting ? "Copied • %.0f ms • Cleaning…" : "Copied • %.0f ms", elapsedMs)
-                if canAutoPaste && targetBundleID.isEmpty {
-                    HotkeyMonitor.postPasteCommand()
-                    statusText = String(format: "Pasted • %.0f ms", elapsedMs)
+                self.toast.dismiss()
+                captureID += 1
+                renderGeneration += 1
+                let myCaptureID = captureID
+                let gen = renderGeneration
+                let session = CaptureSaveSession(captureID: myCaptureID, cleanupEnabled: snapshot.stripPostUI)
+                saveSession = session
+                publishedRenderGeneration = nil
+                session.clipboard.generation = gen
+                isOCRActive = false
+                pendingVisionRerender = nil
+                switch target.kind {
+                case let .region(rect, scale), let .element(rect, scale):
+                    config.lastRegionIsElement = target.isElement
+                    config.lastRegionRect = rect
+                    config.lastRegionScale = scale
+                case .window: break
                 }
 
-                if snapshot.showPreview {
+                let delivery = await self.deliver(.image(styled), using: snapshot, cleanupPending: waiting)
+                session.clipboard.changeCount = delivery.count
+                session.autoCopy = snapshot.autoCopy
+                let elapsedMs = Self.elapsedMilliseconds(since: t0)
+                let label = delivery.notice ?? (delivery.count != nil ? "Скопировано" : "Снимок готов")
+                let statusText = String(format: "%@ • %.0f мс", label, elapsedMs)
+                session.persistent = snapshot.needsPersistentPreview || delivery.failed
+
+                // With no other destination, confirm the save before dropping the
+                // only in-memory result. A failed write leaves a usable preview.
+                let saveOnly = snapshot.saveToDisk && !snapshot.showPreview && !snapshot.autoCopy && !snapshot.autoPaste
+                if saveOnly {
+                    if let url = await Self.saveStyledImage(styled, format: snapshot.exportFormat) {
+                        self.config.addRecentFilePath(url.path)
+                        session.savedURL = url
+                        session.savedRenderGen = gen
+                        session.latestSaveGen = 1
+                    } else {
+                        session.persistent = true
+                    }
+                }
+                if snapshot.showPreview || session.persistent {
                     self.lastShot = shot
                     self.lastCaptureTarget = target
                     self.lastStyleConfig = snapshot
@@ -630,19 +637,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
                     self.lastCleanEnabled = snapshot.stripPostUI
                     self.lastCaptureTrimEnabled = snapshot.autoTrimMargins
-                    self.lastCaptureStatusText = statusText
+                    self.lastCaptureStatusText = saveOnly ? "Не удалось сохранить" : statusText
                     self.publishedRenderGeneration = gen
                     self.presentPreviewToast(
                         styled: styled,
-                        statusText: statusText,
+                        statusText: self.lastCaptureStatusText,
                         theme: snapshot.theme,
                         cleanEnabled: canCleanNow,
                         hasSavedFile: false
                     )
                 }
 
-                var initialSaveGen: Int?
-                if snapshot.saveToDisk {
+                var initialSaveGen: Int? = session.savedURL == nil ? nil : 1
+                if snapshot.saveToDisk && !saveOnly {
                     let mySaveGen = 1
                     initialSaveGen = mySaveGen
                     session.latestSaveGen = mySaveGen
@@ -655,12 +662,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 session.savedRenderGen = gen
                             }
                         }
-                        if let self, self.lastShot != nil, self.config.saveToDisk,
+                        if let self, self.lastShot != nil,
                            self.currentSavedURL != nil, self.captureID == session.captureID,
                            self.renderGeneration == gen, self.publishedRenderGeneration == gen {
                             self.presentPreviewToast(
                                 styled: styled,
-                                statusText: "Saved & \(self.lastCaptureStatusText)",
+                                statusText: "Сохранено • \(self.lastCaptureStatusText)",
                                 theme: snapshot.theme,
                                 cleanEnabled: canCleanNow,
                                 hasSavedFile: true
@@ -680,41 +687,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     )
                 }
 
-                ownsCapturingFlag = false
-                self.isCapturing = false
-
-                if canAutoPaste && !targetBundleID.isEmpty {
-                    self.activeTargetedPasteCount += 1
-                    let result: PasteResult
-                    do {
-                        result = await Self.activateAndPaste(
-                            bundleID: targetBundleID,
-                            expectedChangeCount: expectedChangeCount
-                        )
-                    }
-                    self.activeTargetedPasteCount = max(0, self.activeTargetedPasteCount - 1)
-                    let label = snapshot.pasteTargetName.isEmpty ? "app" : snapshot.pasteTargetName
-                    switch result {
-                    case .pasted:
-                        statusText = String(format: "Sent to %@ • %.0f ms", label, elapsedMs)
-                    case .appUnavailable:
-                        statusText = String(format: "Copied (open %@) • %.0f ms", label, elapsedMs)
-                    case .clipboardChanged:
-                        statusText = String(format: "Paste skipped (clipboard changed) • %.0f ms", elapsedMs)
-                    }
-                    if self.captureID == myCaptureID, self.renderGeneration == gen, self.lastShot != nil {
-                        self.lastCaptureStatusText = statusText
-                        let hasSavedFile = self.config.saveToDisk && self.currentSavedURL != nil
-                        self.presentPreviewToast(
-                            styled: styled,
-                            statusText: hasSavedFile ? "Saved & \(statusText)" : statusText,
-                            theme: snapshot.theme,
-                            cleanEnabled: canCleanNow,
-                            hasSavedFile: hasSavedFile
-                        )
-                    }
-                    self.flushPendingVisionRerenderIfReady()
-                }
             } catch {
                 NSSound.beep()
             }
@@ -725,7 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard !shouldDeferAutomaticRerender, let pending = pendingVisionRerender else { return }
         pendingVisionRerender = nil
         if pending.captureID == captureID, pending.generation == renderGeneration,
-           lastShot != nil, lastCleanEnabled, pending.session.elementCleanup ?? config.stripPostUI {
+           lastShot != nil, lastCleanEnabled, pending.session.cleanupEnabled {
             rerenderLastShot(isAutomatic: true, overrideSnapshot: pending.snapshot)
         } else {
             finishDismissedCleanup(pending)
@@ -733,7 +705,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func finishDismissedCleanup(_ pending: PendingVisionRerender) {
-        guard pending.session.elementCleanup ?? config.stripPostUI else { return }
+        guard pending.session.cleanupEnabled else { return }
         let needsSave = pending.snapshot.saveToDisk && pending.saveGen == pending.session.latestSaveGen
         guard needsSave || canUpdateClipboard(pending.session, generation: pending.generation) else { return }
         var cleanConfig = pending.snapshot
@@ -762,7 +734,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func canUpdateClipboard(_ session: CaptureSaveSession, generation: Int) -> Bool {
-        session === saveSession && !shouldDeferAutomaticRerender && (session.elementCleanup ?? config.stripPostUI) &&
+        session === saveSession && session.autoCopy && !shouldDeferAutomaticRerender && (session.cleanupEnabled) &&
             session.clipboard.owns(generation, currentCount: NSPasteboard.general.changeCount)
     }
 
@@ -809,7 +781,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             if let self, let generation, self.captureID == session.captureID,
                self.renderGeneration == generation, self.publishedRenderGeneration == generation,
-               self.lastShot != nil, self.config.saveToDisk, self.currentSavedURL != nil {
+               self.lastShot != nil, self.currentSavedURL != nil {
                 self.presentPreviewToast(
                     styled: styled,
                     statusText: self.lastCaptureStatusText,
@@ -850,7 +822,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 if self.captureID == pending.captureID, self.renderGeneration == pending.generation,
-                   self.lastShot != nil, self.lastCleanEnabled, session.elementCleanup ?? self.config.stripPostUI {
+                   self.lastShot != nil, self.lastCleanEnabled, session.cleanupEnabled {
                     if self.shouldDeferAutomaticRerender {
                         self.pendingVisionRerender = pending
                     } else {
@@ -904,22 +876,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             hasSavedFile: hasSavedFile,
             clipFormat: config.clipFormat,
             fileSizeBytes: hasSavedFile ? Int64(styled.data.count) : nil,
+            persistent: saveSession?.persistent ?? false,
             actions: PreviewToast.Actions(
                 onSelectTheme: { [weak self] newTheme in
                     guard let self else { return }
-                    self.config.theme = newTheme
+                    guard var style = self.lastStyleConfig, let shot = self.lastShot else { return }
+                    style.theme = newTheme
                     if self.config.playSound { SoundEffects.playTick() }
-                    self.rerenderLastShot()
+                    self.rerenderLastShot(overrideSnapshot: shot.resolveWallpaper(in: style))
                 },
                 onToggleClean: { [weak self] in
                     guard let self else { return }
                     self.lastCleanEnabled.toggle()
                     self.lastCaptureTrimEnabled = self.lastCleanEnabled
-                    if let session = self.saveSession, session.elementCleanup != nil {
-                        session.elementCleanup = self.lastCleanEnabled
-                    } else {
-                        self.config.stripPostUI = self.lastCleanEnabled
-                    }
+                    self.saveSession?.cleanupEnabled = self.lastCleanEnabled
                     if self.config.playSound { SoundEffects.playTick() }
                     self.rerenderLastShot()
                 },
@@ -957,12 +927,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     if self.config.playSound { SoundEffects.playTick() }
                 },
                 onRevealInFinder: { [weak self] in
-                    guard let self, self.config.saveToDisk, let url = self.currentSavedURL else { return }
+                    guard let self, let url = self.currentSavedURL else { return }
                     NSWorkspace.shared.activateFileViewerSelecting([url])
                 },
                 onOpenPreview: { [weak self] in
                     guard let self else { return }
-                    if self.config.saveToDisk, let saved = self.currentSavedURL {
+                    if let saved = self.currentSavedURL {
                         NSWorkspace.shared.open(saved)
                         self.toast.dismiss()
                     } else if let data = self.lastStyledPNG {
@@ -1020,7 +990,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let cleanState = self.lastCleanEnabled
                     let target = self.lastCaptureTarget
                     let trimState = self.lastCaptureTrimEnabled
-                    var mutableEditConfig = shot.resolveWallpaper(in: self.config.snapshot())
+                    let originalStyle = self.lastStyleConfig ?? shot.resolveWallpaper(in: self.config.snapshot())
+                    var mutableEditConfig = originalStyle
                     mutableEditConfig.stripPostUI = false
                     mutableEditConfig.autoTrimMargins = false
                     let editConfig = mutableEditConfig
@@ -1041,7 +1012,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             guard self.captureID == editorCaptureID else {
                                 // A newer capture replaced the UI, but the user committed this redaction/edit
                                 // for the prior capture: overwrite if saving is still enabled or A already has a file/save.
-                                guard self.config.saveToDisk || editorSession.latestSaveGen > 0 else { return }
+                                guard editConfig.saveToDisk || editorSession.latestSaveGen > 0 else { return }
                                 var commitConfig = editConfig
                                 commitConfig.saveToDisk = true
                                 let styleConfig = commitConfig
@@ -1066,7 +1037,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             // Edited image is already cleaned/trimmed; avoid re-cropping annotations.
                             self.lastCleanEnabled = false
                             self.lastCaptureTrimEnabled = false
-                            self.rerenderLastShot()
+                            self.rerenderLastShot(overrideSnapshot: editConfig)
                         },
                         onCancel: { [weak self] in
                             guard let self, self.captureID == editorCaptureID else { return }
@@ -1074,7 +1045,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             self.lastCaptureTarget = target
                             self.lastCleanEnabled = cleanState
                             self.lastCaptureTrimEnabled = trimState
-                            self.rerenderLastShot()
+                            self.rerenderLastShot(overrideSnapshot: originalStyle)
                         }
                     )
                 },
@@ -1107,7 +1078,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func rerenderLastShot(isAutomatic: Bool = false, overrideSnapshot: StyleConfig? = nil) {
         guard let shot = lastShot, let session = saveSession, session.captureID == captureID else { return }
-        let baseSnapshot = overrideSnapshot ?? shot.resolveWallpaper(in: config.snapshot())
+        let baseSnapshot = overrideSnapshot ?? lastStyleConfig ?? shot.resolveWallpaper(in: config.snapshot())
         let cleanEnabled = lastCleanEnabled
         let visionWarm = PostCleaner.isWarm
         var mutableSnapshot = baseSnapshot
@@ -1192,15 +1163,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             self.lastStyleConfig = snapshot
             let pb = NSPasteboard.general
-            let shouldCopy = !isAutomatic || self.canUpdateClipboard(session, generation: gen)
+            let shouldCopy = snapshot.autoCopy && session.clipboard.owns(gen, currentCount: pb.changeCount)
+                && (!isAutomatic || self.canUpdateClipboard(session, generation: gen))
             if shouldCopy {
                 pb.clearContents()
                 pb.setData(styled.pngData, forType: NSPasteboard.PasteboardType(styled.mimeType.identifier))
                 self.saveSession?.clipboard.changeCount = pb.changeCount
             }
-            let label = shouldCopy
-                ? (snapshot.stripPostUI ? "Cleaned & Copied" : (cleanEnabled ? "Copied • Cleaning…" : "Raw & Copied"))
-                : "Cleaned"
+            let label = shouldCopy ? "Скопировано" : "Снимок готов"
             let statusText = String(format: "%@ • %.0f ms", label, ms)
             self.lastCaptureStatusText = statusText
             self.publishedRenderGeneration = gen
@@ -1209,7 +1179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 statusText: statusText,
                 theme: snapshot.theme,
                 cleanEnabled: snapshot.stripPostUI,
-                hasSavedFile: self.config.saveToDisk && self.currentSavedURL != nil
+                hasSavedFile: self.currentSavedURL != nil
             )
         }
     }
@@ -1217,7 +1187,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Brings a target chat app (e.g. Telegram) to front, waits for real activation,
     /// and posts ⌘V so the styled screenshot lands straight in the open chat box.
     @MainActor
-    private static func activateAndPaste(bundleID: String, expectedChangeCount: Int) async -> PasteResult {
+    private static func activateTarget(_ bundleID: String) async -> Bool {
+        if bundleID.isEmpty { return true }
         let app: NSRunningApplication
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
             app = running
@@ -1227,22 +1198,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do {
                 app = try await NSWorkspace.shared.openApplication(at: url, configuration: openConfig)
             } catch {
-                return .appUnavailable
+                return false
             }
         } else {
-            return .appUnavailable
+            return false
         }
 
         if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != bundleID {
             let activated = await waitForActivation(app: app, timeoutSeconds: 1.5)
-            guard activated else { return .appUnavailable }
+            guard activated else { return false }
             // Give the chat app's composer a moment to accept keyboard paste.
             try? await Task.sleep(for: .milliseconds(120))
         }
 
-        guard NSPasteboard.general.changeCount == expectedChangeCount else { return .clipboardChanged }
-        HotkeyMonitor.postPasteCommand()
-        return .pasted
+        return NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID
+    }
+
+    private static func activateAndPaste(bundleID: String, expectedChangeCount: Int) async -> Bool {
+        guard await activateTarget(bundleID), NSPasteboard.general.changeCount == expectedChangeCount else {
+            return false
+        }
+        return HotkeyMonitor.postPasteCommand()
+    }
+
+    private enum Payload {
+        case image(ImageStyler.StyledResult)
+        case clip(URL)
+    }
+
+    private struct Delivery {
+        var count: Int?
+        var notice: String?
+        var failed = false
+    }
+
+    private func deliver(_ payload: Payload, using config: StyleConfig, cleanupPending: Bool = false) async -> Delivery {
+        guard config.autoCopy || config.autoPaste else { return Delivery() }
+        let board = NSPasteboard.general
+        let item: NSPasteboardWriting
+        switch payload {
+        case .image(let styled):
+            let image = NSPasteboardItem()
+            guard image.setData(styled.data, forType: .init(styled.mimeType.identifier)) else {
+                return Delivery(notice: "Ошибка копирования", failed: true)
+            }
+            item = image
+        case .clip(let url): item = url as NSURL
+        }
+        var result = Delivery()
+        if config.autoCopy {
+            switch payload {
+            case .clip(let url):
+                result.count = clipClipboard.copy(url)
+            case .image:
+                board.clearContents()
+                if board.writeObjects([item]) { result.count = board.changeCount }
+            }
+            if result.count == nil { return Delivery(notice: "Ошибка копирования", failed: true) }
+        }
+        guard config.autoPaste else { return result }
+        let target = config.pasteTargetBundleID
+        let sent: Bool
+        if !AXIsProcessTrusted() || !CaptureClipboard.allowsAutoPaste(enabled: config.autoPaste, cleanupPending: cleanupPending) {
+            sent = false
+        } else if let count = result.count {
+            sent = await Self.activateAndPaste(bundleID: target, expectedChangeCount: count)
+        } else {
+            sent = await temporaryPaste.paste(item, prepare: { await Self.activateTarget(target) },
+                                              send: { HotkeyMonitor.postPasteCommand() })
+        }
+        if sent { result.notice = "Вставка запрошена" }
+        else if !AXIsProcessTrusted() { result.notice = "Нет доступа для вставки" }
+        else if cleanupPending { result.notice = "Вставка отменена при очистке" }
+        else if !target.isEmpty && NSWorkspace.shared.frontmostApplication?.bundleIdentifier != target {
+            result.notice = "Цель вставки недоступна"
+        } else { result.notice = "Буфер недоступен или изменён" }
+        result.failed = !sent
+        return result
     }
 
     @MainActor

@@ -33,19 +33,18 @@ struct ClipClipboard {
     }
 
     @discardableResult
-    mutating func copy(_ url: URL) -> Int {
+    mutating func copy(_ url: URL) -> Int? {
         pasteboard.clearContents()
         let wroteFile = pasteboard.writeObjects([url as NSURL])
         let changeCount = pasteboard.changeCount
         lastWrite = wroteFile ? (url, changeCount) : nil
-        return changeCount
+        return wroteFile ? changeCount : nil
     }
 
-    mutating func beginReplacement(of url: URL) -> Int? {
+    func beginReplacement(of url: URL) -> Int? {
         guard let lastWrite, lastWrite.url == url, lastWrite.changeCount == pasteboard.changeCount else { return nil }
-        let changeCount = pasteboard.clearContents()
-        self.lastWrite = nil
-        return changeCount
+        // Keep the previous file available until its replacement is ready.
+        return lastWrite.changeCount
     }
 
     mutating func copyReplacement(_ url: URL, ifUnchangedSince changeCount: Int?) -> Bool {

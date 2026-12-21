@@ -200,15 +200,17 @@ final class HotkeyMonitor: @unchecked Sendable {
     }
 
     /// Synthesizes ⌘V into the currently focused app (zero focus bounce needed).
-    static func postPasteCommand() {
+    @discardableResult
+    static func postPasteCommand() -> Bool {
         guard let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
-            return
+            return false
         }
         down.flags = .maskCommand
         up.flags = .maskCommand
         down.post(tap: .cghidEventTap)
         up.post(tap: .cghidEventTap)
+        return true
     }
 }

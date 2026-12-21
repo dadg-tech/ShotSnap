@@ -35,6 +35,8 @@ final class PreviewToast {
     private var contentView: ToastContentView?
     private var dismissWork: DispatchWorkItem?
     private var onCleanup: (() -> Void)?
+    private var persistent = false
+    private var hiddenForCapture = false
     private var isHovering = false
     private var isShowingOCRFeedback = false
     private var isEncodingClip = false
@@ -55,10 +57,12 @@ final class PreviewToast {
         clipFormat: ClipFormat = .gif,
         fileSizeBytes: Int64? = nil,
         clipTrim: Trim? = nil,
+        persistent: Bool = false,
         actions: Actions
     ) {
         if let existingPanel = panel, let existingView = contentView,
            (existingView.clipURL == nil) == (clipURL == nil) {
+            self.persistent = persistent
             existingView.refreshWallpaper(displayID: displayID)
             existingView.update(
                 pngData: pngData,
@@ -78,11 +82,12 @@ final class PreviewToast {
             setClipEncoding(nil)
             onCleanup = actions.onDismiss
             scheduleDismiss()
-            existingPanel.orderFrontRegardless()
+            if !hiddenForCapture { existingPanel.orderFrontRegardless() }
             return
         }
 
         dismiss()
+        self.persistent = persistent
 
         guard let screen = NSScreen.main ?? NSScreen.screens.first else {
             if clipURL != nil { actions.onDismiss() }
@@ -174,7 +179,7 @@ final class PreviewToast {
     private func scheduleDismiss() {
         dismissWork?.cancel()
         dismissWork = nil
-        guard !isHovering, !isShowingOCRFeedback, !isEncodingClip, !isTrimmingClip else { return }
+        guard !persistent, !hiddenForCapture, !isHovering, !isShowingOCRFeedback, !isEncodingClip, !isTrimmingClip else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.dismiss()
         }
@@ -196,7 +201,25 @@ final class PreviewToast {
         scheduleDismiss()
     }
 
+    func hideForCapture() {
+        guard panel != nil, !hiddenForCapture else { return }
+        guard persistent || isEncodingClip else { dismiss(); return }
+        hiddenForCapture = true
+        dismissWork?.cancel()
+        panel?.orderOut(nil)
+    }
+
+    func restoreAfterCancellation() {
+        guard hiddenForCapture else { return }
+        hiddenForCapture = false
+        panel?.orderFrontRegardless()
+        isHovering = false
+        scheduleDismiss()
+    }
+
     func dismiss() {
+        hiddenForCapture = false
+        persistent = false
         dismissWork?.cancel()
         dismissWork = nil
         isHovering = false

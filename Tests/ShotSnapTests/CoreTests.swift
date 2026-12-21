@@ -457,7 +457,7 @@ final class CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testClipReplacementWithdrawsOriginalAndPreservesUnrelatedClipboardWrites() {
+    func testClipReplacementKeepsOriginalUntilReadyAndPreservesUnrelatedClipboardWrites() {
         let pasteboard = NSPasteboard(name: .init("ShotSnapTests-\(UUID().uuidString)"))
         defer { pasteboard.releaseGlobally() }
         var clipboard = ClipClipboard(pasteboard: pasteboard)
@@ -466,8 +466,8 @@ final class CoreTests: XCTestCase {
 
         let originalGeneration = clipboard.copy(original)
         let replacementGeneration = clipboard.beginReplacement(of: original)
-        XCTAssertNotEqual(replacementGeneration, originalGeneration)
-        XCTAssertNil(pasteboard.string(forType: .fileURL))
+        XCTAssertEqual(replacementGeneration, originalGeneration)
+        XCTAssertEqual(pasteboard.string(forType: .fileURL).flatMap(URL.init(string:)), original)
         XCTAssertTrue(clipboard.copyReplacement(edited, ifUnchangedSince: replacementGeneration))
         XCTAssertEqual(pasteboard.string(forType: .fileURL).flatMap(URL.init(string:)), edited)
 
