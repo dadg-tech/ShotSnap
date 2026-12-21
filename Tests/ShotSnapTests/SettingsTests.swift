@@ -251,6 +251,25 @@ final class SettingsTests: XCTestCase {
         for _ in 0..<50 where !panel.isKeyWindow { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(panel.isKeyWindow)
         try await verifyCenter(panel)
+        if #available(macOS 15, *) {
+            let oldBar = app.mainMenu
+            let oldWindowMenu = app.windowsMenu
+            defer {
+                app.mainMenu = oldBar
+                app.windowsMenu = oldWindowMenu
+            }
+            let delegate = AppDelegate(config: ConfigStore())
+            delegate.installMainMenu()
+            let menu = try XCTUnwrap(app.windowsMenu)
+            for _ in 0..<50 where !menu.items.contains(where: { $0.keyEquivalent == "c" }) {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            menu.update()
+            XCTAssertTrue(menu.items.contains {
+                $0.isEnabled && $0.keyEquivalent == "c" && $0.keyEquivalentModifierMask == [.control, .function]
+            })
+            try await verifyCenter(panel)
+        }
         let root = try XCTUnwrap(panel.contentView)
         root.layoutSubtreeIfNeeded()
         let undo = try XCTUnwrap(panel.toolbar?.items.first { $0.itemIdentifier == .markupUndo })

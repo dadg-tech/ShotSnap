@@ -124,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         ClipRecorder.pruneTemporaryClips()
+        installMainMenu()
         setupStatusItem()
         setupCallbacks()
 
@@ -225,7 +226,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // AppKit supplies the window management commands, including Fn-Control-C.
+    func installMainMenu() {
+        let bar = NSMenu()
+        let app = NSMenu(title: "ShotSnap")
+        bar.addItem(withTitle: app.title, action: nil, keyEquivalent: "").submenu = app
+        app.addItem(withTitle: localized("Настройки…", "Settings…"),
+                    action: #selector(openSettings), keyEquivalent: ",").target = self
+        app.addItem(.separator())
+        app.addItem(withTitle: localized("Завершить ShotSnap", "Quit ShotSnap"),
+                    action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+
+        let window = NSMenu(title: localized("Окно", "Window"))
+        bar.addItem(withTitle: window.title, action: nil, keyEquivalent: "").submenu = window
+        window.addItem(withTitle: localized("Свернуть", "Minimize"),
+                       action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        window.addItem(withTitle: localized("Масштаб", "Zoom"),
+                       action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        window.addItem(.separator())
+        window.addItem(withTitle: localized("Все окна на передний план", "Bring All to Front"),
+                       action: #selector(NSApplication.arrangeInFront(_:)), keyEquivalent: "")
+        NSApp.mainMenu = bar
+        NSApp.windowsMenu = window
+        DispatchQueue.main.async { [weak window] in
+            guard let window, NSApp.windowsMenu === window else { return }
+            window.prepareWindowCommands()
+        }
+    }
+
     func languageDidChange() {
+        installMainMenu()
         settingsWindow?.title = localized("Настройки ShotSnap", "ShotSnap Settings")
         updateStatusIcon()
     }

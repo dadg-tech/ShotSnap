@@ -151,7 +151,6 @@ final class SettingsWindow: NSWindow {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if handleCenterShortcut(event) { return true }
         if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command {
             switch event.keyCode {
             case UInt16(kVK_ANSI_W): performClose(nil); return true

@@ -534,12 +534,11 @@ private final class EditorKeyPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if !handleShortcut(event) { super.sendEvent(event) }
+        if !handleCenterShortcut(event) && !handleShortcut(event) { super.sendEvent(event) }
     }
 
     private func handleShortcut(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, isKeyWindow else { return false }
-        if handleCenterShortcut(event) { return true }
         let flags = event.modifierFlags.intersection([.command, .shift, .option, .control, .function])
         // The Z key produces Я on a Russian keyboard.
         if event.keyCode == kVK_ANSI_Z || event.charactersIgnoringModifiers?.lowercased() == "z" {
