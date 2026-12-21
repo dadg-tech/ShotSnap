@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
@@ -192,6 +193,15 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
 
         if flags == targetFlags {
+            // Custom capture shortcuts must not swallow Fn-Control-C or the
+            // focused editor's history commands. The tap runs on the main loop.
+            if keyCode == kVK_ANSI_C, flags == .maskControl, event.flags.contains(.maskSecondaryFn) {
+                return Unmanaged.passUnretained(event)
+            }
+            if keyCode == kVK_ANSI_Z, flags == .maskCommand || flags == [.maskCommand, .maskShift],
+               MainActor.assumeIsolated({ NSApp.keyWindow?.delegate is QuickEditorController }) {
+                return Unmanaged.passUnretained(event)
+            }
             onTriggerCapture?()
             return nil
         }
