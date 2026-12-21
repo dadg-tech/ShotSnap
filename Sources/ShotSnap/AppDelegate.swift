@@ -1352,6 +1352,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         (item.view as? MenuSwitchRow)?.toggle()
     }
 
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard let settingsWindow, settingsWindow.isMiniaturized else { return true }
+        settingsWindow.present()
+        return false
+    }
+
     @objc private func openSettings() {
         if settingsWindow == nil { settingsWindow = SettingsWindow(model: settings) }
         settings.objectWillChange.send()

@@ -140,14 +140,30 @@ final class SettingsWindow: NSWindow {
         return super.performKeyEquivalent(with: event)
     }
 
+    private var wantsPresentation = false
+    private var restoreAccessory = false
+
     func present() {
-        if isMiniaturized { deminiaturize(nil) }
+        wantsPresentation = true
         // Let status-menu tracking finish before activating an accessory app.
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
+            guard let self, self.wantsPresentation else { return }
+            if NSApp.activationPolicy() == .accessory {
+                self.restoreAccessory = NSApp.setActivationPolicy(.regular)
+            }
+            if self.isMiniaturized { self.deminiaturize(nil) }
             NSApp.activate()
             self.makeKeyAndOrderFront(nil)
             if !NSApp.isActive { self.orderFrontRegardless() }
+        }
+    }
+
+    override func close() {
+        wantsPresentation = false
+        super.close()
+        if restoreAccessory {
+            restoreAccessory = false
+            NSApp.setActivationPolicy(.accessory)
         }
     }
 }
@@ -160,6 +176,17 @@ private struct SettingsSidebar: View {
             Label(section.rawValue, systemImage: section.symbol)
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .bottom, alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("ShotSnap").fontWeight(.medium)
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    Text("Версия \(version)").font(.caption)
+                }
+            }
+            .foregroundStyle(.secondary)
+            .padding()
+            .accessibilityElement(children: .combine)
+        }
     }
 }
 

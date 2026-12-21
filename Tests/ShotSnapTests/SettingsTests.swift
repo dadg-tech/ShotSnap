@@ -4,6 +4,19 @@ import XCTest
 @testable import ShotSnap
 
 final class SettingsTests: XCTestCase {
+    @MainActor
+    func testFreshInstallIsTransparentAndExplicitThemeSurvivesReload() throws {
+        let suite = "ShotSnapTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let config = ConfigStore(defaults: defaults)
+        XCTAssertEqual(config.snapshot().theme, .clean)
+        XCTAssertEqual(config.snapshot(forElement: true).theme, .clean)
+        XCTAssertEqual(config.snapshot().padding, .balanced)
+        config.theme = .ocean
+        XCTAssertEqual(ConfigStore(defaults: defaults).snapshot().theme, .ocean)
+    }
+
     func testRGBPanelStaysOnTheOwnerDisplay() {
         let size = CGSize(width: 312, height: 420)
         for origin in [CGPoint(x: -1440, y: 100), CGPoint(x: 1850, y: -1080), .zero] {
@@ -42,6 +55,12 @@ final class SettingsTests: XCTestCase {
         }
         let copy = try XCTUnwrap(menu.item(withTitle: "Копировать в буфер")?.view as? MenuSwitchRow)
         let save = try XCTUnwrap(menu.item(withTitle: "Сохранять файл")?.view as? MenuSwitchRow)
+        let selection = try XCTUnwrap(copy.subviews.compactMap { $0 as? NSVisualEffectView }.first)
+        XCTAssertEqual(selection.material, .selection)
+        copy.highlight(true)
+        XCTAssertFalse(selection.isHidden)
+        copy.highlight(false)
+        XCTAssertTrue(selection.isHidden)
         copy.toggle()
         save.toggle()
         let reloaded = ConfigStore(defaults: defaults)
@@ -92,6 +111,30 @@ final class SettingsTests: XCTestCase {
             XCTAssertFalse(restored.autoCopy)
             XCTAssertEqual(restored.theme, .jade)
         }
+    }
+
+    @MainActor
+    func testSettingsTemporarilyUsesRegularActivationPolicy() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let original = app.activationPolicy()
+        defer { app.setActivationPolicy(original) }
+        XCTAssertTrue(app.setActivationPolicy(.accessory))
+        let window = SettingsWindow(model: SettingsModel(config: ConfigStore()))
+        defer { window.close() }
+        window.present()
+        for _ in 0..<100 where !window.isVisible { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(window.isVisible)
+        XCTAssertEqual(app.activationPolicy(), .regular)
+        window.present()
+        try await Task.sleep(for: .milliseconds(100))
+        window.performClose(nil)
+        XCTAssertEqual(app.activationPolicy(), .accessory)
+        window.present()
+        window.close()
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(window.isVisible)
+        XCTAssertEqual(app.activationPolicy(), .accessory)
     }
 
     @MainActor
