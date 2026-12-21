@@ -445,19 +445,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             clipTrim: session.map { PreviewToast.Trim(sourceDuration: $0.duration, range: trim ?? 0...$0.duration) },
             persistent: persistent || snapshot.needsPersistentPreview,
             actions: PreviewToast.Actions(
-                onSelectTheme: { [weak self] theme in
-                    guard let session, theme != snapshot.theme else { return }
-                    var next = snapshot
-                    next.theme = theme
-                    next.wallpaper = theme.usesWallpaper ? .current(displayID: session.displayID) : nil
-                    self?.reexportClip(session, replacing: url, config: next, trim: trim)
-                },
-                onToggleClean: { [weak self] in
-                    guard let session else { return }
-                    var next = snapshot
-                    next.stripPostUI.toggle()
-                    next.autoTrimMargins = next.stripPostUI
-                    self?.reexportClip(session, replacing: url, config: next, trim: trim)
+                appearance: session.map { session in
+                    AppearanceRequest(style: snapshot, source: .clip(session, trim?.lowerBound ?? 0)) { [weak self] next in
+                        self?.reexportClip(session, replacing: url, config: next, trim: trim)
+                    }
                 },
                 onSend: { [weak self] in
                     guard let self else { return }
@@ -878,20 +869,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             fileSizeBytes: hasSavedFile ? Int64(styled.data.count) : nil,
             persistent: saveSession?.persistent ?? false,
             actions: PreviewToast.Actions(
-                onSelectTheme: { [weak self] newTheme in
-                    guard let self else { return }
-                    guard var style = self.lastStyleConfig, let shot = self.lastShot else { return }
-                    style.theme = newTheme
-                    if self.config.playSound { SoundEffects.playTick() }
-                    self.rerenderLastShot(overrideSnapshot: shot.resolveWallpaper(in: style))
-                },
-                onToggleClean: { [weak self] in
-                    guard let self else { return }
-                    self.lastCleanEnabled.toggle()
-                    self.lastCaptureTrimEnabled = self.lastCleanEnabled
-                    self.saveSession?.cleanupEnabled = self.lastCleanEnabled
-                    if self.config.playSound { SoundEffects.playTick() }
-                    self.rerenderLastShot()
+                appearance: lastShot.map { shot in
+                    var style = lastStyleConfig ?? config.snapshot()
+                    style.stripPostUI = lastCleanEnabled
+                    style.autoTrimMargins = lastCaptureTrimEnabled
+                    return AppearanceRequest(style: style, source: .shot(shot)) { [weak self] next in
+                        guard let self else { return }
+                        self.lastCleanEnabled = next.stripPostUI
+                        self.lastCaptureTrimEnabled = next.autoTrimMargins
+                        self.saveSession?.cleanupEnabled = next.stripPostUI
+                        if self.config.playSound { SoundEffects.playTick() }
+                        self.rerenderLastShot(overrideSnapshot: next)
+                    }
                 },
                 onSend: { [weak self] in
                     guard let self, let data = self.lastStyledPNG else { return }

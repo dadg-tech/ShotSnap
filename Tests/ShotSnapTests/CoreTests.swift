@@ -1233,6 +1233,59 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(try pixels(in: edge, of: clear)[3], 0)
     }
 
+    @MainActor
+    func testDraftDoesNotChangeSettingsOrFollowingCaptures() throws {
+        let suite = "ShotSnapTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ConfigStore(defaults: defaults)
+        var initial = store.snapshot()
+        initial.theme = .clean
+        initial.alignment = .topRight
+        initial.shadowPercent = 0
+        initial.customColor = RGB(0xAF1234)
+        store.applyAppearance(initial)
+        let raw = CapturedShot(image: try makeImage(width: 96, height: 80), scaleFactor: 1, displayID: nil)
+        var accepted: StyleConfig?
+        let request = AppearanceRequest(style: store.snapshot(), source: .shot(raw)) { accepted = $0 }
+        let editor = AppearanceModel(style: request.style, source: request.source)
+        editor.style.theme = .ocean
+        editor.style.alignment = .bottom
+        editor.style.shadowPercent = 75
+        XCTAssertNil(accepted)
+        request.apply(editor.resolved)
+        XCTAssertEqual(accepted?.theme, .ocean)
+        let next = ConfigStore(defaults: defaults).snapshot(forElement: true)
+        XCTAssertEqual(next.theme, .clean)
+        XCTAssertEqual(next.alignment, .topRight)
+        XCTAssertEqual(next.shadowPercent, 0)
+        XCTAssertEqual(next.customColor, RGB(0xAF1234))
+        XCTAssertFalse(next.stripPostUI)
+        XCTAssertFalse(next.autoTrimMargins)
+    }
+
+    func testClipAndPhotoPlaceContentAtSamePosition() throws {
+        let image = try makeImage(width: 80, height: 64)
+        var style = styleConfig
+        style.padding = .balanced
+        style.theme = .custom
+        style.customColor = RGB(0x6229CA)
+        style.shadowPercent = 62
+        style.cornerRadius = 14
+        for position in ShotAlignment.allCases {
+            style.alignment = position
+            let compositor = try XCTUnwrap(ClipFrameCompositor(firstFrame: image, scaleFactor: 1, config: style))
+            let frame = try XCTUnwrap(compositor.renderFrame(image))
+            let photo = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: style))
+            XCTAssertEqual(frame.width, photo.width)
+            XCTAssertEqual(frame.height, photo.height)
+            for location in [CGPoint(x: 0, y: 0), CGPoint(x: 24, y: 24), CGPoint(x: 118, y: 108)] {
+                let rect = CGRect(origin: location, size: CGSize(width: 1, height: 1))
+                XCTAssertEqual(try pixels(in: rect, of: photo), try pixels(in: rect, of: frame))
+            }
+        }
+    }
+
     func testPaletteUsesReferenceColors() {
         XCTAssertEqual(BackgroundTheme.presets.count, 12)
         for (theme, start, end) in [(BackgroundTheme.iris, 0xB9D9FF, 0x9674F5), (.apricot, 0xFFE7AE, 0xFF9479),

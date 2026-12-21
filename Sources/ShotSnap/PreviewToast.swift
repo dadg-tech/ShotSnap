@@ -16,8 +16,8 @@ final class PreviewToast {
     }
 
     @MainActor struct Actions {
-        var onSelectTheme: (BackgroundTheme) -> Void = { _ in }
-        var onToggleClean: () -> Void = {}
+        var appearance: AppearanceRequest?
+        var onAppearance: (AppearanceRequest) -> Void = { _ in }
         var onSend: () -> Void
         var onCopy: () -> Void
         var onRevealInFinder: () -> Void
@@ -31,6 +31,7 @@ final class PreviewToast {
         var onDismiss: () -> Void
     }
 
+    private var editor: AppearancePanel?
     private var panel: NSPanel?
     private var contentView: ToastContentView?
     private var dismissWork: DispatchWorkItem?
@@ -60,6 +61,8 @@ final class PreviewToast {
         persistent: Bool = false,
         actions: Actions
     ) {
+        var actions = actions
+        actions.onAppearance = { [weak self] in self?.editAppearance($0) }
         if let existingPanel = panel, let existingView = contentView,
            (existingView.clipURL == nil) == (clipURL == nil) {
             self.persistent = persistent
@@ -82,7 +85,7 @@ final class PreviewToast {
             setClipEncoding(nil)
             onCleanup = actions.onDismiss
             scheduleDismiss()
-            if !hiddenForCapture { existingPanel.orderFrontRegardless() }
+            if !hiddenForCapture, editor == nil { existingPanel.orderFrontRegardless() }
             return
         }
 
@@ -176,10 +179,33 @@ final class PreviewToast {
         scheduleDismiss()
     }
 
+    private func editAppearance(_ request: AppearanceRequest) {
+        guard let panel, editor == nil, !isEncodingClip, !hiddenForCapture else { return }
+        let draft = AppearancePanel(anchor: panel, request: request) { [weak self] result in
+            guard let self, !self.hiddenForCapture else { return }
+            self.closeEditor()
+            self.panel?.orderFrontRegardless()
+            self.isHovering = false
+            self.scheduleDismiss()
+            if let result { request.apply(result) }
+        }
+        editor = draft
+        dismissWork?.cancel()
+        panel.orderOut(nil)
+        draft.makeKeyAndOrderFront(nil)
+    }
+
+    private func closeEditor() {
+        guard let editor else { return }
+        editor.orderOut(nil)
+        editor.contentView = nil
+        self.editor = nil
+    }
+
     private func scheduleDismiss() {
         dismissWork?.cancel()
         dismissWork = nil
-        guard !persistent, !hiddenForCapture, !isHovering, !isShowingOCRFeedback, !isEncodingClip, !isTrimmingClip else { return }
+        guard !persistent, !hiddenForCapture, editor == nil, !isHovering, !isShowingOCRFeedback, !isEncodingClip, !isTrimmingClip else { return }
         let work = DispatchWorkItem { [weak self] in
             self?.dismiss()
         }
@@ -203,8 +229,9 @@ final class PreviewToast {
 
     func hideForCapture() {
         guard panel != nil, !hiddenForCapture else { return }
-        guard persistent || isEncodingClip else { dismiss(); return }
+        guard persistent || isEncodingClip || editor != nil else { dismiss(); return }
         hiddenForCapture = true
+        editor?.orderOut(nil)
         dismissWork?.cancel()
         panel?.orderOut(nil)
     }
@@ -212,12 +239,13 @@ final class PreviewToast {
     func restoreAfterCancellation() {
         guard hiddenForCapture else { return }
         hiddenForCapture = false
-        panel?.orderFrontRegardless()
+        if let editor { editor.makeKeyAndOrderFront(nil) } else { panel?.orderFrontRegardless() }
         isHovering = false
         scheduleDismiss()
     }
 
     func dismiss() {
+        closeEditor()
         hiddenForCapture = false
         persistent = false
         dismissWork?.cancel()
@@ -253,7 +281,7 @@ private final class ThemeSwatchButton: NSView {
     private var trackingAreaRef: NSTrackingArea?
     private var isHovered = false
 
-    init(frame: NSRect, theme: BackgroundTheme, selected: Bool) {
+    init(frame: NSRect, theme: BackgroundTheme, selected: Bool, customColor: RGB) {
         self.theme = theme
         self.isSelected = selected
         super.init(frame: frame)
@@ -286,8 +314,8 @@ private final class ThemeSwatchButton: NSView {
             checkIcon.imageScaling = .scaleProportionallyDown
             addSubview(checkIcon)
         } else {
-            let s = theme.gradientColors.start
-            let e = theme.gradientColors.end
+            let s = theme == .custom ? customColor.components : theme.gradientColors.start
+            let e = theme == .custom ? customColor.components : theme.gradientColors.end
             dotLayer.colors = [
                 NSColor(srgbRed: s.0, green: s.1, blue: s.2, alpha: 1).cgColor,
                 NSColor(srgbRed: e.0, green: e.1, blue: e.2, alpha: 1).cgColor
@@ -405,6 +433,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let revealButton: GlassButton
     private let copyButton: GlassButton
     private let sendButton: GlassButton
+    private let appearanceButton = GlassButton(frame: NSRect(x: 124, y: 84, width: 88, height: 22),
+                                               title: "Оформление", fontSize: 11)
     private var swatchButtons: [ThemeSwatchButton] = []
     private var wallpaperTask: Task<Void, Never>?
 
@@ -620,26 +650,10 @@ private final class ToastContentView: NSView, NSDraggingSource {
         updateThumbnail()
         thumbContainer.addSubview(thumbView)
 
-        // Theme gradient swatches row
-        let swatchY: CGFloat = 84
-        let swatchSize: CGFloat = 22
-        let swatchGap: CGFloat = 5
-        for (i, theme) in BackgroundTheme.allCases.enumerated() {
-            let sw = ThemeSwatchButton(
-                frame: NSRect(x: inset + CGFloat(i) * (swatchSize + swatchGap), y: swatchY, width: swatchSize, height: swatchSize),
-                theme: theme,
-                selected: theme == currentTheme
-            )
-            sw.onClick = { [weak self] selectedTheme in
-                guard let self, !self.isEncodingClip else { return }
-                self.actions.onSelectTheme(selectedTheme)
-            }
-            addSubview(sw)
-            swatchButtons.append(sw)
-        }
-
-        let dimX = inset + CGFloat(BackgroundTheme.allCases.count) * (swatchSize + swatchGap) + 8
-        dimensionLabel.frame = NSRect(x: dimX, y: swatchY + 4, width: w - dimX - inset, height: 14)
+        rebuildSwatches()
+        appearanceButton.onClick = { [weak self] in self?.beginAppearance() }
+        addSubview(appearanceButton)
+        dimensionLabel.lineBreakMode = .byTruncatingTail
         dimensionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .regular)
         dimensionLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 0.88)
         dimensionLabel.alignment = .right
@@ -648,7 +662,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         // Tools row
         cleanButton.toolTip = "Toggle Smart Post Cleanup"
-        cleanButton.onClick = { [weak self] in self?.actions.onToggleClean() }
+        cleanButton.onClick = { [weak self] in self?.beginAppearance(toggleClean: true) }
         addSubview(cleanButton)
 
         ocrButton.toolTip = "Copy text from screenshot (EN/RU)"
@@ -690,6 +704,34 @@ private final class ToastContentView: NSView, NSDraggingSource {
         addSubview(sendButton)
     }
 
+    private func beginAppearance(theme: BackgroundTheme? = nil, toggleClean: Bool = false) {
+        guard !isEncodingClip, let request = actions.appearance else { return }
+        var style = request.style
+        if let theme { style.theme = theme }
+        if toggleClean {
+            style.stripPostUI.toggle()
+            style.autoTrimMargins = style.stripPostUI
+        }
+        actions.onAppearance(AppearanceRequest(style: style, source: request.source, apply: request.apply))
+    }
+
+    private func rebuildSwatches() {
+        swatchButtons.forEach { $0.removeFromSuperview() }
+        swatchButtons.removeAll()
+        guard let style = actions.appearance?.style else { return }
+        let quick: [BackgroundTheme] = [.clean, .ocean, .iris, .apricot]
+        let themes = [currentTheme] + quick.filter { $0 != currentTheme }.prefix(3)
+        for (index, theme) in themes.enumerated() {
+            let button = ThemeSwatchButton(
+                frame: NSRect(x: 14 + CGFloat(index) * 27, y: 84, width: 22, height: 22),
+                theme: theme, selected: theme == currentTheme, customColor: style.customColor
+            )
+            button.onClick = { [weak self] in self?.beginAppearance(theme: $0) }
+            addSubview(button)
+            swatchButtons.append(button)
+        }
+    }
+
     func showCleanupFailure() {
         statusText = "Cleanup failed • Raw"
         statusLabel.stringValue = statusText
@@ -723,6 +765,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.clipURL = clipURL
         self.fileSizeBytes = fileSizeBytes
         self.clipTrim = clipTrim
+        rebuildSwatches()
         layoutTools()
         updateThumbnail()
         statusLabel.stringValue = statusText
@@ -734,9 +777,6 @@ private final class ToastContentView: NSView, NSDraggingSource {
         cleanButton.title = cleanEnabled ? "Clean" : "Raw"
         cleanButton.style = cleanEnabled ? .activeTint(.systemTeal) : .secondary
 
-        for sw in swatchButtons {
-            sw.isSelected = (sw.theme == currentTheme)
-        }
     }
 
     func setClipFormat(_ format: ClipFormat) {
@@ -751,6 +791,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     func setClipEncoding(_ format: ClipFormat?, error: Bool) {
         isEncodingClip = format != nil
+        appearanceButton.isEnabled = !isEncodingClip
         cleanButton.isEnabled = !isEncodingClip
         liveButton.isEnabled = !isEncodingClip
         trimButton.isEnabled = !isEncodingClip
@@ -774,6 +815,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         } else {
             dimensionLabel.stringValue = dimensions
         }
+        dimensionLabel.toolTip = dimensionLabel.stringValue
     }
 
     private func updateThumbnail() {
@@ -808,8 +850,9 @@ private final class ToastContentView: NSView, NSDraggingSource {
         let trimming = trimEditor != nil
         let readOnlyClip = clipURL != nil && actions.onToggleClipFormat == nil
         for swatch in swatchButtons { swatch.isHidden = trimming || readOnlyClip }
+        appearanceButton.isHidden = trimming || readOnlyClip
         dimensionLabel.isHidden = trimming
-        let dimensionX: CGFloat = readOnlyClip ? 14 : 22 + CGFloat(BackgroundTheme.allCases.count) * 29
+        let dimensionX: CGFloat = readOnlyClip ? 14 : 216
         dimensionLabel.frame = CGRect(x: dimensionX, y: readOnlyClip ? 52 : 88,
                                       width: bounds.width - 14 - dimensionX, height: 14)
         let thumbBottom: CGFloat = trimming ? 134 : (readOnlyClip ? 72 : 112)
