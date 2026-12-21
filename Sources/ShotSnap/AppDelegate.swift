@@ -71,7 +71,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var clipExportTask: Task<Void, Never>?
     private var photoRenderTask: Task<ImageStyler.StyledResult?, Never>?
     private let pins = PinnedWindowManager()
-    private let editor = QuickEditorController()
     private let previewFiles = TemporaryPreviewFileStore()
     private var isCapturing = false
     private var permissionPollTimer: Timer?
@@ -1052,7 +1051,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let displayID = shot.displayID
                     let anchor = self.toast.editorAnchor
                     self.toast.dismiss()
-                    self.editor.open(
+                    self.toast.markup.open(
                         image: baseImage, anchor: anchor,
                         onDone: { [weak self] annotatedImage in
                             guard let self else { return }

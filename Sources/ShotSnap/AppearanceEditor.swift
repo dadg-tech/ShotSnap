@@ -497,15 +497,25 @@ private extension NSToolbarItem.Identifier {
 @MainActor
 final class AppearancePanel: NSPanel, NSToolbarDelegate {
     override var canBecomeKey: Bool { true }
-    private let model: AppearanceModel
+    let language = AppLanguage.preference.resolved()
+    private var model: AppearanceModel?
+    var previewFrame: CGImage? { model?.output.image }
     private var finish: ((StyleConfig?) -> Void)?
     private lazy var done = NSToolbarItem.editorAction(.markupDone, done: true, target: self, action: #selector(apply))
 
-    init(anchor: NSWindow, request: AppearanceRequest, finish: @escaping (StyleConfig?) -> Void) {
-        model = AppearanceModel(style: request.style, source: request.source, wallpapers: request.wallpapers)
+    convenience init(anchor: NSWindow, request: AppearanceRequest, finish: @escaping (StyleConfig?) -> Void) {
+        self.init(anchor: anchor)
+        prepare(anchor: anchor, request: request)
         self.finish = finish
+    }
+
+    private static func size(for anchor: NSWindow) -> NSSize {
         let bounds = anchor.screen?.visibleFrame ?? anchor.frame
-        let size = NSSize(width: min(724, bounds.width - 32), height: min(588, bounds.height - 72))
+        return NSSize(width: min(724, bounds.width - 32), height: min(588, bounds.height - 72))
+    }
+
+    init(anchor: NSWindow) {
+        let size = Self.size(for: anchor)
         super.init(contentRect: NSRect(origin: anchor.frame.origin, size: size),
                    styleMask: [.titled, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
@@ -520,12 +530,34 @@ final class AppearancePanel: NSPanel, NSToolbarDelegate {
         toolbar = bar
         titleVisibility = .hidden
         contentMinSize = NSSize(width: 608, height: 420)
+    }
+
+    func prepare(anchor: NSWindow, request: AppearanceRequest) {
+        guard model == nil else { return }
+        let size = Self.size(for: anchor)
+        let bounds = anchor.screen?.visibleFrame ?? anchor.frame
+        let model = AppearanceModel(style: request.style, source: request.source, wallpapers: request.wallpapers)
+        self.model = model
+        done.isEnabled = true
         let view = NSHostingView(rootView: AppearanceEditor(model: model))
         view.sizingOptions = []
         contentView = view
         setContentSize(size)
         setFrame(EditorAnchor.frame(size: frame.size, from: anchor.frame, within: bounds), display: false)
         model.onFrame = { [weak self] image in self?.done.isEnabled = image != nil }
+    }
+
+    func present(from anchor: EditorAnchor?, finish: @escaping (StyleConfig?) -> Void) {
+        self.finish = finish
+        ignoresMouseEvents = false
+        expandEditor(from: anchor)
+    }
+
+    func resetDraft() {
+        finish = nil
+        model?.onFrame = nil
+        model = nil
+        contentView = nil
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -578,7 +610,7 @@ final class AppearancePanel: NSPanel, NSToolbarDelegate {
     @objc private func discard() { complete(nil) }
 
     @objc private func apply() {
-        guard !model.output.failed else { return }
+        guard let model, !model.output.failed else { return }
         complete(model.resolved)
     }
 

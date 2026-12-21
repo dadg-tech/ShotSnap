@@ -267,33 +267,29 @@ extension NSToolbarItem.Identifier {
 
 @MainActor
 final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate {
-    private struct Session {
-        let anchor: EditorAnchor?
+    private struct Controls {
+        let language = AppLanguage.preference.resolved()
         let panel: EditorKeyPanel
-        let canvas: QuickEditorCanvas
         let tools: NSToolbarItemGroup
         let colors: NSSegmentedControl
         let colorWell: MarkupColorWell
         let undo: NSToolbarItem
         let redo: NSToolbarItem
+    }
+
+    private struct Session {
+        let anchor: EditorAnchor?
+        let canvas: QuickEditorCanvas
         let onDone: (CGImage) -> Void
         let onCancel: () -> Void
     }
 
+    private let toolbarWidth: CGFloat = 720
+    private var controls: Controls?
     private var session: Session?
 
-    func open(image: CGImage, anchor: EditorAnchor? = nil, onDone: @escaping (CGImage) -> Void, onCancel: @escaping () -> Void) {
-        let previousCancel = session?.onCancel
-        tearDown()
-        let pointer = NSEvent.mouseLocation
-        guard let screen = anchor?.screen ?? NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else {
-            previousCancel?()
-            onCancel()
-            return
-        }
-
-        let bounds = screen.visibleFrame
-        let toolbarWidth: CGFloat = 720
+    func prepare() {
+        guard session == nil, controls?.language != AppLanguage.preference.resolved() else { return }
         let panel = EditorKeyPanel(contentRect: NSRect(x: 0, y: 0, width: toolbarWidth, height: 240),
                                    styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = localized("Пометки", "Markup")
@@ -341,17 +337,34 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         undo.isEnabled = false
         redo.isEnabled = false
 
-        let canvas = QuickEditorCanvas(image: image)
-        canvas.onHistoryChanged = { [weak undo, weak redo] canUndo, canRedo in
-            undo?.isEnabled = canUndo
-            redo?.isEnabled = canRedo
-        }
-        session = Session(anchor: anchor, panel: panel, canvas: canvas, tools: tools, colors: colors, colorWell: colorWell,
-                          undo: undo, redo: redo, onDone: onDone, onCancel: onCancel)
+        controls = Controls(panel: panel, tools: tools, colors: colors, colorWell: colorWell, undo: undo, redo: redo)
         let toolbar = NSToolbar(identifier: "ShotSnap.Markup")
         toolbar.displayMode = .iconOnly
         toolbar.delegate = self
         panel.toolbar = toolbar
+        panel.contentView?.layoutSubtreeIfNeeded()
+    }
+
+    func open(image: CGImage, anchor: EditorAnchor? = nil, onDone: @escaping (CGImage) -> Void, onCancel: @escaping () -> Void) {
+        let previousCancel = session?.onCancel
+        tearDown()
+        let pointer = NSEvent.mouseLocation
+        guard let screen = anchor?.screen ?? NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else {
+            previousCancel?()
+            onCancel()
+            return
+        }
+
+        let bounds = screen.visibleFrame
+        prepare()
+        guard let controls else { onCancel(); return }
+        let panel = controls.panel
+        let canvas = QuickEditorCanvas(image: image)
+        canvas.onHistoryChanged = { [weak undo = controls.undo, weak redo = controls.redo] canUndo, canRedo in
+            undo?.isEnabled = canUndo
+            redo?.isEnabled = canRedo
+        }
+        session = Session(anchor: anchor, canvas: canvas, onDone: onDone, onCancel: onCancel)
 
         // Measure the actual title bar, which varies with the system toolbar style.
         let inset: CGFloat = 16
@@ -416,11 +429,11 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         switch id {
-        case .markupTools: return session?.tools
+        case .markupTools: return controls?.tools
         case .markupColors:
-            guard let session else { return nil }
+            guard let controls else { return nil }
             let palette = NSToolbarItem(itemIdentifier: id)
-            let stack = NSStackView(views: [session.colors, session.colorWell])
+            let stack = NSStackView(views: [controls.colors, controls.colorWell])
             stack.spacing = 4
             stack.edgeInsets = NSEdgeInsets(top: 0, left: 4, bottom: 0, right: 0)
             stack.alignment = .centerY
@@ -428,8 +441,8 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
             palette.view = stack
             palette.autovalidates = false
             return palette
-        case .markupUndo: return session?.undo
-        case .markupRedo: return session?.redo
+        case .markupUndo: return controls?.undo
+        case .markupRedo: return controls?.redo
         case .markupCancel: return .editorAction(id, done: false, target: self, action: #selector(cancelEditing))
         case .markupDone: return .editorAction(id, done: true, target: self, action: #selector(finishEditing))
         default: return nil
@@ -443,29 +456,29 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     }
 
     @objc private func chooseColor(_ control: NSSegmentedControl) {
-        guard let s = session, AnnotationColor.presets.indices.contains(control.selectedSegment) else { return }
+        guard let s = session, let controls, AnnotationColor.presets.indices.contains(control.selectedSegment) else { return }
         let color = AnnotationColor.presets[control.selectedSegment]
-        s.colorWell.disconnect()
-        s.colorWell.color = color.nsColor
-        s.colorWell.custom = false
+        controls.colorWell.disconnect()
+        controls.colorWell.color = color.nsColor
+        controls.colorWell.custom = false
         applyColor(color, in: s)
     }
 
     @objc private func chooseCustomColor(_ well: NSColorWell) {
-        guard let s = session, s.colorWell === well, let rgb = well.color.usingColorSpace(.sRGB) else { return }
+        guard let s = session, let controls, controls.colorWell === well, let rgb = well.color.usingColorSpace(.sRGB) else { return }
         let match = AnnotationColor.presets.firstIndex {
             abs($0.r - rgb.redComponent) < 0.002 && abs($0.g - rgb.greenComponent) < 0.002 && abs($0.b - rgb.blueComponent) < 0.002
         }
-        s.colors.selectedSegment = match ?? -1
-        s.colorWell.custom = match == nil
+        controls.colors.selectedSegment = match ?? -1
+        controls.colorWell.custom = match == nil
         applyColor(AnnotationColor(name: "Custom", r: rgb.redComponent, g: rgb.greenComponent, b: rgb.blueComponent), in: s)
     }
 
     private func applyColor(_ color: AnnotationColor, in s: Session) {
         s.canvas.color = color
-        if !s.canvas.tool.usesColor {
-            s.tools.selectedIndex = AnnotationTool.arrow.rawValue
-            chooseTool(s.tools)
+        if !s.canvas.tool.usesColor, let controls {
+            controls.tools.selectedIndex = AnnotationTool.arrow.rawValue
+            chooseTool(controls.tools)
         }
     }
 
@@ -473,14 +486,14 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     @objc private func redoEdit() { session?.canvas.redo() }
 
     func windowWillClose(_ notification: Notification) {
-        guard let panel = notification.object as? NSPanel, panel === session?.panel else { return }
+        guard let panel = notification.object as? NSPanel, session != nil, panel === controls?.panel else { return }
         let callback = session?.onCancel
-        tearDown(closePanel: false)
+        tearDown()
         callback?()
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard let panel = notification.object as? NSPanel, panel === session?.panel else { return }
+        guard let panel = notification.object as? NSPanel, session != nil, panel === controls?.panel else { return }
         session?.canvas.cancelDrag()
     }
 
@@ -496,19 +509,22 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         callback(result)
     }
 
-    private func tearDown(closePanel: Bool = true, animate: Bool = false) {
-        guard let closing = session else { return }
+    private func tearDown(animate: Bool = false) {
+        guard let closing = session, let controls else { return }
         session = nil
-        closing.colorWell.disconnect()
-        closing.panel.delegate = nil
-        closing.panel.onCancel = nil
-        closing.panel.onDone = nil
-        closing.panel.onUndo = nil
-        closing.panel.onRedo = nil
-        closing.panel.collapseEditor(to: animate ? closing.anchor : nil) {
+        controls.colorWell.disconnect()
+        controls.panel.collapseEditor(to: animate ? closing.anchor : nil) { [weak self] in
             closing.canvas.discard()
-            closing.panel.contentView = nil
-            if closePanel { closing.panel.close() } else { closing.panel.orderOut(nil) }
+            guard self?.session == nil else { return }
+            controls.panel.orderOut(nil)
+            controls.panel.contentView = nil
+            controls.tools.selectedIndex = 0
+            controls.colors.selectedSegment = 0
+            controls.colorWell.custom = false
+            controls.colorWell.color = AnnotationColor.red.nsColor
+            controls.undo.isEnabled = false
+            controls.redo.isEnabled = false
+            controls.panel.ignoresMouseEvents = false
         }
     }
 }

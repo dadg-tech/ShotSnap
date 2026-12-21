@@ -144,6 +144,9 @@ final class PreviewToast {
     }
 
     var editorAnchor: EditorAnchor? { panel.flatMap { EditorAnchor($0) } }
+    let markup = QuickEditorController()
+    private var cachedDraft: AppearancePanel?
+    private var preparation: Task<Void, Never>?
     private var editor: AppearancePanel?
     private var panel: NSPanel?
     private var contentView: ToastContentView?
@@ -180,6 +183,7 @@ final class PreviewToast {
            (existingView.clipURL == nil) == (clipURL == nil) {
             guard existingView.accepts(theme: currentTheme, cleanEnabled: cleanEnabled) else { return }
             closeTrim()
+            if editor == nil { cachedDraft?.resetDraft() }
             self.persistent = persistent
             existingView.update(
                 pngData: pngData,
@@ -293,6 +297,7 @@ final class PreviewToast {
         }
 
         scheduleDismiss()
+        schedulePreparation()
     }
 
     private func beginTrim(_ trim: Trim, apply: @escaping (ClosedRange<Double>) -> Void) {
@@ -326,10 +331,45 @@ final class PreviewToast {
         isHovering = false
     }
 
+    // Let the toast finish sliding in before laying out hidden windows. Separate
+    // the two toolbars across run loop turns, and never hold a shot across dismiss.
+    private func schedulePreparation() {
+        preparation?.cancel()
+        guard editor == nil, !isExporting, !hiddenForCapture, trimEditor == nil else { return }
+        preparation = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, let self, let panel, let request = contentView?.appearanceRequest,
+                  editor == nil, trimEditor == nil, !hiddenForCapture, !isExporting else { return }
+            _ = prepareAppearance(panel, request)
+            if case .shot = request.source {
+                try? await Task.sleep(for: .milliseconds(50))
+                guard !Task.isCancelled, editor == nil, !hiddenForCapture else { return }
+                markup.prepare()
+            }
+        }
+    }
+
+    private func prepareAppearance(_ panel: NSPanel, _ request: AppearanceRequest) -> AppearancePanel {
+        let draft: AppearancePanel
+        if let cachedDraft, cachedDraft.language == AppLanguage.preference.resolved() {
+            draft = cachedDraft
+        } else {
+            draft = AppearancePanel(anchor: panel)
+            cachedDraft = draft
+        }
+        draft.prepare(anchor: panel, request: request)
+        return draft
+    }
+
     private func editAppearance(_ request: AppearanceRequest) {
         guard let panel, editor == nil, !isExporting, !hiddenForCapture else { return }
         let anchor = editorAnchor
-        let draft = AppearancePanel(anchor: panel, request: request) { [weak self] result in
+        preparation?.cancel()
+        let draft = prepareAppearance(panel, request)
+        editor = draft
+        dismissWork?.cancel()
+        panel.orderOut(nil)
+        draft.present(from: anchor) { [weak self] result in
             guard let self, let draft = self.editor, !self.hiddenForCapture else { return }
             draft.collapseEditor(to: anchor) { [weak self, weak draft] in
                 guard let self, let draft, self.editor === draft else { return }
@@ -337,19 +377,16 @@ final class PreviewToast {
                 if !self.hiddenForCapture { self.panel?.orderFrontRegardless() }
                 self.isHovering = false
                 self.scheduleDismiss()
+                self.schedulePreparation()
                 if let result { request.apply(result) }
             }
         }
-        editor = draft
-        dismissWork?.cancel()
-        panel.orderOut(nil)
-        draft.expandEditor(from: anchor)
     }
 
     private func closeEditor() {
-        guard let editor else { return }
-        editor.orderOut(nil)
-        editor.contentView = nil
+        preparation?.cancel()
+        editor?.orderOut(nil)
+        cachedDraft?.resetDraft()
         self.editor = nil
     }
 
@@ -386,6 +423,7 @@ final class PreviewToast {
     private func setExporting(_ message: String?, failure: String?) {
         isExporting = message != nil
         contentView?.setExporting(message, failure: failure)
+        schedulePreparation()
         scheduleDismiss()
     }
 
@@ -393,6 +431,7 @@ final class PreviewToast {
         guard panel != nil, !hiddenForCapture else { return }
         guard persistent || isExporting || trimEditor != nil || editor != nil else { dismiss(); return }
         hiddenForCapture = true
+        preparation?.cancel()
         trimEditor?.pause()
         contentView?.cancelPendingTool()
         editor?.orderOut(nil)
@@ -406,6 +445,7 @@ final class PreviewToast {
         if let editor { editor.makeKeyAndOrderFront(nil) } else { panel?.orderFrontRegardless() }
         isHovering = false
         scheduleDismiss()
+        schedulePreparation()
     }
 
     func dismiss() {
@@ -868,10 +908,14 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
         button.onClick?()
     }
 
+    var appearanceRequest: AppearanceRequest? {
+        guard !isExporting, let request = actions.appearance else { return nil }
+        return AppearanceRequest(style: request.style, source: request.source, wallpapers: wallpapers,
+                                 apply: request.apply)
+    }
+
     private func beginAppearance() {
-        guard !isExporting, let request = actions.appearance else { return }
-        actions.onAppearance(AppearanceRequest(style: request.style, source: request.source, wallpapers: wallpapers,
-                                               apply: request.apply))
+        if let appearanceRequest { actions.onAppearance(appearanceRequest) }
     }
 
     private func updateCleanupButton(enabled: Bool) {
