@@ -3,7 +3,7 @@ import QuartzCore
 
 @MainActor
 final class RecordingHUD {
-    nonisolated static let panelSize = CGSize(width: 232, height: 44)
+    nonisolated static let panelSize = CGSize(width: 240, height: 44)
     private var panel: NSPanel?
     private weak var controls: NSView?
     private var framePanel: NSPanel?
@@ -83,25 +83,31 @@ final class RecordingHUD {
         }
 
         let elapsed = NSTextField(labelWithString: "0:00")
-        elapsed.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        elapsed.font = .monospacedDigitSystemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
         elapsed.setAccessibilityLabel(localized("Время записи", "Recording time"))
-        elapsed.frame = CGRect(x: 28, y: 13, width: 36, height: 17)
+        elapsed.sizeToFit()
+        elapsed.setFrameOrigin(NSPoint(x: 28, y: floor(row.bounds.midY - elapsed.frame.height / 2)))
         row.addSubview(elapsed)
         let badge = NSTextField(labelWithString: format.rawValue.uppercased())
         badge.alignment = .center
-        badge.font = .systemFont(ofSize: 11, weight: .semibold)
-        badge.frame = CGRect(x: 66, y: 14, width: 36, height: 16)
-        badge.wantsLayer = true
-        badge.layer?.cornerRadius = 4
-        badge.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
-        row.addSubview(badge)
+        badge.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        let badgeBackground = NSView(frame: CGRect(x: 68, y: 10, width: 45, height: 24))
+        badgeBackground.wantsLayer = true
+        badgeBackground.layer?.cornerRadius = 8
+        badgeBackground.layer?.cornerCurve = .continuous
+        badgeBackground.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
+        badge.sizeToFit()
+        badge.frame = CGRect(x: 0, y: floor(badgeBackground.bounds.midY - badge.frame.height / 2),
+                             width: badgeBackground.bounds.width, height: badge.frame.height)
+        badgeBackground.addSubview(badge)
+        row.addSubview(badgeBackground)
 
-        let stop = GlassButton(frame: CGRect(x: 112, y: 10, width: 75, height: 24),
-                               title: localized("Стоп", "Stop"), symbolName: "stop.fill", style: .activeTint(.systemRed), fontSize: 13)
+        let stop = GlassButton(frame: CGRect(x: 120, y: 10, width: 75, height: 24),
+                               title: localized("Стоп", "Stop"), symbolName: "stop.fill", style: .activeTint(.systemRed), fontSize: NSFont.systemFontSize)
         stop.onClick = onStop
         stop.toolTip = localized("Остановить запись (Пробел или Return)", "Stop recording (Space or Return)")
         row.addSubview(stop)
-        let cancel = FloatingPanelStyle.closeButton(at: NSPoint(x: 194, y: 10))
+        let cancel = FloatingPanelStyle.closeButton(at: NSPoint(x: 202, y: 10))
         cancel.onClick = onCancel
         cancel.toolTip = localized("Отменить запись (Esc)", "Cancel recording (Esc)")
         row.addSubview(cancel)

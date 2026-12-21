@@ -16,8 +16,13 @@ final class SettingsTests: XCTestCase {
                 $0.isVisible && $0.contentView?.bounds.size == RecordingHUD.panelSize
             }?.contentView)
             let row = try XCTUnwrap(root.subviews.last)
-            let labels = row.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
-            XCTAssertEqual(labels, ["0:00", format.rawValue.uppercased()])
+            let labels = (row.subviews + row.subviews.flatMap(\.subviews)).compactMap { $0 as? NSTextField }
+            let timer = try XCTUnwrap(labels.first { $0.stringValue == "0:00" })
+            let badge = try XCTUnwrap(labels.first { $0.stringValue == format.rawValue.uppercased() })
+            XCTAssertEqual(timer.font?.pointSize, NSFont.systemFontSize)
+            XCTAssertEqual(badge.font?.pointSize, NSFont.systemFontSize)
+            XCTAssertEqual(badge.superview?.frame.height, 24)
+            XCTAssertEqual(badge.superview?.frame.midY, row.bounds.midY)
             let buttons = row.subviews.compactMap { $0 as? GlassButton }
             XCTAssertEqual(buttons.map(\.symbolName), ["stop.fill", "xmark"])
             XCTAssertEqual(buttons.map(\.cornerRadius), [8, 12])
@@ -306,6 +311,56 @@ final class SettingsTests: XCTestCase {
         let reference = try await ClipEncoder.encode(session: session, config: style,
                                                     to: dir.appendingPathComponent("expected.gif"), trim: trim)
         XCTAssertEqual(try Data(contentsOf: XCTUnwrap(exports.first)), try Data(contentsOf: reference.url))
+    }
+
+    @MainActor
+    func testEraserTogglesOnlyPostCleanupInPhotoAndClipPreviews() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        for isClip in [false, true] {
+            let toast = PreviewToast()
+            defer { toast.dismiss() }
+            var style = ConfigStore().snapshot()
+            style.theme = .iris
+            style.stripPostUI = isClip
+            style.autoTrimMargins = isClip
+            let frame = await PreviewRenderer(source: .sample).render(style)
+            let data = try XCTUnwrap(NSBitmapImageRep(cgImage: XCTUnwrap(frame)).representation(using: .png, properties: [:]))
+            var edits: [StyleConfig] = []
+            let request = AppearanceRequest(style: style, source: .sample) { [weak toast] edit in
+                edits.append(edit)
+                if isClip { toast?.setClipEncoding(.mp4) } else { toast?.setPhotoRendering(true) }
+            }
+            let actions = PreviewToast.Actions(appearance: request, onSend: {}, onCopy: {},
+                onRevealInFinder: {}, onOpenPreview: {}, onToggleClipFormat: {}, onDismiss: {})
+            toast.show(displayID: nil, pngData: data, width: 300, height: 200, statusText: "Test",
+                       currentTheme: style.theme, cleanEnabled: style.stripPostUI, sendLabel: "Paste",
+                       clipURL: isClip ? URL(fileURLWithPath: "/tmp/preview-test.mp4") : nil,
+                       clipFormat: .mp4, persistent: true, actions: actions)
+            let content = try XCTUnwrap(app.windows.compactMap(\.contentView).first {
+                $0.subviews.contains { $0 is ThemeSwatchButton } && $0.window?.isVisible == true
+            })
+            let eraser = try XCTUnwrap(content.subviews.compactMap { $0 as? GlassButton }.first {
+                $0.symbolName == (isClip ? "eraser.fill" : "eraser")
+            })
+            for name in ["eraser", "eraser.fill"] {
+                XCTAssertNotNil(NSImage(systemSymbolName: name, accessibilityDescription: nil))
+            }
+            XCTAssertTrue(eraser.accessibilityPerformPress())
+            XCTAssertEqual(eraser.symbolName, isClip ? "eraser" : "eraser.fill")
+            XCTAssertTrue(content.window?.isVisible == true)
+            XCTAssertFalse(app.windows.contains { $0 is AppearancePanel && $0.isVisible })
+            let swatch = try XCTUnwrap(content.subviews.compactMap { $0 as? ThemeSwatchButton }.first { $0.theme == .jade })
+            XCTAssertTrue(swatch.accessibilityPerformPress())
+            XCTAssertTrue(eraser.accessibilityPerformPress())
+            XCTAssertEqual(edits.map(\.theme), [.iris, .jade, .jade])
+            XCTAssertEqual(edits.map(\.stripPostUI), [!isClip, !isClip, isClip])
+            XCTAssertTrue(edits.allSatisfy { $0.autoTrimMargins == style.autoTrimMargins })
+            XCTAssertTrue(eraser.accessibilityPerformPress())
+            if isClip { toast.setClipEncoding(nil, error: true) } else { toast.setPhotoRendering(false) }
+            XCTAssertEqual(eraser.symbolName, isClip ? "eraser.fill" : "eraser")
+            XCTAssertFalse(swatch.isSelected)
+        }
     }
 
     /// Opt in on a Mac with a window server. This opens the real, non-activating

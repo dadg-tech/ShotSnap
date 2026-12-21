@@ -101,7 +101,7 @@ Smart selects the nearest suitable article or a high-confidence card. Otherwise 
 Scroll or use the arrow keys to change levels while the page stays in place. Nearly identical frames
 and oversized wrappers that extend far outside their parent are skipped.
 If no element or only the full area is available, press Space to drag a region or right-click to cancel.
-Element captures skip automatic margin trimming and post cleanup. Use the sparkles button to preview cleanup for that shot or OCR to copy text. Your usual save and auto-paste settings still apply.
+Element captures skip automatic margin trimming and post cleanup. Use OCR to copy text. The eraser toggles post cleanup immediately for the current screenshot or clip. A filled eraser means cleanup is on. This preserves your margin trimming choice. Your usual save and auto-paste settings still apply.
 
 **Record a clip:** Choose **Record Clip…** or press `⌘⇧2` then `G`. Choose GIF or MP4 in the segmented control and select the area. Pressing `G` again keeps clip mode active. Press `Space` to stop or `Esc` to cancel. Both formats capture up to 24 fps. GIF export samples up to 18 fps.
 

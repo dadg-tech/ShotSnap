@@ -198,7 +198,7 @@ final class AppearanceModel: ObservableObject {
                 let config = self.resolved
                 if config.theme.usesWallpaper && self.wallpapers == nil { break }
                 let result = await renderer.render(config, wallpaper: self.wallpapers?[config.theme])
-                if self.style.theme != config.theme { continue }
+                if self.style.theme != config.theme || self.style.stripPostUI != config.stripPostUI { continue }
                 self.output.image = result
                 if self.output.failed != (result == nil) { self.output.failed = result == nil }
                 self.onFrame?(result)

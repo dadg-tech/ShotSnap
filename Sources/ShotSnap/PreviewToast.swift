@@ -86,7 +86,7 @@ final class PreviewToast {
         actions.onAppearance = { [weak self] in self?.editAppearance($0) }
         if let existingPanel = panel, let existingView = contentView,
            (existingView.clipURL == nil) == (clipURL == nil) {
-            guard existingView.accepts(theme: currentTheme) else { return }
+            guard existingView.accepts(theme: currentTheme, cleanEnabled: cleanEnabled) else { return }
             closeTrim()
             self.persistent = persistent
             existingView.update(
@@ -610,8 +610,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         // layoutTools assigns the frames for the current photo or clip.
         let toolFont = NSFont.smallSystemFontSize
-        self.cleanButton = GlassButton(frame: .zero, symbolName: "sparkles",
-                                       style: cleanEnabled ? .activeTint(.systemTeal) : .secondary, fontSize: toolFont)
+        self.cleanButton = GlassButton(frame: .zero, fontSize: toolFont)
         self.ocrButton = GlassButton(frame: .zero, title: "OCR", symbolName: "text.viewfinder", fontSize: toolFont)
         self.pinButton = GlassButton(frame: .zero, symbolName: "pin", fontSize: toolFont)
         self.editButton = GlassButton(frame: .zero, symbolName: "pencil", fontSize: toolFont)
@@ -703,8 +702,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
         addSubview(dimensionLabel)
 
         // Tools row
-        cleanButton.toolTip = cleanEnabled ? localized("Отключить очистку поста", "Disable post cleanup") : localized("Включить очистку поста", "Enable post cleanup")
-        cleanButton.onClick = { [weak self] in self?.beginAppearance(toggleClean: true) }
+        updateCleanupButton(enabled: cleanEnabled)
+        cleanButton.onClick = { [weak self] in self?.toggleCleanup() }
         addSubview(cleanButton)
 
         ocrButton.toolTip = localized("Скопировать распознанный текст", "Copy recognized text")
@@ -747,7 +746,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         // All tools resolve their actions from the most recently published image
         // or clip URL. Never retain an old export's copy / paste closure.
-        for button in tools {
+        // Cleanup, like swatches, can immediately supersede an in-flight quick edit.
+        for button in tools where button !== cleanButton {
             let action = button.onClick
             button.onClick = { [weak self, weak button] in
                 guard let self, let button else { return }
@@ -783,23 +783,34 @@ private final class ToastContentView: NSView, NSDraggingSource {
         button.onClick?()
     }
 
-    private func beginAppearance(toggleClean: Bool = false) {
+    private func beginAppearance() {
         guard !isExporting, let request = actions.appearance else { return }
-        var style = request.style
-        if toggleClean {
-            style.stripPostUI.toggle()
-            style.autoTrimMargins = style.stripPostUI
-        }
-        actions.onAppearance(AppearanceRequest(style: style, source: request.source, wallpapers: wallpapers,
+        actions.onAppearance(AppearanceRequest(style: request.style, source: request.source, wallpapers: wallpapers,
                                                apply: request.apply))
     }
 
+    private func updateCleanupButton(enabled: Bool) {
+        cleanButton.symbolName = enabled ? "eraser.fill" : "eraser"
+        cleanButton.style = enabled ? .activeTint(.systemTeal) : .secondary
+        cleanButton.toolTip = enabled ? localized("Отключить очистку поста", "Disable post cleanup")
+                                      : localized("Включить очистку поста", "Enable post cleanup")
+    }
+
+    private func toggleCleanup() {
+        let enabled = quickPreview?.style.stripPostUI ?? cleanEnabled
+        applyQuickEdit { $0.stripPostUI = !enabled }
+    }
+
     private func selectQuickTheme(_ theme: BackgroundTheme) {
-        guard !isExporting || quickPreview != nil,
-              let request = actions.appearance, theme != (quickPreview?.style.theme ?? currentTheme) else { return }
+        guard theme != (quickPreview?.style.theme ?? currentTheme) else { return }
+        applyQuickEdit { $0.theme = theme }
+    }
+
+    private func applyQuickEdit(_ edit: (inout StyleConfig) -> Void) {
+        guard !isExporting || quickPreview != nil, let request = actions.appearance else { return }
         cancelPendingTool()
-        var next = request.style
-        next.theme = theme
+        var next = quickPreview?.style ?? request.style
+        edit(&next)
         if let quickPreview {
             quickPreview.style = next
         } else {
@@ -811,7 +822,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
                 self.thumbView.image = NSImage(cgImage: image, size: .zero)
             }
         }
-        for button in swatchButtons { button.isSelected = button.theme == theme }
+        updateCleanupButton(enabled: next.stripPostUI)
+        for button in swatchButtons { button.isSelected = button.theme == next.theme }
         if let quickPreview { request.apply(quickPreview.resolved) }
     }
 
@@ -833,9 +845,10 @@ private final class ToastContentView: NSView, NSDraggingSource {
         }
     }
 
-    func accepts(theme: BackgroundTheme) -> Bool {
-        // Saving the previous image can finish after another swatch was picked.
-        quickPreview == nil || quickPreview?.style.theme == theme
+    func accepts(theme: BackgroundTheme, cleanEnabled: Bool) -> Bool {
+        // A previous save can finish after the user changed only cleanup.
+        guard let style = quickPreview?.style else { return true }
+        return style.theme == theme && style.stripPostUI == cleanEnabled
     }
 
     func showCleanupFailure() {
@@ -881,9 +894,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         sendButton.toolTip = sendLabel
         revealButton.isEnabled = hasSavedFile
 
-        cleanButton.toolTip = cleanEnabled ? localized("Отключить очистку поста", "Disable post cleanup") : localized("Включить очистку поста", "Enable post cleanup")
-        cleanButton.style = cleanEnabled ? .activeTint(.systemTeal) : .secondary
-
+        updateCleanupButton(enabled: cleanEnabled)
     }
 
     func setClipFormat(_ format: ClipFormat) {
@@ -907,6 +918,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         statusLabel.stringValue = message ?? failure ?? statusText
         if failure != nil {
             quickPreview = nil
+            updateCleanupButton(enabled: cleanEnabled)
             cancelPendingTool()
             restoreThumbnail()
         } else if !isExporting, pendingTool != nil {
