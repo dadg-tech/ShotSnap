@@ -250,7 +250,6 @@ final class SettingsTests: XCTestCase {
         }
         for _ in 0..<50 where !panel.isKeyWindow { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(panel.isKeyWindow)
-        try await verifyCenter(panel)
         if #available(macOS 15, *) {
             let oldBar = app.mainMenu
             let oldWindowMenu = app.windowsMenu
@@ -258,6 +257,11 @@ final class SettingsTests: XCTestCase {
                 app.mainMenu = oldBar
                 app.windowsMenu = oldWindowMenu
             }
+            app.windowsMenu = nil
+            let shortcut = try key(panel, kVK_ANSI_C, "c", [.control, .function])
+            let before = panel.frame
+            XCTAssertFalse(panel.handleCenterShortcut(shortcut))
+            XCTAssertEqual(panel.frame, before)
             let delegate = AppDelegate(config: ConfigStore())
             delegate.installMainMenu()
             let menu = try XCTUnwrap(app.windowsMenu)
@@ -268,6 +272,8 @@ final class SettingsTests: XCTestCase {
             XCTAssertTrue(menu.items.contains {
                 $0.isEnabled && $0.keyEquivalent == "c" && $0.keyEquivalentModifierMask == [.control, .function]
             })
+            try await verifyCenter(panel)
+        } else {
             try await verifyCenter(panel)
         }
         let root = try XCTUnwrap(panel.contentView)

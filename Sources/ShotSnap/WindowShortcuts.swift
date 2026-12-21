@@ -28,22 +28,25 @@ extension NSWindow {
     func handleCenterShortcut(_ event: NSEvent) -> Bool {
         guard isKeyWindow, event.type == .keyDown, event.keyCode == kVK_ANSI_C,
               event.modifierFlags.intersection([.command, .option, .shift, .control, .function]) == [.control, .function],
-              !styleMask.contains(.fullScreen), let visible = screen?.visibleFrame else { return false }
+              !styleMask.contains(.fullScreen) else { return false }
+        // A panel may receive key-down events directly, bypassing the main menu.
+        if #available(macOS 15, *) {
+            guard let menu = NSApp.windowsMenu else { return false }
+            // Match the system command independently of the keyboard layout (C / С).
+            menu.update()
+            guard let index = menu.items.firstIndex(where: {
+                $0.isEnabled && $0.keyEquivalent == "c" && $0.keyEquivalentModifierMask == [.function, .control]
+            }) else { return false }
+            if !event.isARepeat { menu.performActionForItem(at: index) }
+            return true
+        }
+
+        // macOS 14 has no system Center command.
+        guard let visible = screen?.visibleFrame else { return false }
         var destination = frame
         destination.origin = NSPoint(x: floor(visible.midX - frame.width / 2),
                                      y: floor(visible.midY - frame.height / 2))
         guard !event.isARepeat, destination != frame else { return true }
-        // A panel may receive key-down events directly, bypassing the main menu.
-        if let menu = NSApp.windowsMenu {
-            // Match the system command independently of the keyboard layout (C / С).
-            menu.update()
-            if let index = menu.items.firstIndex(where: {
-                $0.isEnabled && $0.keyEquivalent == "c" && $0.keyEquivalentModifierMask == [.function, .control]
-            }) {
-                menu.performActionForItem(at: index)
-                return true
-            }
-        }
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             setFrameOrigin(destination.origin)
         } else {
