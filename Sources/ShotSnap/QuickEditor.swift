@@ -289,6 +289,10 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     private var session: Session?
     var isCollapsing: Bool { controls?.panel.isCollapsing == true }
 
+    func orderReturningPreview(_ preview: NSPanel) {
+        controls?.panel.orderReturningPreview(preview)
+    }
+
     func prepare() {
         guard session == nil, controls?.language != AppLanguage.preference.resolved() else { return }
         let panel = EditorKeyPanel(contentRect: NSRect(x: 0, y: 0, width: toolbarWidth, height: 240),

@@ -8,12 +8,24 @@ struct EditorAnchor {
     let compact: NSRect
     let screen: NSScreen
     let thumbnail: NSRect
+    let controls: CGImage?
 
-    @MainActor init?(_ window: NSWindow, thumbnail: NSRect? = nil) {
+    @MainActor init?(_ window: NSWindow, thumbnail: NSRect? = nil, controls: CGImage? = nil) {
         guard let screen = window.screen else { return nil }
         self.screen = screen
+        self.controls = controls
         compact = window.frame
         self.thumbnail = thumbnail.map { window.convertToScreen($0) } ?? window.frame
+    }
+
+    /// Interpolate between two aspect-fitted rectangles. Animating the wells
+    /// instead would abruptly change speed when the limiting axis switches.
+    static func fittedImage(_ image: CGImage?, in well: CGRect) -> CGRect {
+        guard let image, !well.isEmpty else { return well }
+        let scale = min(well.width / CGFloat(image.width), well.height / CGFloat(image.height))
+        let size = CGSize(width: CGFloat(image.width) * scale, height: CGFloat(image.height) * scale)
+        return CGRect(x: well.midX - size.width / 2, y: well.midY - size.height / 2,
+                      width: size.width, height: size.height)
     }
 
     static func frame(size: NSSize, from compact: NSRect, within bounds: NSRect) -> NSRect {
@@ -25,13 +37,34 @@ struct EditorAnchor {
     }
 }
 
-/// The real toolbar and content stay at their final size throughout the transition.
-/// Only two layers move, with a separate fade for the image so it never snaps off.
+/// One point per pixel: the chrome is shown at its native size during motion
+/// only. The moving image is never baked into either set of controls.
+@MainActor
+extension NSView {
+    func transitionControls(excluding imageRect: CGRect) -> CGImage? {
+        guard let layer, !bounds.isEmpty, !imageRect.isEmpty,
+              let context = CGContext(data: nil, width: Int(bounds.width), height: Int(bounds.height),
+                                      bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        let hole = imageRect.integral.intersection(bounds)
+        guard !hole.isNull else { return nil }
+        context.addRect(bounds)
+        context.addRect(hole)
+        context.clip(using: .evenOdd)
+        layer.render(in: context)
+        return context.makeImage()
+    }
+}
+
 class EditorPanel: NSPanel {
     private let overlay = EditorOverlay()
     private var transitionID = 0
     private var onCollapse: (() -> Void)?
     var isCollapsing: Bool { onCollapse != nil }
+
+    func orderReturningPreview(_ preview: NSPanel) {
+        preview.order(.below, relativeTo: overlay.windowNumber)
+    }
 
     func expandEditor(from anchor: EditorAnchor?, image: CGImage?, imageRect: NSRect) {
         stopTransition()
@@ -55,47 +88,37 @@ class EditorPanel: NSPanel {
             completion()
             return
         }
-        ignoresMouseEvents = true
         onCollapse = completion
         animate(anchor, image: image, imageRect: imageRect, closing: true)
     }
 
     func stopTransition() {
         transitionID += 1
-        overlay.clear()
         let completion = onCollapse
         onCollapse = nil
         if completion != nil { orderOut(nil) }
         alphaValue = 1
         ignoresMouseEvents = false
+        overlay.clear()
         completion?()
     }
 
     private func animate(_ anchor: EditorAnchor, image: CGImage?, imageRect: NSRect, closing: Bool) {
-        let duration = closing ? 0.17 : 0.19
+        let duration = closing ? 0.25 : 0.29
         let id = transitionID
+        ignoresMouseEvents = true
+        if closing { overlay.setControls(contentView?.superview?.transitionControls(excluding: imageRect)) }
         overlay.play(anchor: anchor, expanded: frame, image: image, imageRect: convertToScreen(imageRect),
                      closing: closing, duration: duration)
-        if closing {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.075
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                animator().alphaValue = 0
-            }
-        } else {
-            // Give the compositor a frame before AppKit displays the toolbar.
-            // The transition can be interrupted by another capture in this gap.
+        alphaValue = 0
+        if !closing {
+            // The first frame uses the prewarmed preview. Prepare the destination
+            // before it is revealed, without blocking the initial motion.
             let delay = 1 / Double(max(60, anchor.screen.maximumFramesPerSecond))
-            let deadline = CACurrentMediaTime() + duration
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.transitionID == id else { return }
-                self.alphaValue = 0
                 self.makeKeyAndOrderFront(nil)
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = max(0, deadline - CACurrentMediaTime())
-                    context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                    self.animator().alphaValue = 1
-                }
+                self.overlay.setControls(self.contentView?.superview?.transitionControls(excluding: imageRect))
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
@@ -105,8 +128,14 @@ class EditorPanel: NSPanel {
     }
 }
 
+/// Only the window outline and the shared image change size. Fixed-scale
+/// controls are revealed by the moving edges of the window in both directions.
 private final class EditorOverlay: NSPanel {
     private let card = CALayer()
+    private let clip = CALayer()
+    private let header = CALayer()
+    private let footer = CALayer()
+    private let editor = CALayer()
     private let picture = CALayer()
 
     init() {
@@ -123,43 +152,88 @@ private final class EditorOverlay: NSPanel {
         let root = CALayer()
         contentView?.layer = root
         contentView?.wantsLayer = true
-        card.cornerRadius = 16
-        card.cornerCurve = .continuous
+        card.shadowOpacity = 0.32
+        card.shadowRadius = 12
+        card.shadowOffset = CGSize(width: 0, height: -4)
+        for layer in [card, clip] {
+            layer.cornerRadius = 16
+            layer.cornerCurve = .continuous
+        }
+        clip.masksToBounds = true
         picture.contentsGravity = .resizeAspect
         root.addSublayer(card)
-        root.addSublayer(picture)
+        card.addSublayer(clip)
+        for layer in [editor, picture, header, footer] { clip.addSublayer(layer) }
+    }
+
+    func setControls(_ image: CGImage?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        editor.contents = image
+        CATransaction.commit()
     }
 
     func play(anchor: EditorAnchor, expanded: NSRect, image: CGImage?, imageRect: NSRect,
               closing: Bool, duration: TimeInterval) {
-        let area = expanded.union(anchor.compact)
+        let compact = anchor.compact
+        let area = expanded.union(compact).insetBy(dx: -24, dy: -24)
         setFrame(area, display: false)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         card.backgroundColor = NSColor.windowBackgroundColor.cgColor
         picture.contents = image
-        func move(_ layer: CALayer, from compact: NSRect, to full: NSRect) {
-            let start = closing ? full : compact
-            let end = closing ? compact : full
-            layer.frame = end.offsetBy(dx: -area.minX, dy: -area.minY)
-            layer.opacity = 0
+
+        func move(_ layer: CALayer, _ small: CGRect, _ large: CGRect, fade: (Float, Float)? = nil) {
+            let start = closing ? large : small
+            let end = closing ? small : large
+            layer.frame = end
             let position = CABasicAnimation(keyPath: "position")
-            position.fromValue = CGPoint(x: start.midX - area.minX, y: start.midY - area.minY)
+            position.fromValue = CGPoint(x: start.midX, y: start.midY)
             position.toValue = layer.position
             let bounds = CABasicAnimation(keyPath: "bounds")
             bounds.fromValue = CGRect(origin: .zero, size: start.size)
             bounds.toValue = layer.bounds
-            let fade = CAKeyframeAnimation(keyPath: "opacity")
-            fade.values = closing ? [1, 0.58, 0] : [1, 1, 0]
-            fade.keyTimes = closing ? [0, 0.45, 1] : [0, 0.57, 1]
             let group = CAAnimationGroup()
-            group.animations = [position, bounds, fade]
+            group.animations = [position, bounds]
+            if let fade {
+                let opacity = CAKeyframeAnimation(keyPath: "opacity")
+                let isEditor = layer === editor
+                let visibleAtEnd = isEditor != closing
+                layer.opacity = visibleAtEnd ? 1 : 0
+                opacity.values = visibleAtEnd ? [0, 0, 1, 1] : [1, 1, 0, 0]
+                let times = closing ? [0, 1 - fade.1, 1 - fade.0, 1] : [0, fade.0, fade.1, 1]
+                opacity.keyTimes = times.map { NSNumber(value: $0) }
+                group.animations?.append(opacity)
+            }
             group.duration = duration
-            group.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            group.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0.16, 0.25, 1)
             layer.add(group, forKey: "editor")
         }
-        move(card, from: anchor.compact, to: expanded)
-        move(picture, from: anchor.thumbnail, to: imageRect)
+
+        let small = CGRect(origin: .zero, size: compact.size)
+        let large = CGRect(origin: .zero, size: expanded.size)
+        move(card, compact.offsetBy(dx: -area.minX, dy: -area.minY),
+             expanded.offsetBy(dx: -area.minX, dy: -area.minY))
+        move(clip, small, large)
+        let well = anchor.thumbnail.offsetBy(dx: -compact.minX, dy: -compact.minY)
+        let destination = imageRect.offsetBy(dx: -expanded.minX, dy: -expanded.minY)
+        if let controls = anchor.controls {
+            // Keep the title against the top edge and the actions against the
+            // bottom. Neither strip includes any pixels from the screenshot.
+            let top = CGRect(x: 0, y: 0, width: small.width, height: small.height - well.maxY)
+            let bottom = CGRect(x: 0, y: small.height - well.minY, width: small.width, height: well.minY)
+            header.contents = controls.cropping(to: top)
+            footer.contents = controls.cropping(to: bottom)
+            let dx = (large.width - small.width) / 2
+            move(header, top.offsetBy(dx: 0, dy: well.maxY),
+                 top.offsetBy(dx: dx, dy: large.height - top.height), fade: (0.05, 0.45))
+            let actions = CGRect(origin: .zero, size: bottom.size)
+            move(footer, actions, actions.offsetBy(dx: dx, dy: 0), fade: (0.01, 0.24))
+        }
+        // Reveal the inspector on the right as space becomes available.
+        move(editor, large.offsetBy(dx: 0, dy: small.height - large.height), large, fade: (0.28, 0.90))
+        move(picture, EditorAnchor.fittedImage(image, in: well),
+             EditorAnchor.fittedImage(image, in: destination))
         orderFrontRegardless()
         CATransaction.commit()
         CATransaction.flush()
@@ -167,9 +241,13 @@ private final class EditorOverlay: NSPanel {
 
     func clear() {
         if isVisible { orderOut(nil) }
-        card.removeAllAnimations()
-        picture.removeAllAnimations()
-        picture.contents = nil
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for layer in [card, clip, header, footer, editor, picture] {
+            layer.removeAllAnimations()
+            layer.contents = nil
+        }
+        CATransaction.commit()
     }
 }
 

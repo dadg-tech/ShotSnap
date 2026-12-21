@@ -109,7 +109,7 @@ private enum PreviewLayout {
 /// Native macOS-styled interactive floating preview pill (Control Center / HUD glass aesthetic).
 /// Supports hover-to-pause, click-to-open-in-Preview, drag-to-share, live gradient theme swatches,
 /// Clean/Raw toggle, OCR, Pin, Edit, Finder, Copy, and Send.
-/// Tears down its panel and all image buffers completely on dismiss (zero idle RAM).
+/// Releases capture-specific state on dismiss, keeping the editor toolbars warm.
 @MainActor
 final class PreviewToast {
     struct Trim {
@@ -144,9 +144,10 @@ final class PreviewToast {
     }
 
     var editorAnchor: EditorAnchor? {
-        panel.flatMap { EditorAnchor($0, thumbnail: contentView?.thumbnailRect) }
+        panel.flatMap { EditorAnchor($0, thumbnail: contentView?.thumbnailRect, controls: previewControls) }
     }
     let markup = QuickEditorController()
+    private var previewControls: CGImage?
     private var cachedDraft: AppearancePanel?
     private var preparation: Task<Void, Never>?
     private var editor: AppearancePanel?
@@ -185,6 +186,7 @@ final class PreviewToast {
            (existingView.clipURL == nil) == (clipURL == nil) {
             guard existingView.accepts(theme: currentTheme, cleanEnabled: cleanEnabled) else { return }
             closeTrim()
+            previewControls = nil
             if editor == nil { cachedDraft?.resetDraft() }
             self.persistent = persistent
             existingView.update(
@@ -280,21 +282,29 @@ final class PreviewToast {
         root.refreshWallpaper(displayID: displayID)
         p.contentView = root
         p.alphaValue = 0.0
-        let reduceMotion = markup.isCollapsing || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        if !reduceMotion {
+        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let returning = markup.isCollapsing
+        if !reduceMotion && !returning {
             p.setFrame(targetFrame.offsetBy(dx: 0, dy: -8), display: false)
         }
-        p.orderFrontRegardless()
+        if returning {
+            p.alphaValue = 1
+            markup.orderReturningPreview(p)
+        } else {
+            p.orderFrontRegardless()
+        }
         panel = p
         contentView = root
         onCleanup = actions.onDismiss
 
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = reduceMotion ? 0.12 : 0.22
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-            p.animator().alphaValue = 1.0
-            if !reduceMotion {
-                p.animator().setFrame(targetFrame, display: true)
+        if !returning {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = reduceMotion ? 0.12 : 0.22
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                p.animator().alphaValue = 1.0
+                if !reduceMotion {
+                    p.animator().setFrame(targetFrame, display: true)
+                }
             }
         }
 
@@ -342,6 +352,9 @@ final class PreviewToast {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, let self, let panel, let request = contentView?.appearanceRequest,
                   editor == nil, trimEditor == nil, !hiddenForCapture, !isExporting else { return }
+            if let contentView, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                previewControls = contentView.transitionControls(excluding: contentView.thumbnailRect)
+            }
             _ = prepareAppearance(panel, request)
             if case .shot = request.source {
                 try? await Task.sleep(for: .milliseconds(50))
@@ -373,19 +386,9 @@ final class PreviewToast {
         panel.orderOut(nil)
         draft.present(from: anchor) { [weak self] result in
             guard let self, let draft = self.editor, !self.hiddenForCapture else { return }
-            if let preview = self.panel, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-                preview.alphaValue = 0
-                preview.ignoresMouseEvents = true
-                preview.order(.below, relativeTo: draft.windowNumber)
-                NSAnimationContext.runAnimationGroup { context in
-                    context.duration = 0.17
-                    preview.animator().alphaValue = 1
-                }
-            }
             draft.collapse(to: anchor) { [weak self, weak draft] in
                 guard let self, let draft, self.editor === draft else { return }
                 self.closeEditor()
-                self.panel?.ignoresMouseEvents = false
                 if !self.hiddenForCapture { self.panel?.orderFrontRegardless() }
                 self.isHovering = false
                 self.scheduleDismiss()
@@ -464,6 +467,7 @@ final class PreviewToast {
     }
 
     func dismiss() {
+        previewControls = nil
         closeEditor()
         hiddenForCapture = false
         persistent = false

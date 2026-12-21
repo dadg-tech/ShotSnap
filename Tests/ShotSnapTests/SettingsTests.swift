@@ -24,6 +24,26 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testTransitionSeparatesControlsAndFitsOneImage() throws {
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 60))
+        let layer = CALayer()
+        layer.frame = view.bounds
+        layer.backgroundColor = NSColor.red.cgColor
+        view.layer = layer
+        view.wantsLayer = true
+        let hole = CGRect(x: 15, y: 12, width: 32, height: 12)
+        let controls = try XCTUnwrap(view.transitionControls(excluding: hole))
+        let pixels = NSBitmapImageRep(cgImage: controls)
+        XCTAssertEqual(pixels.colorAt(x: 23, y: 60 - 18)?.alphaComponent, 0)
+        XCTAssertEqual(pixels.colorAt(x: 23, y: 18)?.alphaComponent, 1)
+        XCTAssertEqual(pixels.colorAt(x: 80, y: 60 - 18)?.alphaComponent, 1)
+        let wide = CGRect(x: 10, y: 10, width: 300, height: 100)
+        let tall = CGRect(x: 20, y: 20, width: 200, height: 400)
+        XCTAssertEqual(EditorAnchor.fittedImage(controls, in: wide), CGRect(x: 60, y: 10, width: 200, height: 100))
+        XCTAssertEqual(EditorAnchor.fittedImage(controls, in: tall), CGRect(x: 20, y: 170, width: 200, height: 100))
+    }
+
+    @MainActor
     func testRecordingPanelAndExportSharePreviewStyle() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
         let app = NSApplication.shared
