@@ -100,7 +100,12 @@ final class ClipTrimTests: XCTestCase {
                     try await Task.sleep(for: .milliseconds(40))
                 }
                 let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-                let output = try XCTUnwrap(files.first { $0.pathExtension == "mp4" && $0 != clip.url })
+                // Directory enumeration can return a different URL representation of the input.
+                let exports = files.filter {
+                    $0.pathExtension == "mp4" && $0.lastPathComponent != clip.url.lastPathComponent
+                }
+                XCTAssertEqual(exports.count, 1)
+                let output = try XCTUnwrap(exports.first)
                 let duration = try await AVURLAsset(url: output).load(.duration)
                 XCTAssertGreaterThan(duration.seconds, 0)
                 XCTAssertLessThan(duration.seconds, trim.range.upperBound - trim.range.lowerBound)
