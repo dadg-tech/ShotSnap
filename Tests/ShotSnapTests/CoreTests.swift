@@ -43,6 +43,27 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(ClipFormat.mp4.toggled, .gif)
     }
 
+    func testEditorReusesOnlyMatchingPreparedCapture() throws {
+        let image = try makeImage(width: 160, height: 140) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(CGRect(x: 30, y: 25, width: 100, height: 90))
+        }
+        var style = styleConfig
+        style.showPreview = true
+        style.autoTrimMargins = true
+        style.stripPostUI = false
+        let shot = CapturedShot(image: image, scaleFactor: 1, displayID: nil)
+        let prepared = try XCTUnwrap(ImageStyler.styleAndEncode(image: image, scaleFactor: 1, config: style)?.prepared)
+        XCTAssertLessThan(prepared.image.width, image.width)
+        let source = AppearanceSource.shot(shot, prepared: prepared)
+        XCTAssertTrue(source.prepare(style)?.image === prepared.image)
+        XCTAssertNil(prepared.matching(shot, trim: true, clean: true))
+        let other = CapturedShot(image: try makeImage(width: 160, height: 140), scaleFactor: 1, displayID: nil)
+        XCTAssertNil(prepared.matching(other, trim: true, clean: false))
+        style.autoTrimMargins = false
+        XCTAssertTrue(source.prepare(style)?.image === image)
+    }
+
     func testAutoTrimRemovesWhitespaceWithoutCuttingContent() throws {
         let image = try makeImage(width: 160, height: 140) { context in
             context.setFillColor(gray: 0, alpha: 1)

@@ -931,7 +931,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     var style = lastStyleConfig ?? config.snapshot()
                     style.stripPostUI = lastCleanEnabled
                     style.autoTrimMargins = lastCaptureTrimEnabled
-                    return AppearanceRequest(style: style, source: .shot(shot)) { [weak self] next in
+                    return AppearanceRequest(style: style, source: .shot(shot, prepared: styled.prepared)) { [weak self] next in
                         guard let self else { return }
                         self.lastCleanEnabled = next.stripPostUI
                         self.lastCaptureTrimEnabled = next.autoTrimMargins
@@ -1030,7 +1030,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.pins.pin(pngData: data, pixelWidth: size.width, pixelHeight: size.height)
                     self.toast.dismiss()
                 },
-                onEdit: { [weak self] in
+                onEdit: { [weak self, prepared = styled.prepared] in
                     guard let self, let shot = self.lastShot, let editorSession = self.saveSession else { return }
                     let editorCaptureID = self.captureID
                     let cleanState = self.lastCleanEnabled
@@ -1041,12 +1041,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     mutableEditConfig.stripPostUI = false
                     mutableEditConfig.autoTrimMargins = false
                     let editConfig = mutableEditConfig
-                    let trimmedImage = trimState
-                        ? ImageStyler.autoTrimUniformMargins(image: shot.image, scaleFactor: shot.scaleFactor)
-                        : shot.image
-                    let baseImage = cleanState && PostCleaner.isWarm
-                        ? PostCleaner.cleanPost(from: trimmedImage, scaleFactor: shot.scaleFactor)
-                        : trimmedImage
+                    var markupConfig = originalStyle
+                    markupConfig.stripPostUI = cleanState && PostCleaner.isWarm
+                    markupConfig.autoTrimMargins = trimState
+                    let baseImage = prepared?.matching(shot, trim: trimState, clean: markupConfig.stripPostUI)
+                        ?? ImageStyler.prepare(image: shot.image, scale: shot.scaleFactor, config: markupConfig)
                     let scale = shot.scaleFactor
                     let displayID = shot.displayID
                     let anchor = self.toast.editorAnchor

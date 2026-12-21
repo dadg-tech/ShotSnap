@@ -287,6 +287,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     private let toolbarWidth: CGFloat = 720
     private var controls: Controls?
     private var session: Session?
+    var isCollapsing: Bool { controls?.panel.isCollapsing == true }
 
     func prepare() {
         guard session == nil, controls?.language != AppLanguage.preference.resolved() else { return }
@@ -346,6 +347,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     }
 
     func open(image: CGImage, anchor: EditorAnchor? = nil, onDone: @escaping (CGImage) -> Void, onCancel: @escaping () -> Void) {
+        controls?.panel.stopTransition()
         let previousCancel = session?.onCancel
         tearDown()
         let pointer = NSEvent.mouseLocation
@@ -390,7 +392,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
                                 width: 0, height: 0)
             panel.setFrame(EditorAnchor.frame(size: panel.frame.size, from: corner, within: bounds), display: false)
         }
-        panel.expandEditor(from: anchor)
+        panel.expandEditor(from: anchor, image: image, imageRect: canvas.frame)
         previousCancel?()
     }
 
@@ -505,15 +507,16 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
 
     @objc private func finishEditing() {
         guard let callback = session?.onDone, let result = session?.canvas.renderedImage() else { return }
-        tearDown(animate: true)
+        tearDown(animate: true, result: result)
         callback(result)
     }
 
-    private func tearDown(animate: Bool = false) {
+    private func tearDown(animate: Bool = false, result: CGImage? = nil) {
         guard let closing = session, let controls else { return }
         session = nil
         controls.colorWell.disconnect()
-        controls.panel.collapseEditor(to: animate ? closing.anchor : nil) { [weak self] in
+        controls.panel.collapseEditor(to: animate ? closing.anchor : nil, image: result ?? closing.canvas.image,
+                                      imageRect: closing.canvas.frame) { [weak self] in
             closing.canvas.discard()
             guard self?.session == nil else { return }
             controls.panel.orderOut(nil)
@@ -529,7 +532,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     }
 }
 
-private final class EditorKeyPanel: NSPanel {
+private final class EditorKeyPanel: EditorPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
 
@@ -586,7 +589,7 @@ private final class QuickEditorCanvas: NSView {
     var color: AnnotationColor = .red
     var onHistoryChanged: ((Bool, Bool) -> Void)?
 
-    private var image: CGImage?
+    fileprivate private(set) var image: CGImage?
     private let imageBounds: CGRect
     private let hasAlpha: Bool
     private var drag: Drag?

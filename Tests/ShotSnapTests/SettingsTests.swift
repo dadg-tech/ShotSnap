@@ -226,6 +226,34 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testRapidMarkupReopenKeepsNewCanvasAndCallbacks() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let image = try XCTUnwrap(AppearanceSource.sample.prepare(ConfigStore().snapshot())).image
+        let editor = QuickEditorController()
+        editor.prepare()
+        let window = try XCTUnwrap(app.windows.first { $0.delegate === editor })
+        defer { window.close() }
+        XCTAssertFalse(window.isVisible)
+        let anchor = try XCTUnwrap(EditorAnchor(window))
+        var cancellations = 0
+        editor.open(image: image, anchor: anchor, onDone: { _ in XCTFail() }, onCancel: { cancellations += 1 })
+        for _ in 0..<100 where !window.isVisible { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertTrue(window.isVisible)
+        let cancel = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == .markupCancel })
+        XCTAssertTrue(app.sendAction(try XCTUnwrap(cancel.action), to: cancel.target, from: cancel))
+        XCTAssertEqual(cancellations, 1)
+        editor.open(image: image, anchor: anchor, onDone: { _ in XCTFail() }, onCancel: { cancellations += 1 })
+        let canvas = try XCTUnwrap(window.contentView)
+        try await Task.sleep(for: .milliseconds(350))
+        XCTAssertTrue(window.contentView === canvas)
+        XCTAssertTrue(window.isVisible)
+        XCTAssertFalse(window.ignoresMouseEvents)
+        XCTAssertEqual(window.alphaValue, 1, accuracy: 0.01)
+        XCTAssertEqual(cancellations, 1)
+    }
+
+    @MainActor
     func testFocusedWindowShortcuts() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
         let app = NSApplication.shared
@@ -314,6 +342,12 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(panel.handleCenterShortcut(try key(panel, kVK_ANSI_C, "c", [.control, .function])))
         XCTAssertFalse(panel.performKeyEquivalent(with: try key(panel, kVK_ANSI_Z, "z", .command)))
         XCTAssertTrue(undo.isEnabled)
+
+        editor.open(image: image, onDone: { _ in }, onCancel: {})
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertTrue(panel.contentView !== root)
+        XCTAssertFalse(undo.isEnabled)
+        XCTAssertFalse(redo.isEnabled)
     }
 
     @MainActor
@@ -630,8 +664,14 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(try swatch(.blackCherry).isSelected)
         toast.setPhotoRendering(false) // A failed export restores the old image and actions.
         XCTAssertTrue(try swatch(.jade).isSelected)
-        button.performClick(nil)
-        let editor = try XCTUnwrap(app.windows.compactMap { $0 as? AppearancePanel }.first(where: \.isVisible))
+        func openDraft() async throws -> AppearancePanel {
+            button.performClick(nil)
+            let draft = try XCTUnwrap(app.windows.compactMap { $0 as? AppearancePanel }.first { $0.contentView != nil })
+            for _ in 0..<100 where !draft.isVisible { try await Task.sleep(for: .milliseconds(5)) }
+            XCTAssertTrue(draft.isVisible)
+            return draft
+        }
+        let editor = try await openDraft()
         XCTAssertFalse(panel.isVisible)
         toast.hideForCapture()
         XCTAssertFalse(editor.isVisible)
@@ -648,16 +688,25 @@ final class SettingsTests: XCTestCase {
             XCTAssertTrue(app.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
         }
         try press(.markupCancel, in: editor)
-        for _ in 0..<100 where !panel.isVisible { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where !panel.isVisible || panel.ignoresMouseEvents {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(panel.ignoresMouseEvents)
         XCTAssertFalse(editor.isVisible)
         XCTAssertEqual(applied.count, count)
-        button.performClick(nil)
-        let next = try XCTUnwrap(app.windows.compactMap { $0 as? AppearancePanel }.first(where: \.isVisible))
+        let next = try await openDraft()
+        XCTAssertTrue(next === editor)
+        let finalFrame = next.frame
         try await Task.sleep(for: .milliseconds(350))
+        XCTAssertEqual(next.frame, finalFrame)
         try press(.markupDone, in: next)
-        for _ in 0..<100 where !panel.isVisible { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<100 where !panel.isVisible || panel.ignoresMouseEvents {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(panel.ignoresMouseEvents)
+        XCTAssertEqual(applied.last, .jade)
         XCTAssertEqual(applied.count, count + 1)
         toast.dismiss()
         XCTAssertFalse(editor.isVisible)

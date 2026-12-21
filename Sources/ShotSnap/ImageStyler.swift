@@ -9,12 +9,29 @@ enum ImageStyler {
     private static let srgbSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
     private static let displayP3Space = CGColorSpace(name: CGColorSpace.displayP3) ?? srgbSpace
 
+    /// A crop retains the source pixels. Reuse it only for this capture and
+    /// these exact options, including provisional renders before Vision warms up.
+    struct Prepared: Sendable {
+        let source: CGImage
+        let scale: CGFloat
+        let trim: Bool
+        let clean: Bool
+        let image: CGImage
+
+        func matching(_ shot: CapturedShot, trim: Bool, clean: Bool) -> CGImage? {
+            guard shot.image === source, max(1, shot.scaleFactor) == scale,
+                  self.trim == trim, self.clean == clean else { return nil }
+            return image
+        }
+    }
+
     struct StyledResult: Sendable {
         let data: Data
         let mimeType: UTType
         let pixelWidth: Int
         let pixelHeight: Int
 
+        var prepared: Prepared?
         var pngData: Data { data }
     }
 
@@ -111,7 +128,8 @@ enum ImageStyler {
     static func styleAndEncode(image: CGImage, scaleFactor: CGFloat, config: StyleConfig) -> StyledResult? {
         autoreleasepool {
             let scale = max(1, scaleFactor)
-            guard let outputCGImage = render(image: image, scaleFactor: scale, config: config) else { return nil }
+            let working = prepare(image: image, scale: scale, config: config)
+            guard let outputCGImage = renderPrepared(working, scale: scale, config: config) else { return nil }
             let outW = outputCGImage.width
             let outH = outputCGImage.height
             let isJPEG = config.exportFormat == .jpeg
@@ -142,7 +160,11 @@ enum ImageStyler {
             CGImageDestinationAddImage(destination, outputCGImage, properties as CFDictionary)
             guard CGImageDestinationFinalize(destination) else { return nil }
 
-            return StyledResult(data: mutableData as Data, mimeType: mimeType, pixelWidth: outW, pixelHeight: outH)
+            let prepared = config.showPreview && (config.autoTrimMargins || config.stripPostUI)
+                ? Prepared(source: image, scale: scale, trim: config.autoTrimMargins, clean: config.stripPostUI, image: working)
+                : nil
+            return StyledResult(data: mutableData as Data, mimeType: mimeType, pixelWidth: outW, pixelHeight: outH,
+                                prepared: prepared)
         }
     }
 

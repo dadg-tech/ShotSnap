@@ -143,7 +143,9 @@ final class PreviewToast {
         var onDismiss: () -> Void
     }
 
-    var editorAnchor: EditorAnchor? { panel.flatMap { EditorAnchor($0) } }
+    var editorAnchor: EditorAnchor? {
+        panel.flatMap { EditorAnchor($0, thumbnail: contentView?.thumbnailRect) }
+    }
     let markup = QuickEditorController()
     private var cachedDraft: AppearancePanel?
     private var preparation: Task<Void, Never>?
@@ -278,7 +280,7 @@ final class PreviewToast {
         root.refreshWallpaper(displayID: displayID)
         p.contentView = root
         p.alphaValue = 0.0
-        let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let reduceMotion = markup.isCollapsing || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if !reduceMotion {
             p.setFrame(targetFrame.offsetBy(dx: 0, dy: -8), display: false)
         }
@@ -371,9 +373,19 @@ final class PreviewToast {
         panel.orderOut(nil)
         draft.present(from: anchor) { [weak self] result in
             guard let self, let draft = self.editor, !self.hiddenForCapture else { return }
-            draft.collapseEditor(to: anchor) { [weak self, weak draft] in
+            if let preview = self.panel, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                preview.alphaValue = 0
+                preview.ignoresMouseEvents = true
+                preview.order(.below, relativeTo: draft.windowNumber)
+                NSAnimationContext.runAnimationGroup { context in
+                    context.duration = 0.17
+                    preview.animator().alphaValue = 1
+                }
+            }
+            draft.collapse(to: anchor) { [weak self, weak draft] in
                 guard let self, let draft, self.editor === draft else { return }
                 self.closeEditor()
+                self.panel?.ignoresMouseEvents = false
                 if !self.hiddenForCapture { self.panel?.orderFrontRegardless() }
                 self.isHovering = false
                 self.scheduleDismiss()
@@ -385,9 +397,11 @@ final class PreviewToast {
 
     private func closeEditor() {
         preparation?.cancel()
-        editor?.orderOut(nil)
+        let active = editor
+        editor = nil
+        active?.stopTransition()
+        active?.orderOut(nil)
         cachedDraft?.resetDraft()
-        self.editor = nil
     }
 
     private func scheduleDismiss() {
@@ -434,6 +448,7 @@ final class PreviewToast {
         preparation?.cancel()
         trimEditor?.pause()
         contentView?.cancelPendingTool()
+        editor?.stopTransition()
         editor?.orderOut(nil)
         dismissWork?.cancel()
         panel?.orderOut(nil)
@@ -659,6 +674,7 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
     private var thumbMouseDownPoint: NSPoint?
     private var didStartThumbDrag = false
 
+    var thumbnailRect: NSRect { thumbView.convert(thumbView.bounds, to: nil) }
     private let thumbContainer = NSView()
     private let thumbView = PassiveImageView()
     private let statusLabel = NSTextField(labelWithString: "")

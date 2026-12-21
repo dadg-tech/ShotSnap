@@ -5,21 +5,24 @@ import SwiftUI
 /// frame for crop detection and the frame visible at the selected start time.
 enum AppearanceSource: Sendable {
     case sample
-    case shot(CapturedShot)
+    case shot(CapturedShot, prepared: ImageStyler.Prepared? = nil)
     case clip(ClipSession, TimeInterval)
 
     var displayID: CGDirectDisplayID? {
         switch self {
         case .sample: nil
-        case .shot(let shot): shot.displayID
+        case .shot(let shot, _): shot.displayID
         case .clip(let session, _): session.displayID
         }
     }
 
     func prepare(_ style: StyleConfig) -> (image: CGImage, scale: CGFloat)? {
         switch self {
-        case .shot(let shot):
+        case .shot(let shot, let prepared):
             let scale = max(1, shot.scaleFactor)
+            if let image = prepared?.matching(shot, trim: style.autoTrimMargins, clean: style.stripPostUI) {
+                return (image, scale)
+            }
             return (ImageStyler.prepare(image: shot.image, scale: scale, config: style), scale)
         case .clip(let session, let time):
             guard let index = session.frameTimes.lastIndex(where: { $0 <= time }),
@@ -149,6 +152,7 @@ final class PreviewOutput: ObservableObject {
 final class AppearanceModel: ObservableObject {
     let source: AppearanceSource
     let output = PreviewOutput()
+    weak var previewView: NSView?
     private let renderer: PreviewRenderer
     private let wallpaper: DesktopWallpaper
     @Published private(set) var wallpapers: WallpaperPreviews?
@@ -346,6 +350,14 @@ private struct RGBWell: NSViewRepresentable {
     }
 }
 
+/// Read the actual preview well after layout, including localized captions.
+private struct PreviewBounds: NSViewRepresentable {
+    let model: AppearanceModel
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+    func updateNSView(_ nsView: NSView, context: Context) { model.previewView = nsView }
+}
+
 private struct PreviewImage: View {
     @ObservedObject var output: PreviewOutput
     let transparent: Bool
@@ -463,6 +475,7 @@ struct AppearanceEditor: View {
             VStack(alignment: .leading, spacing: 14) {
                 PreviewImage(output: model.output, transparent: model.style.theme.isTransparent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(PreviewBounds(model: model).allowsHitTesting(false))
                 .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                 Toggle(localized("Обрезать пустые поля", "Trim Empty Margins"), isOn: $model.style.autoTrimMargins).toggleStyle(.checkbox)
                 Toggle(localized("Скрывать интерфейс постов", "Hide Post Controls"), isOn: $model.style.stripPostUI).toggleStyle(.checkbox)
@@ -495,11 +508,14 @@ private extension NSToolbarItem.Identifier {
 }
 
 @MainActor
-final class AppearancePanel: NSPanel, NSToolbarDelegate {
+final class AppearancePanel: EditorPanel, NSToolbarDelegate {
     override var canBecomeKey: Bool { true }
     let language = AppLanguage.preference.resolved()
     private var model: AppearanceModel?
-    var previewFrame: CGImage? { model?.output.image }
+    private var imageRect: NSRect {
+        guard let view = model?.previewView else { return contentLayoutRect }
+        return view.convert(view.bounds.insetBy(dx: 14, dy: 14), to: nil)
+    }
     private var finish: ((StyleConfig?) -> Void)?
     private lazy var done = NSToolbarItem.editorAction(.markupDone, done: true, target: self, action: #selector(apply))
 
@@ -544,13 +560,20 @@ final class AppearancePanel: NSPanel, NSToolbarDelegate {
         contentView = view
         setContentSize(size)
         setFrame(EditorAnchor.frame(size: frame.size, from: anchor.frame, within: bounds), display: false)
-        model.onFrame = { [weak self] image in self?.done.isEnabled = image != nil }
+        model.onFrame = { [weak self] image in
+            guard let self else { return }
+            self.done.isEnabled = image != nil
+            if !self.isVisible { self.contentView?.layoutSubtreeIfNeeded() }
+        }
     }
 
     func present(from anchor: EditorAnchor?, finish: @escaping (StyleConfig?) -> Void) {
         self.finish = finish
-        ignoresMouseEvents = false
-        expandEditor(from: anchor)
+        expandEditor(from: anchor, image: model?.output.image, imageRect: imageRect)
+    }
+
+    func collapse(to anchor: EditorAnchor?, completion: @escaping @MainActor () -> Void) {
+        collapseEditor(to: anchor, image: model?.output.image, imageRect: imageRect, completion: completion)
     }
 
     func resetDraft() {
