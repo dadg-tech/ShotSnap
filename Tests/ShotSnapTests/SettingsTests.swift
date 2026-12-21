@@ -215,7 +215,7 @@ final class SettingsTests: XCTestCase {
                 context: nil, characters: text, charactersIgnoringModifiers: text,
                 isARepeat: false, keyCode: UInt16(code)))
         }
-        func verifyCenter(_ window: NSWindow) throws {
+        func verifyCenter(_ window: NSWindow) async throws {
             let screen = try XCTUnwrap(window.screen)
             let size = window.frame.size
             window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 8, y: screen.visibleFrame.minY + 8))
@@ -223,13 +223,22 @@ final class SettingsTests: XCTestCase {
             XCTAssertFalse(window.handleCenterShortcut(try key(window, kVK_ANSI_C, "c", .control)))
             XCTAssertEqual(window.frame, before)
             window.sendEvent(try key(window, kVK_ANSI_C, "с", [.control, .function]))
+            let target = NSPoint(x: floor(screen.visibleFrame.midX - size.width / 2),
+                                 y: floor(screen.visibleFrame.midY - size.height / 2))
+            let animated = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            if animated && before.origin != target {
+                XCTAssertNotEqual(window.frame.origin, target)
+                for _ in 0..<100 where window.frame.origin != target {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            }
             XCTAssertEqual(window.frame.midX, screen.visibleFrame.midX, accuracy: 1)
             XCTAssertEqual(window.frame.midY, screen.visibleFrame.midY, accuracy: 1)
             XCTAssertEqual(window.frame.size, size)
         }
         for _ in 0..<50 where !panel.isKeyWindow { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(panel.isKeyWindow)
-        try verifyCenter(panel)
+        try await verifyCenter(panel)
         let root = try XCTUnwrap(panel.contentView)
         root.layoutSubtreeIfNeeded()
         let undo = try XCTUnwrap(panel.toolbar?.items.first { $0.itemIdentifier == .markupUndo })
