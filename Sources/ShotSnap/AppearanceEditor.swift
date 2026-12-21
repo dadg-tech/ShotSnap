@@ -71,7 +71,7 @@ struct WallpaperPreviews: Sendable {
 
     init(source: DesktopWallpaper) {
         self.source = source
-        plain = source.image(maxSize: 896, preview: true) ?? source.image(maxSize: 896)
+        plain = source.image(.thumbnail(896), preview: true) ?? source.image(.thumbnail(896))
         blurred = plain.flatMap { ImageStyler.blurWallpaper($0) }
     }
 
@@ -90,6 +90,8 @@ actor PreviewRenderer {
     private let source: AppearanceSource
     private var cached: (trim: Bool, strip: Bool, image: CGImage, scale: CGFloat)?
 
+    private var detail: (source: DesktopWallpaper, canvas: CGSize, image: CGImage?)?
+
     init(source: AppearanceSource) { self.source = source }
 
     func render(_ style: StyleConfig, wallpaper: CGImage? = nil) -> CGImage? {
@@ -102,11 +104,23 @@ actor PreviewRenderer {
                 cached = (style.autoTrimMargins, style.stripPostUI, reduced, scale * fit)
             }
             guard let cached else { return nil }
+            // A swatch can be too small for a portrait or panoramic preview.
+            // Resolve the detail image only when the canvas or wallpaper changes.
+            var background = wallpaper
+            if style.theme == .wallpaper, let source = style.wallpaper {
+                let canvas = ImageStyler.framing(imageWidth: CGFloat(cached.image.width),
+                                                 imageHeight: CGFloat(cached.image.height),
+                                                 scale: cached.scale, config: style)
+                if detail?.source != source || detail?.canvas != canvas {
+                    detail = (source, canvas, source.image(.filling(canvas)))
+                }
+                background = detail?.image ?? wallpaper
+            }
             var preview = style
-            preview.wallpaper = nil  // Never access a file or decode a movie on a slider change.
+            preview.wallpaper = nil
             if case .clip = source { preview.exportFormat = .jpeg } // Opaque white for transparent fields.
             return ImageStyler.renderPrepared(cached.image, scale: cached.scale, config: preview,
-                                              wallpaperImage: wallpaper)
+                                              wallpaperImage: background)
         }
     }
 
@@ -181,7 +195,7 @@ final class AppearanceModel: ObservableObject {
         Task { [weak self, renderer] in
             while let self, self.pending {
                 self.pending = false
-                let config = self.style
+                let config = self.resolved
                 if config.theme.usesWallpaper && self.wallpapers == nil { break }
                 let result = await renderer.render(config, wallpaper: self.wallpapers?[config.theme])
                 if self.style.theme != config.theme { continue }
@@ -327,7 +341,7 @@ private struct PreviewImage: View {
     var body: some View {
         ZStack {
             if let image = output.image {
-                Image(decorative: image, scale: 1).resizable().scaledToFit()
+                Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFit()
                     .background { if transparent { Checkerboard() } }.padding(14)
             } else if output.failed {
                 Text("Превью недоступно")
@@ -352,7 +366,7 @@ struct AppearanceEditor: View {
                 } else if theme.usesWallpaper {
                     if let image = model.wallpapers?[theme] {
                         GeometryReader { proxy in
-                            Image(decorative: image, scale: 1).resizable().scaledToFill()
+                            Image(decorative: image, scale: 1).resizable().interpolation(.high).scaledToFill()
                                 .frame(width: proxy.size.width, height: proxy.size.height).clipped()
                         }
                     } else {

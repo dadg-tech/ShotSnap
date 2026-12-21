@@ -28,8 +28,7 @@ enum ImageStyler {
     private static func wallpaper(_ config: StyleConfig, canvas: CGRect) -> CGImage? {
         guard config.theme.usesWallpaper, let wallpaper = config.wallpaper else { return nil }
         let blurred = config.theme == .blurredWallpaper
-        let size = blurred ? 1024 : Int(max(canvas.width, canvas.height))
-        guard let image = wallpaper.image(maxSize: size) else { return nil }
+        guard let image = wallpaper.image(blurred ? .thumbnail(1024) : .filling(canvas.size)) else { return nil }
         return blurred ? blurWallpaper(image) : image
     }
 
@@ -147,7 +146,7 @@ enum ImageStyler {
         }
     }
 
-    fileprivate static func framing(
+    static func framing(
         imageWidth imgW: CGFloat, imageHeight imgH: CGFloat, scale: CGFloat, config: StyleConfig
     ) -> CGSize {
         let pad = ceil(CGFloat(config.padding.rawValue) * scale)
@@ -182,11 +181,13 @@ enum ImageStyler {
                 let width = CGFloat(background.width)
                 let height = CGFloat(background.height)
                 let fill = max(fullRect.width / width, fullRect.height / height)
-                ctx.draw(background, in: CGRect(
-                    x: (fullRect.width - width * fill) / 2,
-                    y: (fullRect.height - height * fill) / 2,
-                    width: width * fill, height: height * fill
-                ))
+                let destination = CGRect(x: fullRect.midX - width * fill / 2,
+                                         y: fullRect.midY - height * fill / 2,
+                                         width: width * fill, height: height * fill)
+                ctx.saveGState()
+                ctx.interpolationQuality = .high
+                ctx.draw(background, in: destination)
+                ctx.restoreGState()
             } else {
                 // Wallpaper themes fall back to Graphite when macOS supplies no readable image.
                 let colors = config.theme.gradientColors

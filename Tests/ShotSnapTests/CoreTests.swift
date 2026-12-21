@@ -124,6 +124,47 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(wallpaper.variantID(for: "standalone", mode: nil, assets: assets), "standalone")
     }
 
+    @MainActor
+    func testWallpaperPreservesNativeDetailWhenCanvasAndSourceHaveOppositeOrientations() async throws {
+        for portrait in [true, false] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: url) }
+            let source = try makeImage(width: portrait ? 1536 : 384, height: portrait ? 384 : 1536) { ctx in
+                ctx.setFillColor(gray: 0, alpha: 1)
+                for x in stride(from: 0, to: ctx.width, by: 2) {
+                    ctx.fill(CGRect(x: x, y: 0, width: 1, height: ctx.height))
+                }
+                ctx.setFillColor(gray: 0.25, alpha: 1)
+                ctx.fill(CGRect(x: ctx.width / 2 - 5, y: 0, width: 10, height: ctx.height))
+            }
+            let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(writer, source, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(writer))
+            let shot = try makeImage(width: portrait ? 48 : 240, height: portrait ? 240 : 48)
+            let wallpaper = DesktopWallpaper(file: url)
+            let palette = WallpaperPreviews(source: wallpaper)
+            let renderer = PreviewRenderer(source: .shot(CapturedShot(image: shot, scaleFactor: 1, displayID: nil)))
+            var style = styleConfig
+            style.theme = .wallpaper
+            style.wallpaper = wallpaper
+            style.padding = .spacious
+            style.shadowPercent = 0
+            for ratio in [AspectRatioPreset.auto, portrait ? .portrait4x5 : .landscape16x9, .square] {
+                style.aspectRatio = ratio
+                let preview = await renderer.render(style, wallpaper: palette.plain)
+                let photo = ImageStyler.render(image: shot, scaleFactor: 1, config: style)
+                let clip = ClipFrameCompositor(firstFrame: shot, scaleFactor: 1, config: style)?.renderFrame(shot)
+                for output in [photo, clip, preview] {
+                    let result = try XCTUnwrap(output)
+                    let edge = CGRect(x: result.width / 2 - 16, y: 5, width: 32, height: 1)
+                    let original = CGRect(x: source.width / 2 - 16, y: 5, width: 32, height: 1)
+                    XCTAssertEqual(try pixels(in: edge, of: result), try pixels(in: original, of: source),
+                                   "Lost detail in \(result.width)×\(result.height) background")
+                }
+            }
+        }
+    }
+
     func testWallpaperBlurOnlyAffectsBackground() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -1390,7 +1431,7 @@ final class CoreTests: XCTestCase {
         let renderer = PreviewRenderer(source: .shot(shot))
         var style = styleConfig
         style.padding = .balanced
-        for theme in [BackgroundTheme.iris, .blurredWallpaper] {
+        for theme in [BackgroundTheme.iris, .wallpaper, .blurredWallpaper] {
             style.theme = theme
             style.wallpaper = theme.usesWallpaper ? source : nil
             for interactive in [false, true] {
