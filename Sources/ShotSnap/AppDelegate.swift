@@ -42,7 +42,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let temporaryPaste = TemporaryPaste(board: .general)
 
     private var statusItem: NSStatusItem?
-    private let config = ConfigStore.shared
+    private let config: ConfigStore
+    private lazy var settings = SettingsModel(config: config, app: self)
+    private var settingsWindow: SettingsWindow?
+
+    init(config: ConfigStore = .shared) {
+        self.config = config
+        super.init()
+    }
+
     private let hotkey = HotkeyMonitor()
     private let overlay = OverlayController()
     private let toast = PreviewToast()
@@ -99,7 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     nonisolated private static let captureLog = Logger(subsystem: "tech.dadg.ShotSnap", category: "capture")
 
-    private static let knownChatApps: [(name: String, bundleID: String)] = [
+    static let knownChatApps: [(name: String, bundleID: String)] = [
         ("Telegram", "ru.keepcoder.Telegram"),
         ("Telegram Desktop", "com.tdesktop.Telegram"),
         ("Slack", "com.tinyspeck.slackmacgap"),
@@ -157,7 +165,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func setupCallbacks() {
-        hotkey.configure(preset: config.hotkeyPreset)
+        configureHotkey()
 
         hotkey.onElementCapture = { [weak self] in
             Task { @MainActor in self?.beginElementCapture() }
@@ -219,9 +227,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let icon = NSImage(systemSymbolName: symbol, accessibilityDescription: ready ? "ShotSnap Ready" : "ShotSnap Needs Permissions")
         icon?.isTemplate = true
         button.image = icon
-        button.toolTip = ready
-            ? "ShotSnap — \(config.hotkeyPreset.shortLabel) active"
-            : "ShotSnap — click to finish permissions"
+        button.toolTip = ready ? "ShotSnap" : "ShotSnap — проверьте разрешения в настройках"
+        if settingsWindow?.isVisible == true { settings.objectWillChange.send() }
     }
 
     private func startHotkeyIfPermitted() {
@@ -229,7 +236,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             updateStatusIcon()
             return
         }
-        hotkey.configure(preset: config.hotkeyPreset)
+        configureHotkey()
         if hotkey.start() {
             stopPermissionPolling()
         }
@@ -272,7 +279,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func beginSelection(forClip: Bool, element: Bool = false) {
         guard !isCapturing, !overlay.isActive else { return }
         guard CGPreflightScreenCaptureAccess() else {
-            CGRequestScreenCaptureAccess()
+            openScreenRecordingSettings()
             return
         }
         toast.hideForCapture()
@@ -1313,364 +1320,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        if config.interceptShortcut && !hotkey.isRunning { startHotkeyIfPermitted() }
+        populateMenu(menu)
+    }
+
+    func populateMenu(_ menu: NSMenu) {
         menu.removeAllItems()
-        if config.interceptShortcut && !hotkey.isRunning {
-            startHotkeyIfPermitted()
+        menu.autoenablesItems = false
+        @discardableResult
+        func command(_ title: String, _ symbol: String, _ selector: Selector?,
+                     _ key: String = "", _ flags: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
+            item.target = self
+            item.keyEquivalentModifierMask = flags
+            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            item.image?.isTemplate = true
+            menu.addItem(item)
+            return item
         }
 
-        let hasScreenNow = CGPreflightScreenCaptureAccess()
-        let hasAXNow = AXIsProcessTrusted()
-        let tapActive = hotkey.isRunning
-        let shortcutLabel = config.hotkeyPreset.shortLabel
-        let statusLine: String
-        if !hasScreenNow && !hasAXNow {
-            statusLine = "Status: Needs Screen Recording & Accessibility"
-        } else if !hasScreenNow {
-            statusLine = "Status: Needs Screen Recording"
-        } else if !hasAXNow {
-            statusLine = "Status: Needs Accessibility (for \(shortcutLabel))"
-        } else if config.interceptShortcut && !tapActive {
-            statusLine = "Status: \(shortcutLabel) Tap Blocked (check Input Monitoring)"
-        } else if config.interceptShortcut {
-            statusLine = "Status: Ready — \(shortcutLabel) Active"
-        } else {
-            statusLine = "Status: Ready (Shortcut Off)"
-        }
-        let statusItem = NSMenuItem(title: statusLine, action: nil, keyEquivalent: "")
-        statusItem.isEnabled = false
-        menu.addItem(statusItem)
-        menu.addItem(.separator())
-
-        let captureItem = NSMenuItem(
-            title: "Capture Styled Screenshot",
-            action: #selector(beginCapture),
-            keyEquivalent: config.hotkeyPreset == .cmdShift2 ? "2" : (config.hotkeyPreset == .disabled ? "" : "4")
-        )
-        switch config.hotkeyPreset {
-        case .optShift4: captureItem.keyEquivalentModifierMask = [.option, .shift]
-        case .ctrlShift4: captureItem.keyEquivalentModifierMask = [.control, .shift]
-        case .cmdShift2, .cmdShift4: captureItem.keyEquivalentModifierMask = [.command, .shift]
-        case .disabled, .custom: captureItem.keyEquivalentModifierMask = []
-        }
-        captureItem.target = self
-        menu.addItem(captureItem)
-        let elementItem = NSMenuItem(
-            title: "Capture Element", action: #selector(beginElementCapture),
-            keyEquivalent: config.interceptShortcut ? "2" : ""
-        )
-        elementItem.keyEquivalentModifierMask = [.command, .option, .shift]
-        elementItem.target = self
-        menu.addItem(elementItem)
-
-        let recordItem = NSMenuItem(title: "Record Styled Clip…", action: #selector(beginClipSelection), keyEquivalent: "")
-        recordItem.target = self
-        menu.addItem(recordItem)
-
+        let shortcut = config.captureKey
+        command("Снять область", "viewfinder", #selector(beginCapture), shortcut.character,
+                NSEvent.ModifierFlags(rawValue: UInt(shortcut.flags.rawValue)))
+        command("Снять элемент", "cursorarrow.rays", #selector(beginElementCapture),
+                config.interceptShortcut ? "2" : "", [.command, .option, .shift])
+        command("Записать клип…", "record.circle", #selector(beginClipSelection))
         if config.lastRegionRect != nil {
-            let repeatItem = NSMenuItem(
-                title: "Capture Last Region",
-                action: #selector(captureLastRegion),
-                keyEquivalent: ""
-            )
-            repeatItem.target = self
-            menu.addItem(repeatItem)
+            command("Повторить захват", "arrow.clockwise", #selector(captureLastRegion))
+        }
+        menu.addItem(.separator())
+        menu.addItem(.sectionHeader(title: "После съёмки"))
+        for action in CaptureAction.allCases {
+            let item = NSMenuItem(title: action.rawValue, action: #selector(toggleFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.view = MenuSwitchRow(action, model: settings)
+            menu.addItem(item)
         }
 
-        // Disk-backed recent captures submenu (0 MB retained PNGs in RAM)
-        let recentPaths = config.recentFilePaths.filter { FileManager.default.fileExists(atPath: $0) }
-        if !recentPaths.isEmpty {
-            let recentMenu = NSMenu()
-            for path in recentPaths {
-                let url = URL(fileURLWithPath: path)
-                let item = NSMenuItem(title: url.lastPathComponent, action: #selector(openRecentCapture(_:)), keyEquivalent: "")
+        menu.addItem(.separator())
+        let paths = config.recentFilePaths.filter { FileManager.default.fileExists(atPath: $0) }
+        if !paths.isEmpty {
+            let recent = NSMenu()
+            for path in paths {
+                let item = NSMenuItem(title: URL(fileURLWithPath: path).lastPathComponent,
+                                      action: #selector(openRecentCapture(_:)), keyEquivalent: "")
                 item.representedObject = path
                 item.target = self
-                recentMenu.addItem(item)
+                recent.addItem(item)
             }
-            let recentRoot = NSMenuItem(title: "Recent Captures", action: nil, keyEquivalent: "")
-            recentRoot.submenu = recentMenu
-            menu.addItem(recentRoot)
+            command("Недавние", "clock", nil).submenu = recent
         }
-
+        command("Открыть папку", "folder", #selector(openScreenshotsFolder))
         menu.addItem(.separator())
-
-        // Theme submenu
-        let themeMenu = NSMenu()
-        for theme in BackgroundTheme.allCases {
-            let item = NSMenuItem(title: theme.title, action: #selector(selectTheme(_:)), keyEquivalent: "")
-            item.representedObject = theme.rawValue
-            item.state = (config.theme == theme) ? .on : .off
-            item.target = self
-            themeMenu.addItem(item)
-        }
-        let themeRoot = NSMenuItem(title: "Background", action: nil, keyEquivalent: "")
-        themeRoot.submenu = themeMenu
-        menu.addItem(themeRoot)
-
-        // Padding submenu
-        let padMenu = NSMenu()
-        for preset in PaddingPreset.allCases {
-            let item = NSMenuItem(title: preset.title, action: #selector(selectPadding(_:)), keyEquivalent: "")
-            item.tag = preset.rawValue
-            item.state = (config.padding == preset) ? .on : .off
-            item.target = self
-            padMenu.addItem(item)
-        }
-        let padRoot = NSMenuItem(title: "Padding", action: nil, keyEquivalent: "")
-        padRoot.submenu = padMenu
-        menu.addItem(padRoot)
-
-        // Aspect ratio framing submenu
-        let ratioMenu = NSMenu()
-        for preset in AspectRatioPreset.allCases {
-            let item = NSMenuItem(title: preset.title, action: #selector(selectAspectRatio(_:)), keyEquivalent: "")
-            item.representedObject = preset.rawValue
-            item.state = (config.aspectRatio == preset) ? .on : .off
-            item.target = self
-            ratioMenu.addItem(item)
-        }
-        let ratioRoot = NSMenuItem(title: "Framing", action: nil, keyEquivalent: "")
-        ratioRoot.submenu = ratioMenu
-        menu.addItem(ratioRoot)
-
-        // Export format submenu (PNG lossless vs compact JPEG)
-        let formatMenu = NSMenu()
-        for fmt in ExportFormat.allCases {
-            let item = NSMenuItem(title: fmt.title, action: #selector(selectExportFormat(_:)), keyEquivalent: "")
-            item.representedObject = fmt.rawValue
-            item.state = (config.exportFormat == fmt) ? .on : .off
-            item.target = self
-            formatMenu.addItem(item)
-        }
-        let formatRoot = NSMenuItem(title: "Format: \(config.exportFormat == .png ? "PNG" : "JPEG")", action: nil, keyEquivalent: "")
-        formatRoot.submenu = formatMenu
-        menu.addItem(formatRoot)
-
-        let clipFormatMenu = NSMenu()
-        for format in ClipFormat.allCases {
-            let item = NSMenuItem(title: format.title, action: #selector(selectClipFormat(_:)), keyEquivalent: "")
-            item.representedObject = format.rawValue
-            item.state = config.clipFormat == format ? .on : .off
-            item.target = self
-            clipFormatMenu.addItem(item)
-        }
-        let clipFormatRoot = NSMenuItem(title: "Clip Format", action: nil, keyEquivalent: "")
-        clipFormatRoot.submenu = clipFormatMenu
-        menu.addItem(clipFormatRoot)
-
-        menu.addItem(.separator())
-
-        let shortcutMenu = NSMenu()
-        for preset in HotkeyPreset.allCases {
-            let item = NSMenuItem(title: preset.title, action: #selector(selectHotkeyPreset(_:)), keyEquivalent: "")
-            item.representedObject = preset.rawValue
-            item.state = (config.hotkeyPreset == preset) ? .on : .off
-            item.target = self
-            shortcutMenu.addItem(item)
-        }
-        let shortcutRoot = NSMenuItem(title: "Shortcut: \(shortcutLabel)", action: nil, keyEquivalent: "")
-        shortcutRoot.submenu = shortcutMenu
-        menu.addItem(shortcutRoot)
-        // Destination app submenu ("Send To")
-        let destMenu = NSMenu()
-        let activeItem = NSMenuItem(
-            title: "Active App (Current Focus)",
-            action: #selector(selectPasteTarget(_:)),
-            keyEquivalent: ""
-        )
-        activeItem.representedObject = ["", ""]
-        activeItem.state = config.pasteTargetBundleID.isEmpty ? .on : .off
-        activeItem.target = self
-        destMenu.addItem(activeItem)
-
-        var listedIDs = Set<String>()
-        let installed = Self.knownChatApps.filter {
-            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0.bundleID) != nil
-        }
-        if !installed.isEmpty {
-            destMenu.addItem(.separator())
-            for app in installed {
-                listedIDs.insert(app.bundleID)
-                let item = NSMenuItem(title: app.name, action: #selector(selectPasteTarget(_:)), keyEquivalent: "")
-                item.representedObject = [app.bundleID, app.name]
-                item.state = (config.pasteTargetBundleID == app.bundleID) ? .on : .off
-                item.target = self
-                destMenu.addItem(item)
-            }
-        }
-        if !config.pasteTargetBundleID.isEmpty && !listedIDs.contains(config.pasteTargetBundleID) {
-            destMenu.addItem(.separator())
-            let customName = config.pasteTargetName.isEmpty ? config.pasteTargetBundleID : config.pasteTargetName
-            let item = NSMenuItem(title: customName, action: #selector(selectPasteTarget(_:)), keyEquivalent: "")
-            item.representedObject = [config.pasteTargetBundleID, customName]
-            item.state = .on
-            item.target = self
-            destMenu.addItem(item)
-        }
-        destMenu.addItem(.separator())
-        let chooseItem = NSMenuItem(title: "Choose App…", action: #selector(chooseCustomTargetApp), keyEquivalent: "")
-        chooseItem.target = self
-        destMenu.addItem(chooseItem)
-
-        let destTitle = config.pasteTargetBundleID.isEmpty
-            ? "Paste Into: Active App"
-            : "Paste Into: \(config.pasteTargetName.isEmpty ? config.pasteTargetBundleID : config.pasteTargetName)"
-        let destRoot = NSMenuItem(title: destTitle, action: nil, keyEquivalent: "")
-        destRoot.submenu = destMenu
-        menu.addItem(destRoot)
-
-        menu.addItem(toggleItem(
-            title: "Auto-Trim Extra Margins",
-            isOn: config.autoTrimMargins,
-            action: #selector(toggleAutoTrim)
-        ))
-        menu.addItem(toggleItem(
-            title: "Strip Post UI (Likes/RT)",
-            isOn: config.stripPostUI,
-            action: #selector(toggleStripPostUI)
-        ))
-        menu.addItem(toggleItem(
-            title: "Auto-Paste (⌘V)",
-            isOn: config.autoPaste,
-            action: #selector(toggleAutoPaste)
-        ))
-        menu.addItem(toggleItem(
-            title: "Save Copy (Same Folder as ⌘⇧4)",
-            isOn: config.saveToDisk,
-            action: #selector(toggleSaveToDisk)
-        ))
-        menu.addItem(toggleItem(
-            title: "Shutter Sound",
-            isOn: config.playSound,
-            action: #selector(togglePlaySound)
-        ))
-        menu.addItem(toggleItem(
-            title: "Show Preview Pill",
-            isOn: config.showPreview,
-            action: #selector(togglePreview)
-        ))
-        menu.addItem(toggleItem(
-            title: "Include Cursor",
-            isOn: config.includeCursor,
-            action: #selector(toggleCursor)
-        ))
-
-        let openFolderItem = NSMenuItem(
-            title: "Open Screenshots Folder…",
-            action: #selector(openScreenshotsFolder),
-            keyEquivalent: ""
-        )
-        openFolderItem.target = self
-        menu.addItem(openFolderItem)
-
-        let loginEnabled = (SMAppService.mainApp.status == .enabled)
-        menu.addItem(toggleItem(
-            title: "Launch at Login",
-            isOn: loginEnabled,
-            action: #selector(toggleLaunchAtLogin)
-        ))
-
-        menu.addItem(.separator())
-
-        // Permissions status
-        let hasScreen = hasScreenNow
-        let hasAX = hasAXNow
-
-        if !hasScreen {
-            let item = NSMenuItem(
-                title: "Grant Screen Recording…",
-                action: #selector(openScreenRecordingSettings),
-                keyEquivalent: ""
-            )
-            item.target = self
-            menu.addItem(item)
-        }
-        if !hasAX {
-            let item = NSMenuItem(
-                title: "Grant Accessibility (Hotkey & Paste)…",
-                action: #selector(openAccessibilitySettings),
-                keyEquivalent: ""
-            )
-            item.target = self
-            menu.addItem(item)
-        }
-        if hasAX && config.interceptShortcut && !tapActive {
-            let item = NSMenuItem(
-                title: "Grant Input Monitoring…",
-                action: #selector(openInputMonitoringSettings),
-                keyEquivalent: ""
-            )
-            item.target = self
-            menu.addItem(item)
-        }
-        if hasScreen && hasAX {
-            let fp = ImageStyler.currentPhysicalFootprintMB()
-            let memText = fp > 0
-                ? String(format: "Footprint: %.1f MB", fp)
-                : String(format: "RSS: %.1f MB", ImageStyler.currentResidentMB())
-            let memItem = NSMenuItem(title: memText, action: nil, keyEquivalent: "")
-            memItem.isEnabled = false
-            menu.addItem(memItem)
-        }
-
-        menu.addItem(.separator())
-
-        let quitItem = NSMenuItem(title: "Quit ShotSnap", action: #selector(quit), keyEquivalent: "q")
-        quitItem.target = self
-        menu.addItem(quitItem)
+        command("Настройки…", "gearshape", #selector(openSettings), ",")
+        command("Выйти", "power", #selector(quit), "q")
     }
 
-    private func toggleItem(title: String, isOn: Bool, action: Selector) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-        item.state = isOn ? .on : .off
-        item.target = self
-        return item
-    }
-
-    @objc private func selectTheme(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String, let theme = BackgroundTheme(rawValue: raw) {
-            config.theme = theme
+    func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
+        for row in menu.items {
+            (row.view as? MenuSwitchRow)?.highlight(row === item)
         }
     }
 
-    @objc private func selectPadding(_ sender: NSMenuItem) {
-        if let preset = PaddingPreset(rawValue: sender.tag) {
-            config.padding = preset
-        }
+    @objc private func toggleFromMenu(_ item: NSMenuItem) {
+        (item.view as? MenuSwitchRow)?.toggle()
     }
 
-    @objc private func selectAspectRatio(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String,
-           let preset = AspectRatioPreset(rawValue: raw) {
-            config.aspectRatio = preset
-        }
+    @objc private func openSettings() {
+        if settingsWindow == nil { settingsWindow = SettingsWindow(model: settings) }
+        settings.objectWillChange.send()
+        settingsWindow?.present()
     }
 
-    @objc private func selectExportFormat(_ sender: NSMenuItem) {
-        if let raw = sender.representedObject as? String,
-           let fmt = ExportFormat(rawValue: raw) {
-            config.exportFormat = fmt
+    func setClipFormat(_ format: ClipFormat) {
+        if config.clipFormat != format {
+            settings.objectWillChange.send()
+            config.clipFormat = format
+            if overlay.isActive { overlay.setClipFormat(format) }
         }
-    }
-
-    @objc private func selectClipFormat(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let format = ClipFormat(rawValue: raw) else { return }
-        if overlay.isActive {
-            overlay.setClipFormat(format)
-        } else {
-            setClipFormat(format)
-        }
-    }
-
-    private func setClipFormat(_ format: ClipFormat) {
-        if config.clipFormat != format { config.clipFormat = format }
         toast.setClipFormat(format)
     }
 
     @objc private func captureLastRegion() {
         guard !isCapturing, !overlay.isActive, let rect = config.lastRegionRect else { return }
         guard CGPreflightScreenCaptureAccess() else {
-            CGRequestScreenCaptureAccess()
+            openScreenRecordingSettings()
             return
         }
         if !config.lastRegionIsElement && config.stripPostUI {
@@ -1689,17 +1423,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(url)
     }
 
-    @objc private func selectHotkeyPreset(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let preset = HotkeyPreset(rawValue: raw) else { return }
-        config.hotkeyPreset = preset
-        if preset == .custom {
-            let code = config.customKeyCode
-            hotkey.configure(keyCode: code >= 0 ? code : nil, flags: CGEventFlags(rawValue: config.customModifiers))
-        } else {
-            hotkey.configure(preset: preset)
-        }
-        if preset != .disabled {
+    var shortcutsActive: Bool { hotkey.isRunning && hotkey.isEnabled }
+
+    private func configureHotkey() {
+        let key = config.captureKey
+        hotkey.configure(keyCode: key.code, flags: key.flags)
+    }
+
+    func pauseHotkeys() { hotkey.isEnabled = false }
+
+    func applyHotkeys() {
+        configureHotkey()
+        if config.interceptShortcut {
             startHotkeyIfPermitted()
             if !hotkey.isRunning { startPermissionPolling() }
         } else {
@@ -1709,21 +1444,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateStatusIcon()
     }
 
-    @objc private func selectPasteTarget(_ sender: NSMenuItem) {
-        guard let pair = sender.representedObject as? [String], pair.count == 2 else { return }
-        config.pasteTargetBundleID = pair[0]
-        config.pasteTargetName = pair[1]
-    }
-
-    @objc private func chooseCustomTargetApp() {
+    func chooseCustomTargetApp() {
         let panel = NSOpenPanel()
-        panel.title = "Choose Target Chat App"
+        panel.title = "Выберите приложение для вставки"
         panel.allowedContentTypes = [.applicationBundle]
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
 
-        NSApp.activate(ignoringOtherApps: true)
+        NSApp.activate()
         guard panel.runModal() == .OK,
               let url = panel.url,
               let bundle = Bundle(url: url),
@@ -1735,40 +1464,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         config.pasteTargetName = name
     }
 
-    @objc private func toggleAutoTrim() {
-        config.autoTrimMargins.toggle()
-    }
-
-    @objc private func toggleStripPostUI() {
-        config.stripPostUI.toggle()
-    }
-
-    @objc private func toggleAutoPaste() {
-        config.autoPaste.toggle()
-    }
-
-    @objc private func toggleSaveToDisk() {
-        config.saveToDisk.toggle()
-    }
-
-    @objc private func togglePlaySound() {
-        config.playSound.toggle()
-    }
-
     @objc private func openScreenshotsFolder() {
         let dir = ScreenshotSaver.saveDirectory()
         NSWorkspace.shared.open(dir)
     }
 
-    @objc private func togglePreview() {
-        config.showPreview.toggle()
-    }
-
-    @objc private func toggleCursor() {
-        config.includeCursor.toggle()
-    }
-
-    @objc private func toggleLaunchAtLogin() {
+    func toggleLaunchAtLogin() {
         do {
             if SMAppService.mainApp.status == .enabled {
                 try SMAppService.mainApp.unregister()
@@ -1780,14 +1481,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func openScreenRecordingSettings() {
+    func openScreenRecordingSettings() {
         CGRequestScreenCaptureAccess()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
     }
 
-    @objc private func openAccessibilitySettings() {
+    func openAccessibilitySettings() {
         let opts = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
         AXIsProcessTrustedWithOptions(opts)
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
@@ -1795,7 +1496,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func openInputMonitoringSettings() {
+    func openInputMonitoringSettings() {
         CGRequestListenEventAccess()
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
             NSWorkspace.shared.open(url)

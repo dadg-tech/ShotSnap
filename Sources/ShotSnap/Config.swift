@@ -366,6 +366,22 @@ final class ConfigStore {
         set { defaults.set(newValue, forKey: Key.keyTitle) }
     }
 
+    var captureKey: (code: Int?, flags: CGEventFlags, character: String) {
+        let preset = hotkeyPreset
+        if preset == .custom {
+            return (customKeyCode >= 0 ? customKeyCode : nil,
+                    CGEventFlags(rawValue: customModifiers), customKeyTitle)
+        }
+        return (preset.keyCode, preset.flags, preset == .disabled ? "" : preset == .cmdShift2 ? "2" : "4")
+    }
+
+    var customShortcutLabel: String {
+        let flags = CGEventFlags(rawValue: customModifiers)
+        return (flags.contains(.maskControl) ? "⌃" : "") + (flags.contains(.maskAlternate) ? "⌥" : "")
+            + (flags.contains(.maskShift) ? "⇧" : "") + (flags.contains(.maskCommand) ? "⌘" : "")
+            + customKeyTitle.uppercased()
+    }
+
     func resetShortcuts() {
         for key in [Key.hotkeyPreset, Key.customKeyCode, Key.customModifiers, Key.keyTitle] {
             defaults.removeObject(forKey: key)
