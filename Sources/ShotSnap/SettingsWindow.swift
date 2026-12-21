@@ -178,6 +178,17 @@ private struct DefaultAppearance: View {
     var body: some View { AppearanceEditor(model: appearance) }
 }
 
+/// Match the compact switch in System Settings without shrinking the
+/// surrounding form, labels, segmented pickers or appearance sliders.
+private struct SettingsSwitchStyle: ToggleStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Toggle(configuration)
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .font(.body)
+    }
+}
+
 private struct SettingsDetail: View {
     @ObservedObject var model: SettingsModel
     private var config: ConfigStore { model.config }
@@ -196,7 +207,7 @@ private struct SettingsDetail: View {
                     case .shortcuts: shortcuts
                     case .appearance: EmptyView()
                     }
-                }.formStyle(.grouped).toggleStyle(.switch)
+                }.formStyle(.grouped).toggleStyle(SettingsSwitchStyle())
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
