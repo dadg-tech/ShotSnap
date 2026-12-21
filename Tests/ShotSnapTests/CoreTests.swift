@@ -811,6 +811,12 @@ final class CoreTests: XCTestCase {
             let colors = try XCTUnwrap(try item(.markupColors) as? NSToolbarItemGroup)
             XCTAssertEqual(tools.subitems.count, 4)
             XCTAssertEqual(colors.subitems.count, 4)
+            let well = try XCTUnwrap(try item(.markupCustomColor).view as? NSColorWell)
+            XCTAssertFalse(well.mouseDownCanMoveWindow)
+            XCTAssertFalse(well.supportsAlpha)
+            XCTAssertEqual(colors.selectionMode, .momentary)
+            XCTAssertEqual(try XCTUnwrap(well.color.usingColorSpace(.sRGB)).redComponent,
+                           AnnotationColor.red.r, accuracy: 0.001)
             for subitem in tools.subitems + colors.subitems {
                 XCTAssertNotNil(subitem.image)
                 XCTAssertNotNil(subitem.toolTip)
@@ -828,6 +834,11 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(tools.selectedIndex, AnnotationTool.arrow.rawValue)
             tools.selectedIndex = tool.rawValue
             try press(tools)
+            if tool.usesColor {
+                well.color = NSColor(srgbRed: 0.5, green: 0.25, blue: 0.95, alpha: 1)
+                XCTAssertTrue(well.sendAction(well.action, to: well.target))
+                XCTAssertEqual(tools.selectedIndex, tool.rawValue)
+            }
             let frame = panel.frame
             let start = CGPoint(x: root.bounds.midX - 36, y: root.bounds.midY - 48)
             let end = CGPoint(x: root.bounds.midX + 36, y: root.bounds.midY + 12)
@@ -850,7 +861,13 @@ final class CoreTests: XCTestCase {
                 XCTAssertLessThan(result.height, image.height)
             } else {
                 let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
-                XCTAssertNotEqual(try pixels(in: bounds, of: result), try pixels(in: bounds, of: image), symbol)
+                let data = try pixels(in: bounds, of: result)
+                XCTAssertNotEqual(data, try pixels(in: bounds, of: image), symbol)
+                if tool.usesColor {
+                    XCTAssertTrue(stride(from: 0, to: data.count, by: 4).contains { i in
+                        abs(Int(data[i]) - 128) <= 1 && abs(Int(data[i + 1]) - 64) <= 1 && abs(Int(data[i + 2]) - 242) <= 1
+                    }, symbol)
+                }
             }
         }
     }

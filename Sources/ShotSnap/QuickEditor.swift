@@ -204,8 +204,10 @@ private extension AnnotationColor {
         return localized(russian[name] ?? name, name)
     }
 
+    var nsColor: NSColor { NSColor(srgbRed: r, green: g, blue: b, alpha: 1) }
+
     @MainActor var icon: NSImage {
-        let color = NSColor(srgbRed: r, green: g, blue: b, alpha: 1)
+        let color = nsColor
         // A thin rim keeps white visible on a light toolbar.
         let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { bounds in
             let dot = NSBezierPath(ovalIn: bounds.insetBy(dx: 0.5, dy: 0.5))
@@ -224,6 +226,7 @@ private extension AnnotationColor {
 extension NSToolbarItem.Identifier {
     static let markupTools = Self("Markup.Tools")
     static let markupColors = Self("Markup.Colors")
+    static let markupCustomColor = Self("Markup.CustomColor")
     static let markupUndo = Self("Markup.Undo")
     static let markupRedo = Self("Markup.Redo")
     static let markupCancel = Self("Markup.Cancel")
@@ -237,6 +240,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         let canvas: QuickEditorCanvas
         let tools: NSToolbarItemGroup
         let colors: NSToolbarItemGroup
+        let colorWell: WindowRGBWell
         let undo: NSToolbarItem
         let redo: NSToolbarItem
         let onDone: (CGImage) -> Void
@@ -256,7 +260,8 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         }
 
         let bounds = screen.visibleFrame
-        let panel = EditorKeyPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 240),
+        let toolbarWidth: CGFloat = 720
+        let panel = EditorKeyPanel(contentRect: NSRect(x: 0, y: 0, width: toolbarWidth, height: 240),
                                    styleMask: [.titled, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = localized("Пометки", "Markup")
         panel.titleVisibility = .hidden
@@ -281,6 +286,15 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         let colors = group(.markupColors, title: localized("Цвет", "Color"),
                            labels: AnnotationColor.presets.map(\.label),
                            images: AnnotationColor.presets.map(\.icon), action: #selector(chooseColor))
+        let colorWell = WindowRGBWell()
+        colorWell.colorWellStyle = .expanded
+        colorWell.widthAnchor.constraint(equalToConstant: 72).isActive = true
+        colorWell.supportsAlpha = false
+        colorWell.color = AnnotationColor.red.nsColor
+        colorWell.target = self
+        colorWell.action = #selector(chooseCustomColor)
+        colorWell.toolTip = localized("Свой цвет пометок", "Custom annotation color")
+        colorWell.setAccessibilityLabel(colorWell.toolTip)
         let undo = item(.markupUndo, localized("Отменить", "Undo"), symbol: "arrow.uturn.backward", action: #selector(undoEdit))
         let redo = item(.markupRedo, localized("Повторить", "Redo"), symbol: "arrow.uturn.forward", action: #selector(redoEdit))
         undo.toolTip = undo.label + " (⌘Z)"
@@ -293,7 +307,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
             undo?.isEnabled = canUndo
             redo?.isEnabled = canRedo
         }
-        session = Session(panel: panel, canvas: canvas, tools: tools, colors: colors,
+        session = Session(panel: panel, canvas: canvas, tools: tools, colors: colors, colorWell: colorWell,
                           undo: undo, redo: redo, onDone: onDone, onCancel: onCancel)
         let toolbar = NSToolbar(identifier: "ShotSnap.Markup")
         toolbar.displayMode = .iconOnly
@@ -303,14 +317,14 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         // Measure the actual title bar, which varies with the system toolbar style.
         let inset: CGFloat = 16
         let chrome = panel.frame.height - panel.contentLayoutRect.height
-        let maxWidth = min(bounds.width, max(640, floor(bounds.width * 0.80)))
+        let maxWidth = min(bounds.width, max(toolbarWidth, floor(bounds.width * 0.80)))
         let maxHeight = floor(bounds.height * 0.80) - chrome
         let imageWidth = CGFloat(image.width)
         let imageHeight = CGFloat(image.height)
         let preferredScale = max(1 / screen.backingScaleFactor, 200 / max(imageWidth, imageHeight))
         let scale = min(preferredScale, (maxWidth - 2 * inset) / imageWidth, (maxHeight - 2 * inset) / imageHeight)
         let contentSize = CGSize(
-            width: min(maxWidth, max(640, ceil(imageWidth * scale) + 2 * inset)),
+            width: min(maxWidth, max(toolbarWidth, ceil(imageWidth * scale) + 2 * inset)),
             height: min(maxHeight, max(180, ceil(imageHeight * scale) + 2 * inset))
         )
         panel.setContentSize(contentSize)
@@ -326,10 +340,13 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
 
     private func group(_ id: NSToolbarItem.Identifier, title: String, labels: [String],
                        images: [NSImage], action: Selector) -> NSToolbarItemGroup {
-        let group = NSToolbarItemGroup(itemIdentifier: id, images: images, selectionMode: .selectOne,
+        // The well shows the current color, so a preset must not stay highlighted after a custom choice.
+        let mode: NSToolbarItemGroup.SelectionMode = id == .markupColors ? .momentary : .selectOne
+        let group = NSToolbarItemGroup(itemIdentifier: id, images: images, selectionMode: mode,
                                        labels: labels, target: self, action: action)
         group.label = title
-        group.selectedIndex = 0
+        group.controlRepresentation = .expanded
+        if id == .markupTools { group.selectedIndex = 0 }
         for (item, label) in zip(group.subitems, labels) { item.toolTip = label }
         return group
     }
@@ -352,7 +369,8 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     }
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.markupTools, .markupColors, .flexibleSpace, .markupUndo, .markupRedo, .space, .markupCancel, .markupDone]
+        [.markupTools, .markupColors, .markupCustomColor, .flexibleSpace,
+         .markupUndo, .markupRedo, .space, .markupCancel, .markupDone]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -364,6 +382,12 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         switch id {
         case .markupTools: return session?.tools
         case .markupColors: return session?.colors
+        case .markupCustomColor:
+            let custom = NSToolbarItem(itemIdentifier: id)
+            custom.label = localized("Свой цвет", "Custom Color")
+            custom.view = session?.colorWell
+            custom.autovalidates = false
+            return custom
         case .markupUndo: return session?.undo
         case .markupRedo: return session?.redo
         case .markupCancel:
@@ -387,7 +411,19 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
 
     @objc private func chooseColor(_ group: NSToolbarItemGroup) {
         guard let s = session, AnnotationColor.presets.indices.contains(group.selectedIndex) else { return }
-        s.canvas.color = AnnotationColor.presets[group.selectedIndex]
+        let color = AnnotationColor.presets[group.selectedIndex]
+        s.colorWell.disconnect()
+        s.colorWell.color = color.nsColor
+        applyColor(color, in: s)
+    }
+
+    @objc private func chooseCustomColor(_ well: NSColorWell) {
+        guard let s = session, s.colorWell === well, let rgb = well.color.usingColorSpace(.sRGB) else { return }
+        applyColor(AnnotationColor(name: "Custom", r: rgb.redComponent, g: rgb.greenComponent, b: rgb.blueComponent), in: s)
+    }
+
+    private func applyColor(_ color: AnnotationColor, in s: Session) {
+        s.canvas.color = color
         if !s.canvas.tool.usesColor {
             s.tools.selectedIndex = AnnotationTool.arrow.rawValue
             chooseTool(s.tools)
@@ -424,6 +460,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     private func tearDown(closePanel: Bool = true) {
         guard let closing = session else { return }
         session = nil
+        closing.colorWell.disconnect()
         closing.canvas.discard()
         closing.panel.delegate = nil
         closing.panel.contentView = nil

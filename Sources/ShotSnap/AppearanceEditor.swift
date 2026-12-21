@@ -269,31 +269,46 @@ enum ColorPanelPosition {
     }
 }
 
+/// Anchor the system picker to the owning window, including on secondary displays.
+class WindowRGBWell: NSColorWell {
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func activate(_ exclusive: Bool) {
+        NSColorPanel.shared.showsAlpha = false
+        NSColorPanel.shared.mode = .RGB
+        super.activate(true)
+        positionPanel()
+        // On its first presentation the shared panel can restore its saved
+        // frame after activation and the RGB mode can change its size.
+        DispatchQueue.main.async { [weak self] in self?.positionPanel() }
+    }
+
+    private func positionPanel() {
+        guard isActive, let window, let screen = window.screen else { return }
+        let panel = NSColorPanel.shared
+        let anchor = window.convertToScreen(convert(bounds, to: nil))
+        let point = ColorPanelPosition.origin(size: panel.frame.size, owner: window.frame,
+                                              anchor: anchor, visible: screen.visibleFrame)
+        panel.setFrameOrigin(point)
+        panel.orderFrontRegardless()
+    }
+
+    func disconnect() {
+        guard isActive else { return }
+        deactivate()
+        NSColorPanel.shared.orderOut(nil)
+    }
+}
+
 private struct RGBWell: NSViewRepresentable {
     var model: AppearanceModel
 
-    final class Well: NSColorWell {
+    final class Well: WindowRGBWell {
         weak var model: AppearanceModel?
 
         override func activate(_ exclusive: Bool) {
-            NSColorPanel.shared.showsAlpha = false
-            NSColorPanel.shared.mode = .RGB
-            super.activate(true)
+            super.activate(exclusive)
             model?.style.theme = .custom
-            positionPanel()
-            // On its first presentation the shared panel can restore its saved
-            // frame after activation and the RGB mode can change its size.
-            DispatchQueue.main.async { [weak self] in self?.positionPanel() }
-        }
-
-        private func positionPanel() {
-            guard isActive, let window, let screen = window.screen else { return }
-            let panel = NSColorPanel.shared
-            let anchor = window.convertToScreen(convert(bounds, to: nil))
-            let point = ColorPanelPosition.origin(size: panel.frame.size, owner: window.frame,
-                                                  anchor: anchor, visible: screen.visibleFrame)
-            panel.setFrameOrigin(point)
-            panel.orderFrontRegardless()
         }
 
         @objc func changed() {
@@ -302,12 +317,6 @@ private struct RGBWell: NSViewRepresentable {
             next.customColor = RGB(byte(c.redComponent) << 16 | byte(c.greenComponent) << 8 | byte(c.blueComponent))
             next.theme = .custom
             model?.style = next
-        }
-
-        func disconnect() {
-            guard isActive else { return }
-            deactivate()
-            NSColorPanel.shared.orderOut(nil)
         }
     }
 
