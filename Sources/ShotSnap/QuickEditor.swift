@@ -366,9 +366,10 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         guard let controls else { onCancel(); return }
         let panel = controls.panel
         let canvas = QuickEditorCanvas(image: image)
-        canvas.onHistoryChanged = { [weak undo = controls.undo, weak redo = controls.redo] canUndo, canRedo in
+        canvas.onHistoryChanged = { [weak panel, weak undo = controls.undo, weak redo = controls.redo] canUndo, canRedo in
             undo?.isEnabled = canUndo
             redo?.isEnabled = canRedo
+            panel?.controlsChanged()
         }
         session = Session(anchor: anchor, canvas: canvas, onDone: onDone, onCancel: onCancel)
 
@@ -459,6 +460,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         guard let s = session, AnnotationTool.allCases.indices.contains(group.selectedIndex) else { return }
         s.canvas.cancelDrag()
         s.canvas.tool = AnnotationTool.allCases[group.selectedIndex]
+        controls?.panel.controlsChanged()
     }
 
     @objc private func chooseColor(_ control: NSSegmentedControl) {
@@ -482,6 +484,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
 
     private func applyColor(_ color: AnnotationColor, in s: Session) {
         s.canvas.color = color
+        controls?.panel.controlsChanged()
         if !s.canvas.tool.usesColor, let controls {
             controls.tools.selectedIndex = AnnotationTool.arrow.rawValue
             chooseTool(controls.tools)

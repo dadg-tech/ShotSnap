@@ -512,7 +512,7 @@ final class AppearancePanel: EditorPanel, NSToolbarDelegate {
     override var canBecomeKey: Bool { true }
     let language = AppLanguage.preference.resolved()
     private var model: AppearanceModel?
-    private var imageRect: NSRect {
+    override var transitionImageRect: NSRect {
         guard let view = model?.previewView else { return contentLayoutRect }
         return view.convert(view.bounds.insetBy(dx: 14, dy: 14), to: nil)
     }
@@ -563,20 +563,28 @@ final class AppearancePanel: EditorPanel, NSToolbarDelegate {
         model.onFrame = { [weak self] image in
             guard let self else { return }
             self.done.isEnabled = image != nil
-            if !self.isVisible { self.contentView?.layoutSubtreeIfNeeded() }
+            if self.isVisible {
+                self.controlsChanged()
+            } else {
+                self.contentView?.layoutSubtreeIfNeeded()
+            }
         }
     }
 
-    func present(from anchor: EditorAnchor?, finish: @escaping (StyleConfig?) -> Void) {
+    var renderedPreview: CGImage? { model?.output.image }
+
+    func present(from anchor: EditorAnchor?, fallback: @autoclosure () -> CGImage?, finish: @escaping (StyleConfig?) -> Void) {
         self.finish = finish
-        expandEditor(from: anchor, image: model?.output.image, imageRect: imageRect)
+        if renderedPreview == nil { contentView?.layoutSubtreeIfNeeded() }
+        expandEditor(from: anchor, image: renderedPreview ?? fallback(), imageRect: transitionImageRect)
     }
 
     func collapse(to anchor: EditorAnchor?, completion: @escaping @MainActor () -> Void) {
-        collapseEditor(to: anchor, image: model?.output.image, imageRect: imageRect, completion: completion)
+        collapseEditor(to: anchor, image: model?.output.image, imageRect: transitionImageRect, completion: completion)
     }
 
     func resetDraft() {
+        discardControls()
         finish = nil
         model?.onFrame = nil
         model = nil

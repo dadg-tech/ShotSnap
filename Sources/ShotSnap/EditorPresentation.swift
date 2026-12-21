@@ -59,15 +59,48 @@ extension NSView {
 class EditorPanel: NSPanel {
     private let overlay = EditorOverlay()
     private var transitionID = 0
+    private var controls: CGImage?
+    private var refresh: Task<Void, Never>?
+    private var windowSize: CGSize = .zero
+    private weak var returningPreview: NSPanel?
     private var onCollapse: (() -> Void)?
     var isCollapsing: Bool { onCollapse != nil }
 
     func orderReturningPreview(_ preview: NSPanel) {
+        // A short or repositioned editor may not cover the preview's frame.
+        returningPreview = preview
+        preview.alphaValue = 0
         preview.order(.below, relativeTo: overlay.windowNumber)
+    }
+
+    /// Reuse the image-free controls for the return trip. Refresh after
+    /// editing pauses, never during a slider drag or on the Done click.
+    func controlsChanged() {
+        refresh?.cancel()
+        guard controls != nil, !isCollapsing else { return }
+        refresh = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled, let self, isVisible, !isCollapsing else { return }
+            captureControls()
+        }
+    }
+
+    var transitionImageRect: CGRect { contentLayoutRect }
+
+    private func captureControls() {
+        windowSize = frame.size
+        controls = contentView?.superview?.transitionControls(excluding: transitionImageRect)
+    }
+
+    func discardControls() {
+        refresh?.cancel()
+        refresh = nil
+        controls = nil
     }
 
     func expandEditor(from anchor: EditorAnchor?, image: CGImage?, imageRect: NSRect) {
         stopTransition()
+        discardControls()
         animationBehavior = .none
         if let anchor {
             let expanded = EditorAnchor.frame(size: frame.size, from: anchor.compact, within: anchor.screen.visibleFrame)
@@ -83,6 +116,7 @@ class EditorPanel: NSPanel {
     func collapseEditor(to anchor: EditorAnchor?, image: CGImage?, imageRect: NSRect,
                         completion: @escaping @MainActor () -> Void) {
         stopTransition()
+        defer { discardControls() }
         guard let anchor, isVisible, screen == anchor.screen,
               !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             completion()
@@ -99,6 +133,8 @@ class EditorPanel: NSPanel {
         if completion != nil { orderOut(nil) }
         alphaValue = 1
         ignoresMouseEvents = false
+        returningPreview?.alphaValue = 1
+        returningPreview = nil
         overlay.clear()
         completion?()
     }
@@ -107,18 +143,19 @@ class EditorPanel: NSPanel {
         let duration = closing ? 0.25 : 0.29
         let id = transitionID
         ignoresMouseEvents = true
-        if closing { overlay.setControls(contentView?.superview?.transitionControls(excluding: imageRect)) }
+        if closing, frame.size == windowSize { overlay.setControls(controls) }
         overlay.play(anchor: anchor, expanded: frame, image: image, imageRect: convertToScreen(imageRect),
                      closing: closing, duration: duration)
         alphaValue = 0
         if !closing {
             // The first frame uses the prewarmed preview. Prepare the destination
             // before it is revealed, without blocking the initial motion.
-            let delay = 1 / Double(max(60, anchor.screen.maximumFramesPerSecond))
+            let delay = 2 / Double(max(60, anchor.screen.maximumFramesPerSecond))
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.transitionID == id else { return }
                 self.makeKeyAndOrderFront(nil)
-                self.overlay.setControls(self.contentView?.superview?.transitionControls(excluding: imageRect))
+                self.captureControls()
+                self.overlay.setControls(self.controls)
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
@@ -236,11 +273,11 @@ private final class EditorOverlay: NSPanel {
              EditorAnchor.fittedImage(image, in: destination))
         orderFrontRegardless()
         CATransaction.commit()
-        CATransaction.flush()
     }
 
     func clear() {
-        if isVisible { orderOut(nil) }
+        guard isVisible else { return }
+        orderOut(nil)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         for layer in [card, clip, header, footer, editor, picture] {

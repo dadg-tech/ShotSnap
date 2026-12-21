@@ -288,7 +288,6 @@ final class PreviewToast {
             p.setFrame(targetFrame.offsetBy(dx: 0, dy: -8), display: false)
         }
         if returning {
-            p.alphaValue = 1
             markup.orderReturningPreview(p)
         } else {
             p.orderFrontRegardless()
@@ -384,10 +383,13 @@ final class PreviewToast {
         editor = draft
         dismissWork?.cancel()
         panel.orderOut(nil)
-        draft.present(from: anchor) { [weak self] result in
+        draft.present(from: anchor, fallback: contentView?.thumbnailImage) { [weak self] result in
             guard let self, let draft = self.editor, !self.hiddenForCapture else { return }
             draft.collapse(to: anchor) { [weak self, weak draft] in
                 guard let self, let draft, self.editor === draft else { return }
+                if let result, let image = draft.renderedPreview {
+                    self.contentView?.showDraftThumbnail(image, theme: result.theme)
+                }
                 self.closeEditor()
                 if !self.hiddenForCapture { self.panel?.orderFrontRegardless() }
                 self.isHovering = false
@@ -679,6 +681,18 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
     private var didStartThumbDrag = false
 
     var thumbnailRect: NSRect { thumbView.convert(thumbView.bounds, to: nil) }
+    var thumbnailImage: CGImage? {
+        thumbView.image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+    }
+
+    // Keep the applied draft on screen until the full-size export arrives.
+    // On failure restoreThumbnail() brings back the original image and theme.
+    func showDraftThumbnail(_ image: CGImage, theme: BackgroundTheme) {
+        thumbView.animates = false
+        thumbView.image = NSImage(cgImage: image, size: .zero)
+        for button in swatchButtons { button.isSelected = button.theme == theme }
+    }
+
     private let thumbContainer = NSView()
     private let thumbView = PassiveImageView()
     private let statusLabel = NSTextField(labelWithString: "")
