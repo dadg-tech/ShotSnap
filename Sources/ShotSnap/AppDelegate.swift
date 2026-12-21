@@ -198,9 +198,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        hotkey.onToggleClipMode = { [weak self] in
+        hotkey.onEnterClipMode = { [weak self] in
             Task { @MainActor [weak self] in
-                self?.overlay.toggleClipMode()
+                self?.overlay.enterClipMode()
             }
         }
 

@@ -90,20 +90,20 @@ final class RecordingHUD {
         glass.addSubview(elapsed)
         let badge = NSTextField(labelWithString: format.rawValue.uppercased())
         badge.alignment = .center
-        badge.font = .systemFont(ofSize: 10, weight: .semibold)
+        badge.font = .systemFont(ofSize: 11, weight: .semibold)
         badge.frame = CGRect(x: 104, y: 14, width: 36, height: 15)
         badge.wantsLayer = true
         badge.layer?.cornerRadius = 4
         badge.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.14).cgColor
         glass.addSubview(badge)
 
-        let stop = GlassButton(frame: CGRect(x: 149, y: 9, width: 73, height: 26),
-                               title: "Stop", symbolName: "stop.fill")
+        let stop = GlassButton(frame: CGRect(x: 149, y: 10, width: 75, height: 24),
+                               title: "Stop", symbolName: "stop.fill", style: .activeTint(.systemRed), fontSize: 13)
         stop.onClick = onStop
         stop.toolTip = "Stop recording (Space or Return)"
         glass.addSubview(stop)
-        let cancel = GlassButton(frame: CGRect(x: 229, y: 9, width: 26, height: 26),
-                                 symbolName: "xmark", style: .iconOnly)
+        let cancel = GlassButton(frame: CGRect(x: 231, y: 10, width: 24, height: 24),
+                                 symbolName: "xmark", style: .iconOnly, fontSize: 11)
         cancel.onClick = onCancel
         cancel.toolTip = "Cancel recording (Esc)"
         glass.addSubview(cancel)
@@ -208,7 +208,7 @@ final class RecordingHUD {
         guard let glass = panel?.contentView else { return }
         glass.subviews.forEach { $0.removeFromSuperview() }
 
-        let spinner = NSProgressIndicator(frame: CGRect(x: 55, y: 14, width: 16, height: 16))
+        let spinner = NSProgressIndicator(frame: CGRect(x: 0, y: 14, width: 16, height: 16))
         spinner.style = .spinning
         spinner.controlSize = .small
         glass.addSubview(spinner)
@@ -216,7 +216,10 @@ final class RecordingHUD {
 
         let label = NSTextField(labelWithString: "Encoding \(format.rawValue.uppercased())…")
         label.font = .systemFont(ofSize: 12, weight: .semibold)
-        label.frame = CGRect(x: 80, y: 13, width: 160, height: 18)
+        label.sizeToFit()
+        let groupWidth = spinner.frame.width + 8 + label.frame.width
+        spinner.setFrameOrigin(NSPoint(x: floor((glass.bounds.width - groupWidth) / 2), y: 14))
+        label.setFrameOrigin(NSPoint(x: spinner.frame.maxX + 8, y: floor(glass.bounds.midY - label.frame.height / 2)))
         glass.addSubview(label)
     }
 

@@ -12,7 +12,7 @@ final class HotkeyMonitor: @unchecked Sendable {
     var onTriggerCapture: (@Sendable () -> Void)?
     var onCancelCapture: (@Sendable () -> Void)?
     var onStopRecording: (@Sendable (Bool) -> Void)?
-    var onToggleClipMode: (@Sendable () -> Void)?
+    var onEnterClipMode: (@Sendable () -> Void)?
     var onToggleWindowMode: (@Sendable () -> Void)?
 
     private var eventTap: CFMachPort?
@@ -152,7 +152,7 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
         if mode == .standard, keyCode == kVK_ANSI_G,
            event.flags.intersection(Self.shortcutModifierMask).isEmpty {
-            if !isRepeat { onToggleClipMode?() }
+            if !isRepeat { onEnterClipMode?() }
             return nil
         }
         guard !isRepeat else { return Unmanaged.passUnretained(event) }
