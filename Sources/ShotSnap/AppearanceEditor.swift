@@ -461,6 +461,7 @@ struct AppearanceEditor: View {
 struct AppearanceRequest {
     let style: StyleConfig
     let source: AppearanceSource
+    var wallpapers: WallpaperPreviews?
     let apply: (StyleConfig) -> Void
 }
 
@@ -501,7 +502,7 @@ final class AppearancePanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         title = "Оформление"
         contentMinSize = NSSize(width: 608, height: 420)
-        let model = AppearanceModel(style: request.style, source: request.source)
+        let model = AppearanceModel(style: request.style, source: request.source, wallpapers: request.wallpapers)
         let view = NSHostingView(rootView: DraftEditor(model: model, output: model.output, finish: finish))
         view.sizingOptions = []
         contentView = view

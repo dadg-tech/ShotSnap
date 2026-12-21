@@ -15,7 +15,13 @@ enum BackgroundTheme: String, CaseIterable, Sendable {
     case wallpaper
     case blurredWallpaper = "wallpaper-blur"
 
-    static let presets = allCases.filter { $0 != .custom }
+    static let quickPresets: [Self] = [.clean, .wallpaper, .blurredWallpaper, .graphite, .light,
+                                       .iris, .apricot, .jade, .blackCherry]
+    static let presets = quickPresets + [.ocean, .sunset, .aurora]
+
+    static func quickPalette(current: Self) -> [Self] {
+        quickPresets + [quickPresets.contains(current) ? .ocean : current]
+    }
 
     var title: String {
         switch self {

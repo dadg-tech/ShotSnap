@@ -892,6 +892,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.lastCaptureTrimEnabled = next.autoTrimMargins
                         self.saveSession?.cleanupEnabled = next.stripPostUI
                         if self.config.playSound { SoundEffects.playTick() }
+                        self.toast.setPhotoRendering(true)
                         self.rerenderLastShot(overrideSnapshot: next)
                     }
                 },
@@ -1135,7 +1136,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let styled = await styleTask.value
             let ms = Self.elapsedMilliseconds(since: t0)
             Self.captureLog.debug("styleMs=\(ms, privacy: .public) visionWarm=\(visionWarm ? 1 : 0, privacy: .public)")
-            guard let self, let styled else { return }
+            guard let self else { return }
+            guard let styled else {
+                if !isAutomatic, self.captureID == myCaptureID, self.renderGeneration == gen {
+                    self.toast.setPhotoRendering(false)
+                }
+                return
+            }
             guard self.captureID == myCaptureID, self.renderGeneration == gen, self.lastShot != nil else {
                 self.replaceDismissedClipboard(styled, session: session, generation: gen, automatic: isAutomatic)
                 return

@@ -121,6 +121,36 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testQuickPaletteAndActionLabels() throws {
+        _ = NSApplication.shared
+        let common: Set<BackgroundTheme> = [.clean, .graphite, .light, .iris, .apricot, .jade,
+                                            .blackCherry, .wallpaper, .blurredWallpaper]
+        for theme in BackgroundTheme.allCases {
+            let palette = BackgroundTheme.quickPalette(current: theme)
+            XCTAssertEqual(palette.count, 10)
+            XCTAssertEqual(Array(palette.prefix(3)), [.clean, .wallpaper, .blurredWallpaper])
+            XCTAssertEqual(Array(palette.prefix(9)), Array(BackgroundTheme.presets.prefix(9)))
+            XCTAssertEqual(Set(palette).count, 10)
+            XCTAssertTrue(common.isSubset(of: palette))
+            XCTAssertTrue(palette.contains(theme))
+        }
+        for (name, title, width) in [("text.viewfinder", "OCR", 57.6), ("doc.on.clipboard", "Вставить", 134.0),
+                                     ("slider.horizontal.3", "Оформление", 124.0)] {
+            let button = GlassButton(frame: CGRect(x: 0, y: 0, width: width, height: 26),
+                                     title: title, symbolName: name, fontSize: 11)
+            button.layoutSubtreeIfNeeded()
+            let icon = try XCTUnwrap(button.subviews.compactMap { $0 as? NSImageView }.first)
+            let label = try XCTUnwrap(button.subviews.compactMap { $0 as? NSTextField }.first)
+            XCTAssertNotNil(icon.image, name)
+            XCTAssertGreaterThanOrEqual(label.frame.width, label.intrinsicContentSize.width, title)
+            let text = label.frame.insetBy(dx: 4, dy: 0)
+            XCTAssertGreaterThanOrEqual(text.width, label.attributedStringValue.size().width, title)
+            XCTAssertEqual(icon.frame.union(text).midX, button.bounds.midX, accuracy: 0.5)
+            XCTAssertEqual(icon.frame.midY, label.frame.midY, accuracy: 0.5)
+        }
+    }
+
     /// Opt in on a Mac with a window server. This opens the real, non-activating
     /// toast over the desktop using a synthetic image and no screen capture.
     @MainActor
@@ -137,9 +167,10 @@ final class SettingsTests: XCTestCase {
         let image = try XCTUnwrap(rendered)
         let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
         var dismissed = 0
-        let request = AppearanceRequest(style: style, source: .sample) { _ in XCTFail() }
+        var applied: [BackgroundTheme] = []
+        let request = AppearanceRequest(style: style, source: .sample) { applied.append($0.theme) }
         let actions = PreviewToast.Actions(appearance: request, onSend: {}, onCopy: {}, onRevealInFinder: {},
-                                           onOpenPreview: {}, onDismiss: { dismissed += 1 })
+                                           onOpenPreview: {}, onLive: {}, onDismiss: { dismissed += 1 })
         func show() {
             toast.show(displayID: nil, pngData: data, width: image.width, height: image.height,
                        statusText: "Проверка превью", currentTheme: style.theme, cleanEnabled: false,
@@ -158,6 +189,36 @@ final class SettingsTests: XCTestCase {
         toast.restoreAfterCancellation()
         try await Task.sleep(for: .milliseconds(5250))
         XCTAssertTrue(panel.isVisible)
+        let content = try XCTUnwrap(panel.contentView)
+        func swatch(_ theme: BackgroundTheme) throws -> ThemeSwatchButton {
+            try XCTUnwrap(content.subviews.compactMap { $0 as? ThemeSwatchButton }.first { $0.theme == theme })
+        }
+        func action(_ title: String) throws -> GlassButton {
+            try XCTUnwrap(content.subviews.compactMap { $0 as? GlassButton }.first { $0.title == title && !$0.isHidden })
+        }
+        XCTAssertTrue(try swatch(.apricot).accessibilityPerformPress())
+        XCTAssertTrue(try swatch(.jade).accessibilityPerformPress())
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(app.windows.contains { $0 is AppearancePanel && $0.isVisible })
+        XCTAssertTrue(try swatch(.jade).isSelected)
+        XCTAssertTrue(applied.isEmpty)
+        show() // A save completion cannot reset the draft.
+        XCTAssertTrue(try swatch(.jade).isSelected)
+        XCTAssertTrue(try action("Отмена").accessibilityPerformPress())
+        XCTAssertTrue(try swatch(.iris).isSelected)
+        XCTAssertTrue(applied.isEmpty)
+        XCTAssertTrue(try swatch(.blackCherry).accessibilityPerformPress())
+        let done = try action("Готово")
+        for _ in 0..<100 where !done.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(done.accessibilityPerformPress())
+        XCTAssertEqual(applied, [.blackCherry])
+        toast.setPhotoRendering(true)
+        XCTAssertFalse(try action("Копировать").isEnabled)
+        XCTAssertFalse(try action("Вставить").isEnabled)
+        XCTAssertTrue(try swatch(.blackCherry).isSelected)
+        toast.setPhotoRendering(false) // A failed export restores the old image and actions.
+        XCTAssertTrue(try swatch(.iris).isSelected)
+        XCTAssertTrue(try action("Копировать").isEnabled)
         XCTAssertTrue(button.accessibilityPerformPress())
         let editor = try XCTUnwrap(app.windows.compactMap { $0 as? AppearancePanel }.first(where: \.isVisible))
         XCTAssertFalse(panel.isVisible)
