@@ -1,54 +1,79 @@
 import AppKit
 import AVKit
+import Carbon.HIToolbox
 
 /// AVKit changes only the playback limits. Keep the original frames for both export formats.
 @MainActor
-final class ClipTrimEditor: NSView {
+final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
+    override var canBecomeKey: Bool { true }
+
     private let playerView = AVPlayerView()
-    private let cancelButton = NSButton(title: localized("Отмена", "Cancel"), target: nil, action: nil)
+    private let poster = NSImageView()
     private let progress = NSProgressIndicator()
+    private let anchor: EditorAnchor
+    private let image: CGImage?
     private var preparation: Task<Void, Never>?
     private var movieURL: URL?
     private var onFinish: ((ClosedRange<Double>?, Bool) -> Void)?
-    let compactFrame: CGRect
+    private lazy var done = NSToolbarItem.editorAction(.markupDone, done: true, target: self, action: #selector(apply))
+    private weak var trimButton: NSButton?
+    private var trimObservation: NSKeyValueObservation?
 
-    static func expandedFrame(from frame: CGRect, within screen: CGRect) -> CGRect {
-        let inset = screen.insetBy(dx: 12, dy: 12)
-        let w = min(600, inset.width)
-        let h = min(394, inset.height)
-        return CGRect(x: max(inset.minX, min(frame.maxX, inset.maxX) - w),
-                      y: max(inset.minY, min(frame.minY, inset.maxY - h)), width: w, height: h)
+    override var transitionImageRect: CGRect {
+        let video = playerView.videoBounds
+        let rect = poster.isHidden && !video.isEmpty ? video : playerView.bounds
+        return playerView.convert(rect, to: nil)
     }
 
-    init(compactFrame: CGRect, size: CGSize) {
-        self.compactFrame = compactFrame
-        super.init(frame: CGRect(origin: .zero, size: size))
-        wantsLayer = true
-        layer?.cornerRadius = 16
-        layer?.masksToBounds = true
-        layer?.backgroundColor = NSColor(white: 0.13, alpha: 1).cgColor
-        playerView.frame = bounds
+    init(anchor: EditorAnchor, image: CGImage?) {
+        self.anchor = anchor
+        self.image = image
+        let bounds = anchor.screen.visibleFrame
+        let size = CGSize(width: min(600, bounds.width - 24), height: min(394, bounds.height - 84))
+        super.init(contentRect: CGRect(origin: anchor.compact.origin, size: size),
+                   styleMask: [.titled, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        title = localized("Обрезка", "Trim")
+        toolbarStyle = .unified
+        let bar = NSToolbar(identifier: "ShotSnap.Trim")
+        bar.displayMode = .iconOnly
+        bar.delegate = self
+        done.isEnabled = false
+        toolbar = bar
+        contentMinSize = CGSize(width: min(size.width, 500), height: min(size.height, 270))
+        setContentSize(size)
+        setFrame(EditorAnchor.frame(size: frame.size, from: anchor.compact, within: bounds), display: false)
+
+        let root = NSView(frame: CGRect(origin: .zero, size: size))
+        playerView.frame = root.bounds
+        playerView.autoresizingMask = [.width, .height]
         playerView.controlsStyle = .inline
         playerView.showsFullScreenToggleButton = false
-        playerView.isHidden = true
-        addSubview(playerView)
-        progress.style = .spinning
-        progress.frame = NSRect(x: bounds.midX - 12, y: bounds.midY + 6, width: 24, height: 24)
-        progress.setAccessibilityLabel(localized("Подготовка клипа", "Preparing clip"))
-        addSubview(progress)
-        progress.startAnimation(nil)
-        cancelButton.target = self
-        cancelButton.action = #selector(cancelPreparation)
-        cancelButton.keyEquivalent = "\u{1b}"
-        cancelButton.sizeToFit()
-        cancelButton.setFrameOrigin(NSPoint(x: bounds.midX - cancelButton.frame.width / 2, y: bounds.midY - 36))
-        addSubview(cancelButton)
-    }
+        root.addSubview(playerView)
 
-    required init?(coder: NSCoder) { nil }
+        // Keep a real frame over AVKit while the temporary movie is encoded and decoded.
+        poster.frame = root.bounds
+        poster.autoresizingMask = [.width, .height]
+        poster.imageScaling = .scaleProportionallyUpOrDown
+        poster.wantsLayer = true
+        poster.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        if let image { poster.image = NSImage(cgImage: image, size: .zero) }
+        root.addSubview(poster)
+        progress.style = .spinning
+        progress.frame = CGRect(x: root.bounds.midX - 12, y: root.bounds.midY - 12, width: 24, height: 24)
+        progress.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
+        progress.setAccessibilityLabel(localized("Подготовка клипа", "Preparing clip"))
+        root.addSubview(progress)
+        contentView = root
+    }
 
     func start(_ trim: PreviewToast.Trim, finish: @escaping (ClosedRange<Double>?, Bool) -> Void) {
         onFinish = finish
+        expandEditor(from: anchor, image: image, imageRect: transitionImageRect)
+        progress.startAnimation(nil)
         let url = trim.session.exportURL(format: .mp4)
         preparation = Task { [weak self] in
             do {
@@ -59,53 +84,137 @@ final class ClipTrimEditor: NSView {
                     try? FileManager.default.removeItem(at: url)
                     return
                 }
-                self.movieURL = url
+                movieURL = url
                 let item = AVPlayerItem(url: url)
                 let player = AVPlayer(playerItem: item)
-                self.playerView.player = player
+                playerView.player = player
                 let deadline = ContinuousClock.now + .seconds(10)
-                while item.status != .readyToPlay || !self.playerView.canBeginTrimming {
+                while item.status != .readyToPlay || !playerView.canBeginTrimming || !playerView.isReadyForDisplay {
                     guard item.status != .failed, ContinuousClock.now < deadline else { throw ClipError.encodingFailed }
-                    try await Task.sleep(for: .milliseconds(40))
+                    try await Task.sleep(for: .milliseconds(30))
                 }
-                try Task.checkCancellation()
-                item.reversePlaybackEndTime = CMTime(seconds: trim.range.lowerBound, preferredTimescale: 60_000)
+                let start = CMTime(seconds: trim.range.lowerBound, preferredTimescale: 60_000)
+                item.reversePlaybackEndTime = start
                 item.forwardPlaybackEndTime = CMTime(seconds: trim.range.upperBound, preferredTimescale: 60_000)
-                self.progress.stopAnimation(nil)
-                self.progress.isHidden = true
-                self.cancelButton.isHidden = true
-                self.playerView.isHidden = false
-                self.presentTimeline(item: item, trim: trim)
+                if start > .zero { await player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero) }
+                try Task.checkCancellation()
+                presentTimeline(item: item, trim: trim)
+                await connectToolbar()
+                guard !Task.isCancelled, onFinish != nil else { return }
+                progress.stopAnimation(nil)
+                progress.isHidden = true
+                poster.isHidden = true
+                controlsChanged()
             } catch {
                 try? FileManager.default.removeItem(at: url)
-                if !Task.isCancelled { self?.onFinish?(nil, true) }
+                if !Task.isCancelled { self?.finishTrim(nil, failed: true) }
             }
         }
     }
 
     private func presentTimeline(item: AVPlayerItem, trim: PreviewToast.Trim) {
-        // Keep the callback weak so replacing the toast can tear down a pending trim.
         playerView.beginTrimming { [weak self, weak item] result in
             Task { @MainActor in
                 guard let self, let item, result == .okButton else {
-                    self?.onFinish?(nil, false)
+                    self?.finishTrim(nil)
                     return
                 }
                 let range = trim.selection(start: item.reversePlaybackEndTime.seconds,
                                            end: item.forwardPlaybackEndTime.seconds)
-                self.onFinish?(range, range == nil)
+                self.finishTrim(range, failed: range == nil)
             }
         }
     }
 
-    @objc private func cancelPreparation() { onFinish?(nil, false) }
+    // AVKit owns the two handles and commits playback limits only through its
+    // own Trim action. Match standard key equivalents, independent of language.
+    private func connectToolbar() async {
+        func button(_ key: String, in parent: NSView) -> NSButton? {
+            if let button = parent as? NSButton, button.keyEquivalent == key { return button }
+            for child in parent.subviews {
+                if let match = button(key, in: child) { return match }
+            }
+            return nil
+        }
+        for _ in 0..<20 {
+            guard !Task.isCancelled, onFinish != nil else { return }
+            if let cancel = button("\u{1b}", in: playerView), let apply = button("\r", in: playerView) {
+                trimButton = apply
+                done.isEnabled = apply.isEnabled
+                trimObservation = apply.observe(\.isEnabled, options: [.new]) { [weak self] _, change in
+                    guard let enabled = change.newValue else { return }
+                    Task { @MainActor in self?.done.isEnabled = enabled }
+                }
+                cancel.isHidden = true
+                apply.isHidden = true
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(25))
+        }
+        // If AVKit changes its UI, leave the system actions intact.
+        toolbar = nil
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.flexibleSpace, .markupCancel, .markupDone]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        switch id {
+        case .markupCancel: return .editorAction(id, done: false, target: self, action: #selector(cancelTrim))
+        case .markupDone: return done
+        default: return nil
+        }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if handleCenterShortcut(event) { return }
+        if event.type == .keyDown, isKeyWindow, toolbar != nil,
+           event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty {
+            switch Int(event.keyCode) {
+            case kVK_Escape: cancelTrim(); return
+            case kVK_Return, kVK_ANSI_KeypadEnter: apply(); return
+            default: break
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    @objc private func cancelTrim() { finishTrim(nil) }
+
+    @objc private func apply() {
+        guard onFinish != nil, let trimButton, trimButton.isEnabled else { return }
+        trimButton.performClick(nil)
+    }
+
+    private func finishTrim(_ range: ClosedRange<Double>?, failed: Bool = false) {
+        guard let finish = onFinish else { return }
+        onFinish = nil
+        preparation?.cancel()
+        pause()
+        finish(range, failed)
+    }
+
+    func collapse(completion: @escaping @MainActor () -> Void) {
+        collapseEditor(to: anchor, image: image, imageRect: transitionImageRect, completion: completion)
+    }
 
     func pause() { playerView.player?.pause() }
 
-    func close() {
+    func discard() {
         onFinish = nil
         preparation?.cancel()
         preparation = nil
+        trimObservation = nil
+        stopTransition()
+        orderOut(nil)
+        discardControls()
+        progress.stopAnimation(nil)
         pause()
         playerView.player = nil
         if let movieURL { try? FileManager.default.removeItem(at: movieURL) }

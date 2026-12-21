@@ -312,33 +312,36 @@ final class PreviewToast {
     }
 
     private func beginTrim(_ trim: Trim, apply: @escaping (ClosedRange<Double>) -> Void) {
-        guard let panel, let screen = panel.screen, trimEditor == nil, !isExporting, !hiddenForCapture else { return }
-        let frame = ClipTrimEditor.expandedFrame(from: panel.frame, within: screen.visibleFrame)
-        let view = ClipTrimEditor(compactFrame: panel.frame, size: frame.size)
-        view.appearance = NSAppearance(named: .darkAqua)
-        trimEditor = view
+        guard let panel, let anchor = editorAnchor, editor == nil, trimEditor == nil,
+              !isExporting, !hiddenForCapture else { return }
+        preparation?.cancel()
         dismissWork?.cancel()
-        panel.contentView = nil
-        panel.setFrame(frame, display: false)
-        panel.contentView = view
-        view.start(trim) { [weak self, weak view] range, failed in
-            guard let self, let view, self.trimEditor === view else { return }
-            self.closeTrim()
-            if failed {
-                self.contentView?.setExporting(nil, failure: localized("Не удалось открыть обрезку", "Could not trim clip"))
+        let trimPanel = ClipTrimEditor(anchor: anchor, image: contentView?.thumbnailImage)
+        trimEditor = trimPanel
+        panel.orderOut(nil)
+        trimPanel.start(trim) { [weak self, weak trimPanel] range, failed in
+            guard let self, let trimPanel, self.trimEditor === trimPanel else { return }
+            trimPanel.collapse { [weak self, weak trimPanel] in
+                guard let self, let trimPanel, self.trimEditor === trimPanel else { return }
+                self.closeTrim()
+                if failed {
+                    self.contentView?.setExporting(nil, failure: localized("Не удалось открыть обрезку", "Could not trim clip"))
+                }
+                if !self.hiddenForCapture { self.panel?.orderFrontRegardless() }
+                self.scheduleDismiss()
+                self.schedulePreparation()
+                if let range, range != trim.range { apply(range) }
             }
-            self.scheduleDismiss()
-            if let range, range != trim.range { apply(range) }
+            if let preview = self.panel, let content = self.contentView {
+                trimPanel.orderReturningPreview(preview, thumbnail: content.thumbnailView)
+            }
         }
     }
 
     private func closeTrim() {
         guard let trimEditor else { return }
         self.trimEditor = nil
-        trimEditor.close()
-        panel?.contentView = nil
-        panel?.setFrame(trimEditor.compactFrame, display: false)
-        panel?.contentView = contentView
+        trimEditor.discard()
         isHovering = false
     }
 
@@ -376,7 +379,7 @@ final class PreviewToast {
     }
 
     private func editAppearance(_ request: AppearanceRequest) {
-        guard let panel, editor == nil, !isExporting, !hiddenForCapture else { return }
+        guard let panel, editor == nil, trimEditor == nil, !isExporting, !hiddenForCapture else { return }
         let anchor = editorAnchor
         preparation?.cancel()
         let draft = prepareAppearance(panel, request)
@@ -455,6 +458,8 @@ final class PreviewToast {
         hiddenForCapture = true
         preparation?.cancel()
         trimEditor?.pause()
+        trimEditor?.stopTransition()
+        trimEditor?.orderOut(nil)
         contentView?.cancelPendingTool()
         editor?.stopTransition()
         editor?.orderOut(nil)
@@ -465,7 +470,11 @@ final class PreviewToast {
     func restoreAfterCancellation() {
         guard hiddenForCapture else { return }
         hiddenForCapture = false
-        if let editor { editor.makeKeyAndOrderFront(nil) } else { panel?.orderFrontRegardless() }
+        if let activeEditor = editor as EditorPanel? ?? trimEditor {
+            activeEditor.makeKeyAndOrderFront(nil)
+        } else {
+            panel?.orderFrontRegardless()
+        }
         isHovering = false
         scheduleDismiss()
         schedulePreparation()

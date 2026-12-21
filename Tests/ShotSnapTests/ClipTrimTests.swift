@@ -8,7 +8,7 @@ final class ClipTrimTests: XCTestCase {
     func testExpandedFrameFitsSecondaryScreen() {
         let screen = CGRect(x: -1400, y: -80, width: 1280, height: 800)
         let toast = CGRect(x: -490, y: -50, width: 344, height: 308)
-        let frame = ClipTrimEditor.expandedFrame(from: toast, within: screen)
+        let frame = EditorAnchor.frame(size: CGSize(width: 600, height: 448), from: toast, within: screen)
         XCTAssertTrue(screen.contains(frame))
         XCTAssertEqual(frame.maxX, toast.maxX)
         XCTAssertEqual(frame.minY, toast.minY)
@@ -59,20 +59,24 @@ final class ClipTrimTests: XCTestCase {
                 XCTAssertGreaterThan(try XCTUnwrap(button.layer).borderWidth, 0, button.symbolName)
             }
             trimButton.performClick(nil)
-            let editor = try XCTUnwrap(panel.contentView as? ClipTrimEditor)
-            let view = try XCTUnwrap(editor.subviews.compactMap { $0 as? AVPlayerView }.first)
-            for _ in 0..<300 where view.isHidden && panel.contentView === editor {
+            let editor = try XCTUnwrap(app.windows.compactMap { $0 as? ClipTrimEditor }.first { $0.contentView != nil })
+            let view = try XCTUnwrap(editor.contentView?.subviews.compactMap { $0 as? AVPlayerView }.first)
+            let poster = try XCTUnwrap(editor.contentView?.subviews.compactMap { $0 as? NSImageView }.first)
+            XCTAssertNotNil(poster.image)
+            XCTAssertFalse(panel.isVisible)
+            for _ in 0..<300 where !poster.isHidden {
                 try await Task.sleep(for: .milliseconds(40))
             }
-            XCTAssertFalse(view.isHidden)
-            try await Task.sleep(for: .milliseconds(600))
-            func buttonsIn(_ parent: NSView) -> [NSButton] {
-                parent.subviews.compactMap { $0 as? NSButton } + parent.subviews.flatMap(buttonsIn)
-            }
-            let nativeButtons = buttonsIn(view)
-            let cancel = try XCTUnwrap(nativeButtons.first { $0.keyEquivalent == "\u{1B}" })
-            let apply = try XCTUnwrap(nativeButtons.first { $0.keyEquivalent == "\r" })
-            XCTAssertGreaterThan(panel.frame.width, initial.width)
+            XCTAssertTrue(view.isReadyForDisplay)
+            XCTAssertTrue(poster.isHidden)
+            try await Task.sleep(for: .milliseconds(550))
+            let cancel = try XCTUnwrap(editor.toolbar?.items.first { $0.itemIdentifier == .markupCancel })
+            let apply = try XCTUnwrap(editor.toolbar?.items.first { $0.itemIdentifier == .markupDone })
+            XCTAssertEqual(editor.toolbarStyle, .unified)
+            XCTAssertTrue(editor.isVisible)
+            XCTAssertGreaterThan(editor.frame.width, initial.width)
+            XCTAssertEqual(editor.frame.maxX, initial.maxX, accuracy: 1)
+            XCTAssertEqual(editor.frame.minY, initial.minY, accuracy: 1)
             let item = try XCTUnwrap(view.player?.currentItem)
             let url = try XCTUnwrap((item.asset as? AVURLAsset)?.url)
             XCTAssertNotEqual(url, clip.url)
@@ -84,17 +88,17 @@ final class ClipTrimTests: XCTestCase {
                 // Dispatch only to the synthetic panel, never to the system event stream.
                 for (type, x) in [(NSEvent.EventType.leftMouseDown, 143), (.leftMouseDragged, 200), (.leftMouseUp, 200)] {
                     let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 38),
-                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                        modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: editor.windowNumber,
                         context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-                    panel.sendEvent(event)
+                    editor.sendEvent(event)
                 }
                 try await Task.sleep(for: .milliseconds(500))
                 XCTAssertTrue(apply.isEnabled)
-                apply.performClick(nil)
+                XCTAssertTrue(app.sendAction(try XCTUnwrap(apply.action), to: apply.target, from: apply))
             } else {
-                cancel.performClick(nil)
+                XCTAssertTrue(app.sendAction(try XCTUnwrap(cancel.action), to: cancel.target, from: cancel))
             }
-            for _ in 0..<80 where panel.contentView === editor {
+            for _ in 0..<80 where !panel.isVisible || panel.ignoresMouseEvents {
                 try await Task.sleep(for: .milliseconds(40))
             }
             XCTAssertEqual(panel.frame, initial)
