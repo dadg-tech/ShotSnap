@@ -290,7 +290,9 @@ class WindowRGBWell: NSColorWell {
         let point = ColorPanelPosition.origin(size: panel.frame.size, owner: window.frame,
                                               anchor: anchor, visible: screen.visibleFrame)
         panel.setFrameOrigin(point)
-        panel.orderFrontRegardless()
+        // The compact well also activates for the swatch popover. Only AppKit
+        // should present the RGB panel when the user requests more colors.
+        if colorWellStyle != .minimal { panel.orderFrontRegardless() }
     }
 
     func disconnect() {
