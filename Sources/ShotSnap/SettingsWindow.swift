@@ -157,10 +157,9 @@ private struct SettingsSidebar: View {
 
     var body: some View {
         List(SettingsSection.allCases, id: \.self, selection: $model.section) { section in
-            Label(section.rawValue, systemImage: section.symbol).padding(.vertical, 4)
+            Label(section.rawValue, systemImage: section.symbol)
         }
         .listStyle(.sidebar)
-        .padding(.top, 8)
     }
 }
 
@@ -211,7 +210,6 @@ private struct SettingsDetail: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .controlSize(.regular)
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.objectWillChange.send()
         }

@@ -137,8 +137,10 @@ final class SettingsTests: XCTestCase {
         }
         for (name, title, width) in [("text.viewfinder", "OCR", 57.6), ("doc.on.clipboard", "Вставить", 134.0),
                                      ("slider.horizontal.3", "Оформление", 124.0)] {
-            let button = GlassButton(frame: CGRect(x: 0, y: 0, width: width, height: 26),
-                                     title: title, symbolName: name, fontSize: 11)
+            let height = NSButton(title: title, target: nil, action: nil).intrinsicContentSize.height
+            let button = GlassButton(frame: CGRect(x: 0, y: 0, width: width, height: height),
+                                     title: title, symbolName: name,
+                                     fontSize: title == "OCR" ? NSFont.smallSystemFontSize : NSFont.systemFontSize)
             button.layoutSubtreeIfNeeded()
             let icon = try XCTUnwrap(button.subviews.compactMap { $0 as? NSImageView }.first)
             let label = try XCTUnwrap(button.subviews.compactMap { $0 as? NSTextField }.first)
@@ -262,6 +264,10 @@ final class SettingsTests: XCTestCase {
         }
         func action(_ title: String) throws -> GlassButton {
             try XCTUnwrap(content.subviews.compactMap { $0 as? GlassButton }.first { $0.title == title && !$0.isHidden })
+        }
+        let nativeHeight = NSButton(title: "Копировать", target: nil, action: nil).intrinsicContentSize.height
+        for name in ["Копировать", "Вставить", "OCR", "Оформление"] {
+            XCTAssertEqual(try action(name).frame.height, nativeHeight, accuracy: 0.5)
         }
         XCTAssertTrue(try swatch(.apricot).accessibilityPerformPress())
         XCTAssertTrue(try swatch(.jade).accessibilityPerformPress())

@@ -401,10 +401,10 @@ struct AppearanceEditor: View {
                 ForEach(BackgroundTheme.presets, id: \.self) { swatch($0) }
             }
             HStack {
-                Button("Свой цвет RGB") { model.style.theme = .custom }.buttonStyle(.plain)
+                Button("Свой цвет RGB") { model.style.theme = .custom }
                 Spacer()
                 Text(String(format: "#%06X", model.style.customColor.hex)).monospaced().foregroundStyle(.secondary)
-                RGBWell(model: model).frame(width: 44, height: 24)
+                RGBWell(model: model).fixedSize()
             }
             Divider()
             Picker("Отступ", selection: $model.style.padding) {
@@ -465,7 +465,6 @@ struct AppearanceEditor: View {
             .frame(minWidth: 212)
             ScrollView { controls }.frame(width: 324)
         }
-        .controlSize(.regular)
         .padding(18)
         .background(Color(nsColor: .windowBackgroundColor))
     }

@@ -4,6 +4,17 @@ import Foundation
 import QuartzCore
 import UniformTypeIdentifiers
 
+/// Use the current AppKit button metrics for the compact panel's action rows.
+@MainActor
+private enum PreviewLayout {
+    static let buttonHeight = NSButton(title: "Копировать", target: nil, action: nil).intrinsicContentSize.height
+    static let actionsY: CGFloat = 14
+    static let toolsY = actionsY + buttonHeight + 6
+    static let appearanceY = toolsY + buttonHeight + 6
+    static let paletteY = appearanceY + buttonHeight + 6
+    static let thumbnailY = paletteY + 30 + 6
+}
+
 /// Native macOS-styled interactive floating preview pill (Control Center / HUD glass aesthetic).
 /// Supports hover-to-pause, click-to-open-in-Preview, drag-to-share, live gradient theme swatches,
 /// Clean/Raw toggle, OCR, Pin, Edit, Finder, Copy, and Send.
@@ -102,7 +113,7 @@ final class PreviewToast {
             return
         }
         let panelW: CGFloat = 344
-        let panelH: CGFloat = 316
+        let panelH = PreviewLayout.thumbnailY + 168
         let margin: CGFloat = 18
         let targetFrame = NSRect(
             x: screen.visibleFrame.maxX - panelW - margin,
@@ -371,6 +382,7 @@ final class ThemeSwatchButton: NSView {
         dotLayer.backgroundColor = NSColor.darkGray.cgColor
         dotLayer.contents = image
         dotLayer.contentsGravity = .resizeAspectFill
+        dotLayer.minificationFilter = .trilinear
         dotLayer.masksToBounds = true
         CATransaction.commit()
     }
@@ -434,6 +446,13 @@ final class ThemeSwatchButton: NSView {
 }
 
 private final class PassiveImageView: NSImageView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current?.imageInterpolation = .high
+        super.draw(dirtyRect)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
@@ -471,8 +490,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let pinButton: GlassButton
     private let editButton: GlassButton
     private let liveButton: GlassButton
-    private let trimButton = GlassButton(frame: NSRect(x: 0, y: 0, width: 100, height: 26),
-                                        title: "Обрезать", symbolName: "timeline.selection", fontSize: 11)
+    private let trimButton = GlassButton(frame: .zero, title: "Обрезать", symbolName: "timeline.selection",
+                                         fontSize: NSFont.smallSystemFontSize)
     private var trimEditor: ClipTrimEditor?
     private var clipTrim: PreviewToast.Trim?
     private(set) var clipURL: URL?
@@ -481,8 +500,10 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let revealButton: GlassButton
     private let copyButton: GlassButton
     private let sendButton: GlassButton
-    private let appearanceButton = GlassButton(frame: NSRect(x: 14, y: 82, width: 124, height: 24),
-                                               title: "Оформление", symbolName: "slider.horizontal.3", fontSize: 11)
+    private let appearanceButton = GlassButton(
+        frame: NSRect(x: 14, y: PreviewLayout.appearanceY, width: 124, height: PreviewLayout.buttonHeight),
+        title: "Оформление", symbolName: "slider.horizontal.3", fontSize: NSFont.systemFontSize
+    )
     private var swatchButtons: [ThemeSwatchButton] = []
     private var wallpapers: WallpaperPreviews?
     private var wallpaperTask: Task<Void, Never>?
@@ -557,50 +578,18 @@ private final class ToastContentView: NSView, NSDraggingSource {
             cornerRadius: 11
         )
 
-        let toolsY: CGFloat = 50
-        let toolH: CGFloat = 26
-        let cleanW: CGFloat = 80
-        let ocrW: CGFloat = 88
-        let smallW: CGFloat = (w - inset * 2 - gap * 3 - cleanW - ocrW) / 2
+        // layoutTools assigns the frames for the current photo or clip.
+        let toolFont = NSFont.smallSystemFontSize
+        self.cleanButton = GlassButton(frame: .zero, symbolName: "scissors",
+                                       style: cleanEnabled ? .activeTint(.systemTeal) : .secondary, fontSize: toolFont)
+        self.ocrButton = GlassButton(frame: .zero, title: "OCR", symbolName: "text.viewfinder", fontSize: toolFont)
+        self.pinButton = GlassButton(frame: .zero, symbolName: "pin", fontSize: toolFont)
+        self.editButton = GlassButton(frame: .zero, symbolName: "pencil", fontSize: toolFont)
+        self.liveButton = GlassButton(frame: .zero, symbolName: "record.circle",
+                                      style: .activeTint(.systemRed), fontSize: toolFont)
 
-        self.cleanButton = GlassButton(
-            frame: NSRect(x: inset, y: toolsY, width: cleanW, height: toolH),
-            title: "",
-            symbolName: "scissors",
-            style: cleanEnabled ? .activeTint(.systemTeal) : .secondary,
-            fontSize: 11,
-            cornerRadius: 8
-        )
-        self.ocrButton = GlassButton(
-            frame: NSRect(x: inset + cleanW + gap, y: toolsY, width: ocrW, height: toolH),
-            title: "OCR",
-            symbolName: "text.viewfinder",
-            style: .secondary,
-            fontSize: 11,
-            cornerRadius: 8
-        )
-        self.pinButton = GlassButton(
-            frame: NSRect(x: inset + cleanW + ocrW + gap * 2, y: toolsY, width: smallW, height: toolH),
-            title: "",
-            symbolName: "pin",
-            style: .secondary,
-            fontSize: 11,
-            cornerRadius: 8
-        )
-        self.editButton = GlassButton(
-            frame: NSRect(x: inset + cleanW + ocrW + smallW + gap * 3, y: toolsY, width: smallW, height: toolH),
-            title: "",
-            symbolName: "pencil",
-            style: .secondary,
-            fontSize: 11,
-            cornerRadius: 8
-        )
-
-        self.liveButton = GlassButton(frame: NSRect(x: 0, y: 0, width: 58, height: 26), symbolName: "record.circle",
-                                     style: .activeTint(.systemRed), fontSize: 11, cornerRadius: 8)
-
-        let actionY: CGFloat = 14
-        let actionH: CGFloat = 30
+        let actionY = PreviewLayout.actionsY
+        let actionH = PreviewLayout.buttonHeight
         let revealW: CGFloat = 34
         let copyW = (w - inset * 2 - revealW - 2 * gap) / 2
         let sendX = inset + revealW + gap + copyW + gap
@@ -617,7 +606,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
             title: "Копировать",
             symbolName: "doc.on.doc",
             style: .secondary,
-            fontSize: 11.5,
+            fontSize: NSFont.systemFontSize,
             cornerRadius: 9
         )
         self.sendButton = GlassButton(
@@ -625,7 +614,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
             title: sendLabel,
             symbolName: "doc.on.clipboard",
             style: .primary,
-            fontSize: 11.5,
+            fontSize: NSFont.systemFontSize,
             cornerRadius: 9
         )
 
@@ -688,7 +677,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         // Thumbnail preview well
         let thumbTop = h - 38
-        let thumbBottom: CGFloat = 148
+        let thumbBottom = PreviewLayout.thumbnailY
         thumbContainer.frame = NSRect(x: inset, y: thumbBottom, width: w - inset * 2, height: thumbTop - thumbBottom)
         thumbContainer.wantsLayer = true
         thumbContainer.layer?.cornerRadius = 10
@@ -835,7 +824,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         let step = (bounds.width - 28 - 30) / CGFloat(themes.count - 1)
         for (index, theme) in themes.enumerated() {
             let button = ThemeSwatchButton(
-                frame: NSRect(x: 14 + (CGFloat(index) * step).rounded(), y: 112, width: 30, height: 30),
+                frame: NSRect(x: 14 + (CGFloat(index) * step).rounded(), y: PreviewLayout.paletteY, width: 30, height: 30),
                 theme: theme, selected: theme == currentTheme, customColor: style.customColor
             )
             if theme.usesWallpaper, let wallpapers { button.setWallpaper(wallpapers[theme]) }
@@ -958,7 +947,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     private func beginTrim() {
         guard let clipTrim, trimEditor == nil, !isExporting else { return }
-        let editor = ClipTrimEditor(frame: CGRect(x: 14, y: 50, width: bounds.width - 28, height: 78), trim: clipTrim)
+        let editor = ClipTrimEditor(frame: CGRect(x: 14, y: PreviewLayout.toolsY, width: bounds.width - 28, height: 78), trim: clipTrim)
         editor.onFinish = { [weak self] range in
             guard let self else { return }
             self.trimEditor?.removeFromSuperview()
@@ -980,9 +969,9 @@ private final class ToastContentView: NSView, NSDraggingSource {
         appearanceButton.isHidden = trimming || readOnlyClip
         dimensionLabel.isHidden = trimming
         let dimensionX: CGFloat = readOnlyClip ? 14 : appearanceButton.frame.maxX + 6
-        dimensionLabel.frame = CGRect(x: dimensionX, y: readOnlyClip ? 52 : 87,
+        dimensionLabel.frame = CGRect(x: dimensionX, y: readOnlyClip ? PreviewLayout.toolsY : appearanceButton.frame.midY - 7,
                                       width: bounds.width - 14 - dimensionX, height: 14)
-        let thumbBottom: CGFloat = trimming ? 134 : (readOnlyClip ? 72 : 148)
+        let thumbBottom = trimming ? PreviewLayout.toolsY + 84 : (readOnlyClip ? PreviewLayout.toolsY + 22 : PreviewLayout.thumbnailY)
         thumbContainer.frame = CGRect(x: 14, y: thumbBottom, width: bounds.width - 28,
                                       height: bounds.height - 38 - thumbBottom)
         thumbView.frame = thumbContainer.bounds.insetBy(dx: 4, dy: 4)
@@ -1001,7 +990,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
         let width = (bounds.width - 28 - CGFloat(visibleCount - 1) * 7) / CGFloat(visibleCount)
         for (index, button) in buttons.enumerated() {
             button.isHidden = false
-            button.frame = CGRect(x: 14 + CGFloat(index) * (width + 7), y: 50, width: width, height: 26)
+            button.frame = CGRect(x: 14 + CGFloat(index) * (width + 7), y: PreviewLayout.toolsY,
+                                  width: width, height: PreviewLayout.buttonHeight)
         }
     }
 
@@ -1154,16 +1144,15 @@ private final class ClipTrimEditor: NSView {
             addSubview(slider)
         }
         let reset = NSButton(title: "Сброс", target: self, action: #selector(resetRange))
-        reset.frame = CGRect(x: 0, y: 0, width: 66, height: 24)
         let cancel = NSButton(title: "Отмена", target: self, action: #selector(cancelTrim))
-        cancel.frame = CGRect(x: bounds.width - 154, y: 0, width: 73, height: 24)
         let apply = NSButton(title: "Готово", target: self, action: #selector(applyTrim))
-        apply.frame = CGRect(x: bounds.width - 75, y: 0, width: 75, height: 24)
         for button in [reset, cancel, apply] {
             button.bezelStyle = .rounded
-            button.controlSize = .small
+            button.sizeToFit()
             addSubview(button)
         }
+        apply.setFrameOrigin(CGPoint(x: bounds.width - apply.frame.width, y: 0))
+        cancel.setFrameOrigin(CGPoint(x: apply.frame.minX - cancel.frame.width - 8, y: 0))
         updateLabels()
     }
 
