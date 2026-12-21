@@ -90,6 +90,8 @@ Click one of ten swatches in the floating panel to apply its background immediat
 | **`Space` / `Esc`** | Toggle region ↔ window snap / Cancel |
 | **Click / drag thumbnail** | Open in **Preview.app** / Drag PNG directly into chat |
 | **Hover pill** | Pause the timer and open **Оформление** for local changes |
+| **⌘Z / ⇧⌘Z** | Undo / redo while the markup editor has focus |
+| **Fn + Control + C** | Center Settings or the markup editor on its current display |
 | **OCR / Pin / Pencil / Folder** | Copy EN/RU text / Float on top / Pixelate & arrows / Reveal file |
 
 Use **Восстановить по умолчанию** in **Сочетания клавиш** to restore both capture shortcuts, including after disabling them.

@@ -146,7 +146,12 @@ final class SettingsWindow: NSWindow {
         setFrameAutosaveName("ShotSnapSettings")
     }
 
+    override func sendEvent(_ event: NSEvent) {
+        if !handleCenterShortcut(event) { super.sendEvent(event) }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if handleCenterShortcut(event) { return true }
         if event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command {
             switch event.keyCode {
             case UInt16(kVK_ANSI_W): performClose(nil); return true
@@ -388,6 +393,11 @@ private struct SettingsDetail: View {
             if config.hotkeyPreset == .cmdShift4 {
                 Text(localized("Это сочетание используется для системных снимков macOS.", "macOS uses this shortcut for screenshots.")).foregroundStyle(.secondary)
             }
+        }
+        Section(localized("Окна", "Windows")) {
+            LabeledContent(localized("По центру экрана", "Center Window"), value: "fn ⌃C")
+            LabeledContent(localized("Отменить в редакторе", "Undo in Editor"), value: "⌘Z")
+            LabeledContent(localized("Повторить в редакторе", "Redo in Editor"), value: "⇧⌘Z")
         }
         Section {
             Button(localized("Восстановить по умолчанию", "Restore Defaults")) { model.resetShortcuts() }

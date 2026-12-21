@@ -195,6 +195,70 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testFocusedWindowShortcuts() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let editor = QuickEditorController()
+        let image = try XCTUnwrap(AppearanceSource.sample.prepare(ConfigStore().snapshot())).image
+        editor.open(image: image, onDone: { _ in }, onCancel: {})
+        let panel = try XCTUnwrap(app.windows.first { $0.delegate === editor })
+        defer { panel.close() }
+        func key(_ window: NSWindow, _ code: Int, _ text: String, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, characters: text, charactersIgnoringModifiers: text,
+                isARepeat: false, keyCode: UInt16(code)))
+        }
+        func verifyCenter(_ window: NSWindow) throws {
+            let screen = try XCTUnwrap(window.screen)
+            let size = window.frame.size
+            window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 8, y: screen.visibleFrame.minY + 8))
+            let before = window.frame
+            XCTAssertFalse(window.handleCenterShortcut(try key(window, kVK_ANSI_C, "c", .control)))
+            XCTAssertEqual(window.frame, before)
+            window.sendEvent(try key(window, kVK_ANSI_C, "с", [.control, .function]))
+            XCTAssertEqual(window.frame.midX, screen.visibleFrame.midX, accuracy: 1)
+            XCTAssertEqual(window.frame.midY, screen.visibleFrame.midY, accuracy: 1)
+            XCTAssertEqual(window.frame.size, size)
+        }
+        for _ in 0..<50 where !panel.isKeyWindow { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(panel.isKeyWindow)
+        try verifyCenter(panel)
+        let root = try XCTUnwrap(panel.contentView)
+        root.layoutSubtreeIfNeeded()
+        func find(_ view: NSView, _ symbol: String) -> GlassButton? {
+            if let button = view as? GlassButton, button.symbolName == symbol { return button }
+            for child in view.subviews {
+                if let button = find(child, symbol) { return button }
+            }
+            return nil
+        }
+        let undo = try XCTUnwrap(find(root, "arrow.uturn.backward"))
+        let redo = try XCTUnwrap(find(root, "arrow.uturn.forward"))
+        let start = CGPoint(x: root.bounds.midX - 30, y: root.bounds.midY - 32)
+        let end = CGPoint(x: start.x + 60, y: start.y + 45)
+        for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+            panel.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+        XCTAssertTrue(undo.isEnabled)
+        for character in ["z", "я"] {
+            panel.sendEvent(try key(panel, kVK_ANSI_Z, character, .command))
+            XCTAssertFalse(undo.isEnabled)
+            XCTAssertTrue(redo.isEnabled)
+            XCTAssertTrue(panel.performKeyEquivalent(with: try key(panel, kVK_ANSI_Z, character, [.command, .shift])))
+            XCTAssertTrue(undo.isEnabled)
+            XCTAssertFalse(redo.isEnabled)
+        }
+        panel.orderOut(nil)
+        XCTAssertFalse(panel.isKeyWindow)
+        XCTAssertFalse(panel.handleCenterShortcut(try key(panel, kVK_ANSI_C, "c", [.control, .function])))
+        XCTAssertFalse(panel.performKeyEquivalent(with: try key(panel, kVK_ANSI_Z, "z", .command)))
+        XCTAssertTrue(undo.isEnabled)
+    }
+
+    @MainActor
     func testSettingsUsesSidebarAndBothEditorsFit() async throws {
         _ = NSApplication.shared
         let suite = "ShotSnapTests-\(UUID().uuidString)"

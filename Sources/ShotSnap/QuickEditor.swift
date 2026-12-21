@@ -1,4 +1,5 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
 
 enum AnnotationTool: Sendable {
@@ -287,11 +288,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
             height: min(maxHeight, max(240, ceil(imageHeight * scale) + chromeHeight))
         )
 
-        let root = EditorKeyRootView(frame: NSRect(origin: .zero, size: contentSize))
-        root.onUndo = { [weak self] in self?.session?.canvas.undo() }
-        root.onRedo = { [weak self] in self?.session?.canvas.redo() }
-        root.onCancel = { [weak self] in self?.cancelEditing() }
-        root.onDone = { [weak self] in self?.finishEditing() }
+        let root = NSView(frame: NSRect(origin: .zero, size: contentSize))
         root.wantsLayer = true
         root.layer?.cornerRadius = 16
         root.layer?.cornerCurve = .continuous
@@ -371,6 +368,10 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
 
         let panel = EditorKeyPanel(contentRect: CGRect(origin: .zero, size: contentSize), styleMask: style,
                                    backing: .buffered, defer: false)
+        panel.onUndo = { [weak self] in self?.session?.canvas.undo() }
+        panel.onRedo = { [weak self] in self?.session?.canvas.redo() }
+        panel.onCancel = { [weak self] in self?.cancelEditing() }
+        panel.onDone = { [weak self] in self?.finishEditing() }
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -468,37 +469,38 @@ final class QuickEditorController: NSObject, NSWindowDelegate {
 private final class EditorKeyPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
-}
 
-private final class EditorKeyRootView: NSView {
     var onUndo: (() -> Void)?
     var onRedo: (() -> Void)?
     var onCancel: (() -> Void)?
     var onDone: (() -> Void)?
 
+    // A nonactivating panel can receive key-down events directly, without
+    // AppKit first searching the app menu for a matching key equivalent.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if event.charactersIgnoringModifiers?.lowercased() == "z" {
-            if flags == .command {
-                onUndo?()
-                return true
-            }
-            if flags == [.command, .shift] {
-                onRedo?()
-                return true
-            }
+        handleShortcut(event) || super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if !handleShortcut(event) { super.sendEvent(event) }
+    }
+
+    private func handleShortcut(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, isKeyWindow else { return false }
+        if handleCenterShortcut(event) { return true }
+        let flags = event.modifierFlags.intersection([.command, .shift, .option, .control, .function])
+        // The Z key produces Я on a Russian keyboard.
+        if event.keyCode == kVK_ANSI_Z || event.charactersIgnoringModifiers?.lowercased() == "z" {
+            if flags == .command { onUndo?(); return true }
+            if flags == [.command, .shift] { onRedo?(); return true }
         }
-        if flags.isEmpty {
-            if event.keyCode == 53 { // Esc
-                onCancel?()
-                return true
-            }
-            if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
-                onDone?()
-                return true
-            }
+        guard flags.isEmpty else { return false }
+        switch Int(event.keyCode) {
+        case kVK_Escape: onCancel?()
+        case kVK_Return, kVK_ANSI_KeypadEnter: onDone?()
+        default: return false
         }
-        return super.performKeyEquivalent(with: event)
+        return true
     }
 }
 
