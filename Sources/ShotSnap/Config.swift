@@ -9,19 +9,29 @@ enum BackgroundTheme: String, CaseIterable, Sendable {
     case sunset
     case aurora
     case light
+    case iris, apricot, jade
+    case blackCherry = "black-cherry"
+    case custom
     case wallpaper
     case blurredWallpaper = "wallpaper-blur"
 
+    static let presets = allCases.filter { $0 != .custom }
+
     var title: String {
         switch self {
-        case .clean: return "Clean (Shadow Only)"
+        case .clean: return "Прозрачный"
         case .graphite: return "Graphite"
         case .ocean: return "Ocean"
         case .sunset: return "Sunset"
         case .aurora: return "Aurora"
         case .light: return "Minimal Light"
-        case .wallpaper: return "Wallpaper"
-        case .blurredWallpaper: return "Wallpaper (Blurred)"
+        case .iris: return "Iris"
+        case .apricot: return "Apricot"
+        case .jade: return "Jade"
+        case .blackCherry: return "Black Cherry"
+        case .custom: return "Свой цвет"
+        case .wallpaper: return "Обои"
+        case .blurredWallpaper: return "Обои с размытием"
         }
     }
 
@@ -30,7 +40,11 @@ enum BackgroundTheme: String, CaseIterable, Sendable {
 
     var gradientColors: (start: (CGFloat, CGFloat, CGFloat), end: (CGFloat, CGFloat, CGFloat)) {
         switch self {
-        case .clean:
+        case .iris: return (RGB(0xB9D9FF).components, RGB(0x9674F5).components)
+        case .apricot: return (RGB(0xFFE7AE).components, RGB(0xFF9479).components)
+        case .jade: return (RGB(0xBCEAC4).components, RGB(0x218780).components)
+        case .blackCherry: return (RGB(0xA94877).components, RGB(0x251536).components)
+        case .custom, .clean:
             return ((0, 0, 0), (0, 0, 0))
         case .graphite, .wallpaper, .blurredWallpaper:
             return ((0.13, 0.14, 0.17), (0.05, 0.06, 0.08))
@@ -47,8 +61,8 @@ enum BackgroundTheme: String, CaseIterable, Sendable {
 
     var borderIsLight: Bool {
         switch self {
-        case .clean, .light: return false
-        case .graphite, .ocean, .sunset, .aurora, .wallpaper, .blurredWallpaper: return true
+        case .clean, .light, .iris, .apricot, .jade, .custom: return false
+        case .graphite, .ocean, .sunset, .aurora, .blackCherry, .wallpaper, .blurredWallpaper: return true
         }
     }
 }
@@ -176,6 +190,25 @@ enum HotkeyPreset: String, CaseIterable, Sendable {
     }
 }
 
+struct RGB: Sendable, Equatable {
+    let hex: Int
+    init(_ hex: Int) { self.hex = hex & 0xFFFFFF }
+
+    var components: (CGFloat, CGFloat, CGFloat) {
+        (CGFloat(hex >> 16) / 255, CGFloat((hex >> 8) & 255) / 255, CGFloat(hex & 255) / 255)
+    }
+}
+
+enum ShotAlignment: Int, CaseIterable, Sendable {
+    case topLeft, top, topRight, left, center, right, bottomLeft, bottom, bottomRight
+
+    // Buttons are ordered top down. Quartz bitmap coordinates start at the bottom.
+    func origin(freeWidth: CGFloat, freeHeight: CGFloat) -> CGPoint {
+        CGPoint(x: floor(freeWidth * CGFloat(rawValue % 3) / 2),
+                y: floor(freeHeight * CGFloat(2 - rawValue / 3) / 2))
+    }
+}
+
 struct StyleConfig: Sendable {
     var theme: BackgroundTheme
     var wallpaper: DesktopWallpaper?
@@ -184,7 +217,20 @@ struct StyleConfig: Sendable {
     var exportFormat: ExportFormat = .png
     var clipFormat: ClipFormat = .gif
     var cornerRadius: CGFloat
-    var outerRadius: CGFloat
+    var alignment: ShotAlignment = .center
+    var customColor = RGB(0x9674F5)
+    var shadowPercent: Int?
+    var autoCopy = true
+
+    var shadowOpacity: CGFloat {
+        if let shadowPercent { return CGFloat(shadowPercent) / 100 }
+        return theme.isTransparent ? 0.36 : 0.42
+    }
+
+    var needsPersistentPreview: Bool {
+        !showPreview && !autoCopy && !saveToDisk && !autoPaste
+    }
+
     var includeCursor: Bool
     var autoPaste: Bool
     var showPreview: Bool
@@ -202,7 +248,10 @@ struct StyleConfig: Sendable {
         style.padding = photo.padding
         style.aspectRatio = photo.aspectRatio
         style.cornerRadius = photo.cornerRadius
-        style.outerRadius = photo.outerRadius
+        style.alignment = photo.alignment
+        style.customColor = photo.customColor
+        style.shadowPercent = photo.shadowPercent
+        style.wallpaper = photo.wallpaper
         style.autoTrimMargins = photo.autoTrimMargins
         style.stripPostUI = photo.stripPostUI
         return style
@@ -222,6 +271,11 @@ final class ConfigStore {
 
     private enum Key {
         static let theme = "shotsnap.theme"
+        static let alignment = "shotsnap.alignment"
+        static let customColor = "shotsnap.customColor"
+        static let shadowPercent = "shotsnap.shadowPercent"
+        static let autoCopy = "shotsnap.autoCopy"
+        static let keyTitle = "shotsnap.keyTitle"
         static let padding = "shotsnap.padding"
         static let aspectRatio = "shotsnap.aspectRatio"
         static let clipFormat = "shotsnap.clipFormat"
@@ -290,6 +344,32 @@ final class ConfigStore {
     var includeCursor: Bool {
         get { defaults.bool(forKey: Key.includeCursor) }
         set { defaults.set(newValue, forKey: Key.includeCursor) }
+    }
+
+    var autoCopy: Bool {
+        get { defaults.object(forKey: Key.autoCopy) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Key.autoCopy) }
+    }
+
+    func applyAppearance(_ style: StyleConfig) {
+        theme = style.theme
+        padding = style.padding
+        aspectRatio = style.aspectRatio
+        cornerRadius = style.cornerRadius
+        defaults.set(style.customColor.hex, forKey: Key.customColor)
+        defaults.set(style.alignment.rawValue, forKey: Key.alignment)
+        defaults.set(style.shadowPercent, forKey: Key.shadowPercent)
+    }
+
+    var customKeyTitle: String {
+        get { defaults.string(forKey: Key.keyTitle) ?? "" }
+        set { defaults.set(newValue, forKey: Key.keyTitle) }
+    }
+
+    func resetShortcuts() {
+        for key in [Key.hotkeyPreset, Key.customKeyCode, Key.customModifiers, Key.keyTitle] {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     var autoPaste: Bool {
@@ -439,7 +519,10 @@ final class ConfigStore {
             exportFormat: exportFormat,
             clipFormat: clipFormat,
             cornerRadius: cornerRadius,
-            outerRadius: 16,
+            alignment: ShotAlignment(rawValue: defaults.object(forKey: Key.alignment) as? Int ?? -1) ?? .center,
+            customColor: RGB(defaults.object(forKey: Key.customColor) as? Int ?? 0x9674F5),
+            shadowPercent: (defaults.object(forKey: Key.shadowPercent) as? Int).map { min(100, max(0, $0)) },
+            autoCopy: autoCopy,
             includeCursor: includeCursor,
             autoPaste: autoPaste,
             showPreview: showPreview,

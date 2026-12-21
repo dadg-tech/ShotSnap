@@ -179,9 +179,9 @@ final class CoreTests: XCTestCase {
         let context = try makeContext(width: decoded.width, height: decoded.height)
         context.draw(decoded, in: CGRect(x: 0, y: 0, width: decoded.width, height: decoded.height))
         let data = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt8.self))
-        // Count rows at x=60 with dark luminance (< 200). Must be exactly 1 crisp row.
+        // Inspect only the content. The extra aspect-ratio margin now contains a shadow.
         var darkRows = 0
-        for y in 0..<decoded.height {
+        for y in 16..<104 {
             if data[y * context.bytesPerRow + 60 * 4] < 200 {
                 darkRows += 1
             }
@@ -286,6 +286,7 @@ final class CoreTests: XCTestCase {
             var config = styleConfig
             config.clipFormat = format
             config.theme = .clean
+            config.padding = .balanced
             let compositor = try XCTUnwrap(ClipFrameCompositor(firstFrame: frame, scaleFactor: 1, config: config))
             let styled = try XCTUnwrap(compositor.renderFrame(frame))
             XCTAssertEqual(styled.width, maxWidth)
@@ -1185,9 +1186,65 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(store.autoTrimMargins)
     }
 
+    func testAlignmentRedistributesSpaceWithoutChangingCanvas() throws {
+        let image = try makeImage(width: 60, height: 40)
+        var config = styleConfig
+        config.theme = .clean
+        config.padding = .compact
+        config.shadowPercent = 0
+        for ratio in [AspectRatioPreset.auto, .square] {
+            config.aspectRatio = ratio
+            for alignment in ShotAlignment.allCases {
+                config.alignment = alignment
+                let output = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: config))
+                XCTAssertEqual(output.width, 108)
+                XCTAssertEqual(output.height, ratio == .auto ? 88 : 108)
+                let x = alignment.rawValue % 3 * 24
+                let y = alignment.rawValue / 3 * (ratio == .auto ? 24 : 34)
+                let sample = CGRect(x: x + 3, y: y + 3, width: 1, height: 1)
+                XCTAssertEqual(try pixels(in: sample, of: output)[3], 255)
+                if x > 0 { XCTAssertEqual(try pixels(in: sample.offsetBy(dx: -5, dy: 0), of: output)[3], 0) }
+                if y > 0 { XCTAssertEqual(try pixels(in: sample.offsetBy(dx: 0, dy: -5), of: output)[3], 0) }
+            }
+        }
+    }
+
+    func testShadowAndRoundingDoNotEnlargeOrRoundBackground() throws {
+        let image = try makeImage(width: 100, height: 80)
+        var config = styleConfig
+        config.theme = .custom
+        config.customColor = RGB(0x123456)
+        config.cornerRadius = 12
+        let corner = CGRect(x: 0, y: 0, width: 1, height: 1)
+        for strength in [0, 100] {
+            config.shadowPercent = strength
+            let output = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 2, config: config))
+            XCTAssertEqual(output.width, 100)
+            XCTAssertEqual(output.height, 80)
+            XCTAssertEqual(try pixels(in: corner, of: output), Data([0x12, 0x34, 0x56, 255]))
+        }
+        config.theme = .clean
+        config.padding = .compact
+        let shadow = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: config))
+        config.shadowPercent = 0
+        let clear = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: config))
+        let edge = corner.offsetBy(dx: 72, dy: 110)
+        XCTAssertGreaterThan(try pixels(in: edge, of: shadow)[3], 0)
+        XCTAssertEqual(try pixels(in: edge, of: clear)[3], 0)
+    }
+
+    func testPaletteUsesReferenceColors() {
+        XCTAssertEqual(BackgroundTheme.presets.count, 12)
+        for (theme, start, end) in [(BackgroundTheme.iris, 0xB9D9FF, 0x9674F5), (.apricot, 0xFFE7AE, 0xFF9479),
+                                    (.jade, 0xBCEAC4, 0x218780), (.blackCherry, 0xA94877, 0x251536)] {
+            XCTAssertTrue(theme.gradientColors.start == RGB(start).components)
+            XCTAssertTrue(theme.gradientColors.end == RGB(end).components)
+        }
+    }
+
     private var styleConfig: StyleConfig {
         StyleConfig(
-            theme: .light, padding: .none, aspectRatio: .auto, cornerRadius: 0, outerRadius: 0,
+            theme: .light, padding: .none, aspectRatio: .auto, cornerRadius: 0,
             includeCursor: false, autoPaste: false, showPreview: false, interceptShortcut: false,
             autoTrimMargins: false, stripPostUI: false, pasteTargetBundleID: "", pasteTargetName: ""
         )

@@ -40,11 +40,11 @@ enum ImageStyler {
         return blurContext.createCGImage(output, from: input.extent)
     }
 
-    static func styleAndEncode(
+    static func render(
         image: CGImage,
         scaleFactor: CGFloat,
         config: StyleConfig
-    ) -> StyledResult? {
+    ) -> CGImage? {
         autoreleasepool {
             let scale = max(1.0, scaleFactor)
             var workingImage = config.autoTrimMargins
@@ -57,10 +57,10 @@ enum ImageStyler {
             let imgH = CGFloat(workingImage.height)
             if imgW < 1 || imgH < 1 { return nil }
 
-            let (pad, size) = framing(imageWidth: imgW, imageHeight: imgH, scale: scale, config: config)
+            let size = framing(imageWidth: imgW, imageHeight: imgH, scale: scale, config: config)
             let outW = Int(size.width)
             let outH = Int(size.height)
-            let innerOrigin = CGPoint(x: floor((size.width - imgW) * 0.5), y: floor((size.height - imgH) * 0.5))
+            let innerOrigin = config.alignment.origin(freeWidth: size.width - imgW, freeHeight: size.height - imgH)
             let bytesPerRow = outW * 4
             let isJPEG = config.exportFormat == .jpeg
             let alphaInfo: CGImageAlphaInfo = isJPEG ? .noneSkipLast : .premultipliedLast
@@ -93,11 +93,21 @@ enum ImageStyler {
 
             let innerR = min(config.cornerRadius * scale, min(imgW, imgH) * 0.25)
             drawBackdrop(ctx, fullRect: fullRect, innerRect: innerRect, innerR: innerR,
-                         pad: pad, scale: scale, config: config, opaque: isJPEG)
+                         scale: scale, config: config, opaque: isJPEG)
             drawContent(ctx, image: workingImage, innerRect: innerRect, innerR: innerR,
                         lineWidth: max(1, 0.5 * scale), theme: config.theme, interpolation: .none)
 
-            guard let outputCGImage = ctx.makeImage() else { return nil }
+            return ctx.makeImage()
+        }
+    }
+
+    static func styleAndEncode(image: CGImage, scaleFactor: CGFloat, config: StyleConfig) -> StyledResult? {
+        autoreleasepool {
+            let scale = max(1, scaleFactor)
+            guard let outputCGImage = render(image: image, scaleFactor: scale, config: config) else { return nil }
+            let outW = outputCGImage.width
+            let outH = outputCGImage.height
+            let isJPEG = config.exportFormat == .jpeg
 
             // 5. Encode straight into a single dynamically growing NSMutableData via ImageIO.
             // Pre-allocates capacity without imposing CFDataCreateMutable's hard cap.
@@ -131,18 +141,8 @@ enum ImageStyler {
 
     fileprivate static func framing(
         imageWidth imgW: CGFloat, imageHeight imgH: CGFloat, scale: CGFloat, config: StyleConfig
-    ) -> (padding: CGFloat, size: CGSize) {
-        let shadowBlur: CGFloat = 28.0 * scale
-
-        let pad: CGFloat
-        if config.theme.isTransparent {
-            // Leave just enough transparent room so the drop shadow never clips.
-            let minShadowPad = ceil(shadowBlur * 1.6)
-            pad = max(minShadowPad, ceil(CGFloat(config.padding.rawValue) * scale))
-        } else {
-            pad = ceil(CGFloat(config.padding.rawValue) * scale)
-        }
-
+    ) -> CGSize {
+        let pad = ceil(CGFloat(config.padding.rawValue) * scale)
         let minOutW = imgW + pad * 2
         let minOutH = imgH + pad * 2
         var width = minOutW
@@ -151,38 +151,25 @@ enum ImageStyler {
             width = max(width, height * ratio)
             height = max(height, minOutW / ratio)
         }
-        return (pad, CGSize(width: ceil(width), height: ceil(height)))
+        return CGSize(width: ceil(width), height: ceil(height))
     }
 
     fileprivate static func drawBackdrop(
         _ ctx: CGContext, fullRect: CGRect, innerRect: CGRect, innerR: CGFloat,
-        pad: CGFloat, scale: CGFloat, config: StyleConfig, opaque: Bool
+        scale: CGFloat, config: StyleConfig, opaque: Bool
     ) {
         let shadowBlur = 28.0 * scale
         let shadowOffsetY = -12.0 * scale
-        let outerR = min(config.outerRadius * scale, min(fullRect.width, fullRect.height) * 0.25)
-        let roundBackground = pad > 0 && outerR > 0
-        if opaque && (config.theme.isTransparent || roundBackground) {
-            if config.theme.borderIsLight {
-                ctx.setFillColor(red: 20.0 / 255, green: 22.0 / 255, blue: 26.0 / 255, alpha: 1)
-            } else {
-                ctx.setFillColor(gray: 1, alpha: 1)
-            }
+        if opaque && config.theme.isTransparent {
+            ctx.setFillColor(gray: 1, alpha: 1)
             ctx.fill(fullRect)
         }
 
-        // 1. Optional background (clipped to subtle outer rounded rect).
-        if !config.theme.isTransparent {
-            if roundBackground {
-                let outerPath = CGPath(
-                    roundedRect: fullRect,
-                    cornerWidth: outerR,
-                    cornerHeight: outerR,
-                    transform: nil
-                )
-                ctx.addPath(outerPath)
-                ctx.clip()
-            }
+        if config.theme == .custom {
+            let rgb = config.customColor.components
+            ctx.setFillColor(CGColor(colorSpace: srgbSpace, components: [rgb.0, rgb.1, rgb.2, 1])!)
+            ctx.fill(fullRect)
+        } else if !config.theme.isTransparent {
             if let background = wallpaper(config, canvas: fullRect) {
                 let width = CGFloat(background.width)
                 let height = CGFloat(background.height)
@@ -215,7 +202,6 @@ enum ImageStyler {
                     )
                 }
             }
-            ctx.resetClip()
         }
 
         let innerPath = CGPath(
@@ -226,9 +212,9 @@ enum ImageStyler {
         )
 
         // 2. Single-pass drop shadow behind the rounded image (only when there is margin).
-        if pad > 4 {
+        if config.shadowOpacity > 0 && innerRect != fullRect {
             ctx.saveGState()
-            let shadowAlpha: CGFloat = config.theme.isTransparent ? 0.36 : 0.42
+            let shadowAlpha = config.shadowOpacity
             let shadowColor = CGColor(
                 colorSpace: srgbSpace,
                 components: [0, 0, 0, shadowAlpha]
@@ -355,7 +341,6 @@ enum ImageStyler {
                 aspectRatio: .auto,
                 exportFormat: .png,
                 cornerRadius: 12,
-                outerRadius: 16,
                 includeCursor: false,
                 autoPaste: false,
                 showPreview: false,
@@ -404,7 +389,6 @@ enum ImageStyler {
             aspectRatio: .auto,
             exportFormat: .png,
             cornerRadius: 0,
-            outerRadius: 0,
             includeCursor: false,
             autoPaste: false,
             showPreview: false,
@@ -635,7 +619,7 @@ struct ClipFrameCompositor {
             cropRect = trimRect
         }
 
-        let (pad, size) = ImageStyler.framing(
+        let size = ImageStyler.framing(
             imageWidth: cropRect.width, imageHeight: cropRect.height, scale: scale, config: config
         )
         let isMP4 = config.clipFormat == .mp4
@@ -647,15 +631,15 @@ struct ClipFrameCompositor {
         let contentScale = min(fit, CGFloat(pixelWidth) / size.width, CGFloat(pixelHeight) / size.height)
         let w = max(1, floor(cropRect.width * contentScale))
         let h = max(1, floor(cropRect.height * contentScale))
-        innerRect = CGRect(x: floor((CGFloat(pixelWidth) - w) / 2),
-                           y: floor((CGFloat(pixelHeight) - h) / 2), width: w, height: h)
+        let origin = config.alignment.origin(freeWidth: CGFloat(pixelWidth) - w, freeHeight: CGFloat(pixelHeight) - h)
+        innerRect = CGRect(origin: origin, size: CGSize(width: w, height: h))
         cornerRadius = min(config.cornerRadius * scale * contentScale, min(w, h) * 0.25)
         theme = config.theme
 
         guard let context = Self.makeContext(width: pixelWidth, height: pixelHeight) else { return nil }
         ImageStyler.drawBackdrop(
             context, fullRect: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight),
-            innerRect: innerRect, innerR: cornerRadius, pad: pad, scale: scale * contentScale,
+            innerRect: innerRect, innerR: cornerRadius, scale: scale * contentScale,
             config: config, opaque: true
         )
         guard let backdrop = context.makeImage() else { return nil }
