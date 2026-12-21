@@ -6,12 +6,22 @@ import UniformTypeIdentifiers
 
 /// Native controls that work on the first click without activating ShotSnap.
 final class PreviewButton: NSButton {
+    enum Style { case action, tool, close }
+    private let style: Style
+    private var hovered = false
+    var isActiveTool = false {
+        didSet { updateSurface() }
+    }
+    override var isEnabled: Bool {
+        didSet { updateSurface() }
+    }
     var onClick: (() -> Void)?
     var symbolName: String {
         didSet { updateSymbol() }
     }
 
-    init(_ symbol: String, title: String = "", quiet: Bool = false) {
+    init(_ symbol: String, title: String = "", style: Style = .action) {
+        self.style = style
         symbolName = symbol
         super.init(frame: .zero)
         self.title = title
@@ -22,11 +32,14 @@ final class PreviewButton: NSButton {
         imageHugsTitle = true
         symbolConfiguration = NSImage.SymbolConfiguration(pointSize: NSFont.systemFontSize, weight: .regular)
         if #available(macOS 26, *) { borderShape = .capsule }
-        if quiet {
-            isBordered = false
-            showsBorderOnlyWhileMouseInside = true
-        }
+        isBordered = style == .action
+        wantsLayer = true
+        // Mini-previews belong to a nonactivating panel. Track the pointer
+        // even when the intended paste destination is the active application.
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .inVisibleRect, .activeAlways],
+                                       owner: self, userInfo: nil))
         updateSymbol()
+        updateSurface()
     }
 
     required init?(coder: NSCoder) { nil }
@@ -36,6 +49,44 @@ final class PreviewButton: NSButton {
     // AppKit gives borderless symbol buttons different optical insets. Keep the
     // alignment rectangle equal to the hit area for every control in the row.
     override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height / 2
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateSurface()
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        updateSurface()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        updateSurface()
+    }
+
+    private func updateSurface() {
+        guard let layer else { return }
+        let highlight = isEnabled && hovered
+        let selected = isEnabled && isActiveTool
+        let visible = style == .tool || highlight
+        let fill: CGFloat = selected ? (highlight ? 0.38 : 0.24) : (highlight ? 0.23 : 0.09)
+        let outline: CGFloat = highlight ? 0.60 : (selected ? 0.85 : 0.18)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let color: NSColor = selected ? .controlAccentColor : .labelColor
+            layer.backgroundColor = visible ? color.withAlphaComponent(isEnabled ? fill : 0.04).cgColor : nil
+            layer.borderColor = (highlight ? NSColor.labelColor : color).withAlphaComponent(outline).cgColor
+            layer.borderWidth = visible ? (highlight || selected ? 1 : 0.5) : 0
+        }
+        CATransaction.commit()
+    }
 
     private func updateSymbol() {
         image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
@@ -567,13 +618,13 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
     private let thumbView = PassiveImageView()
     private let statusLabel = NSTextField(labelWithString: "")
     private let dimensionLabel = NSTextField(labelWithString: "")
-    private let closeButton = PreviewButton("xmark", quiet: true)
-    private let cleanButton = PreviewButton("eraser", quiet: true)
-    private let ocrButton = PreviewButton("text.viewfinder", title: "OCR", quiet: true)
-    private let pinButton = PreviewButton("pin", quiet: true)
-    private let editButton = PreviewButton("pencil", quiet: true)
-    private let liveButton = PreviewButton("record.circle", quiet: true)
-    private let trimButton = PreviewButton("scissors", title: localized("Обрезать", "Trim"), quiet: true)
+    private let closeButton = PreviewButton("xmark", style: .close)
+    private let cleanButton = PreviewButton("eraser", style: .tool)
+    private let ocrButton = PreviewButton("text.viewfinder", title: "OCR", style: .tool)
+    private let pinButton = PreviewButton("pin", style: .tool)
+    private let editButton = PreviewButton("pencil", style: .tool)
+    private let liveButton = PreviewButton("record.circle", style: .tool)
+    private let trimButton = PreviewButton("scissors", title: localized("Обрезать", "Trim"), style: .tool)
     private let toolRow = NSStackView()
     private let actionRow = NSStackView()
     private var clipTrim: PreviewToast.Trim?
@@ -583,7 +634,7 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
     private let revealButton = PreviewButton("folder")
     private let copyButton = PreviewButton("doc.on.doc", title: localized("Копировать", "Copy"))
     private let sendButton = PreviewButton("doc.on.clipboard", title: localized("Вставить", "Paste"))
-    private let appearanceButton = PreviewButton("slider.horizontal.3", title: localized("Оформление", "Appearance"), quiet: true)
+    private let appearanceButton = PreviewButton("slider.horizontal.3", title: localized("Оформление", "Appearance"), style: .tool)
     private var swatchButtons: [ThemeSwatchButton] = []
     private var wallpapers: WallpaperPreviews?
     private var wallpaperTask: Task<Void, Never>?
@@ -699,7 +750,7 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
 
         rebuildSwatches()
         appearanceButton.frame = CGRect(x: inset, y: PreviewLayout.appearanceY,
-                                        width: ceil(appearanceButton.intrinsicContentSize.width), height: PreviewLayout.buttonHeight)
+                                        width: ceil(appearanceButton.intrinsicContentSize.width) + 20, height: PreviewLayout.buttonHeight)
         appearanceButton.onClick = { [weak self] in self?.beginAppearance() }
         addSubview(appearanceButton)
         dimensionLabel.lineBreakMode = .byTruncatingTail
@@ -819,8 +870,8 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
     }
 
     private func updateCleanupButton(enabled: Bool) {
+        cleanButton.isActiveTool = enabled
         cleanButton.symbolName = enabled ? "eraser.fill" : "eraser"
-        cleanButton.contentTintColor = enabled ? .controlAccentColor : nil
         cleanButton.toolTip = enabled ? localized("Отключить очистку поста", "Disable post cleanup")
                                       : localized("Включить очистку поста", "Enable post cleanup")
         cleanButton.setAccessibilityLabel(cleanButton.toolTip)

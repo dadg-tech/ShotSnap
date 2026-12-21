@@ -56,6 +56,7 @@ final class ClipTrimTests: XCTestCase {
             for button in tools {
                 XCTAssertEqual(button.bounds.width, 102, accuracy: 0.5)
                 XCTAssertEqual(button.bounds.height, trimButton.bounds.height, accuracy: 0.5)
+                XCTAssertGreaterThan(try XCTUnwrap(button.layer).borderWidth, 0, button.symbolName)
             }
             trimButton.performClick(nil)
             let editor = try XCTUnwrap(panel.contentView as? ClipTrimEditor)

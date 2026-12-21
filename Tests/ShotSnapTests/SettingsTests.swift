@@ -301,11 +301,55 @@ final class SettingsTests: XCTestCase {
         for (symbol, title, width) in [("text.viewfinder", "OCR", 60.0), ("record.circle", "MP4", 60.0),
                                        ("doc.on.clipboard", "Вставить", 134.0), ("doc.on.doc", "Копировать", 134.0),
                                        ("scissors", "Обрезать", 102.0), ("arrow.triangle.2.circlepath", "To MP4", 102.0)] {
-            let button = PreviewButton(symbol, title: title, quiet: width < 134)
+            let button = PreviewButton(symbol, title: title, style: width < 134 ? .tool : .action)
             XCTAssertNotNil(button.image)
             XCTAssertTrue(button.imageHugsTitle)
             XCTAssertLessThanOrEqual(button.intrinsicContentSize.width, width, title)
         }
+    }
+
+    @MainActor
+    func testToolHoverKeepsBoundsAndRestoresIdleAndSelectedStates() throws {
+        _ = NSApplication.shared
+        let panel = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 134, height: 24),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        defer { panel.close() }
+        let button = PreviewButton("eraser", style: .tool)
+        panel.contentView?.addSubview(button)
+        let frame = CGRect(x: 0, y: 0, width: 60, height: 24)
+        button.frame = frame
+        button.layoutSubtreeIfNeeded()
+        let layer = try XCTUnwrap(button.layer)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.enterExitEvent(with: type, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
+        }
+        let enter = try event(.mouseEntered)
+        let exit = try event(.mouseExited)
+        XCTAssertTrue(button.trackingAreas.contains {
+            $0.options.isSuperset(of: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited])
+        })
+        for selected in [false, true] {
+            button.isActiveTool = selected
+            let fill = try XCTUnwrap(layer.backgroundColor)
+            let stroke = try XCTUnwrap(layer.borderColor)
+            XCTAssertGreaterThan(fill.alpha, 0)
+            XCTAssertGreaterThan(layer.borderWidth, 0)
+            button.mouseEntered(with: enter)
+            XCTAssertGreaterThan(try XCTUnwrap(layer.backgroundColor).alpha, fill.alpha)
+            XCTAssertNotEqual(layer.borderColor, stroke)
+            XCTAssertEqual(button.frame, frame)
+            button.mouseExited(with: exit)
+            XCTAssertEqual(layer.backgroundColor, fill)
+            XCTAssertEqual(layer.borderColor, stroke)
+            XCTAssertEqual(button.isActiveTool, selected)
+        }
+        button.isEnabled = false
+        let disabled = layer.backgroundColor
+        button.mouseEntered(with: enter)
+        XCTAssertEqual(layer.backgroundColor, disabled)
+        XCTAssertFalse(panel.isKeyWindow)
     }
 
     @MainActor
@@ -409,11 +453,13 @@ final class SettingsTests: XCTestCase {
             for button in row {
                 XCTAssertEqual(button.bounds.width, eraser.bounds.width, accuracy: 0.5)
                 XCTAssertEqual(button.frame.midY, eraser.frame.midY, accuracy: 0.5)
+                XCTAssertGreaterThan(try XCTUnwrap(button.layer).borderWidth, 0, button.symbolName)
             }
             for name in ["eraser", "eraser.fill"] {
                 XCTAssertNotNil(NSImage(systemSymbolName: name, accessibilityDescription: nil))
             }
             eraser.performClick(nil)
+            XCTAssertEqual(eraser.isActiveTool, !isClip)
             XCTAssertEqual(eraser.symbolName, isClip ? "eraser" : "eraser.fill")
             XCTAssertTrue(content.window?.isVisible == true)
             XCTAssertFalse(app.windows.contains { $0 is AppearancePanel && $0.isVisible })
@@ -425,6 +471,7 @@ final class SettingsTests: XCTestCase {
             XCTAssertTrue(edits.allSatisfy { $0.autoTrimMargins == style.autoTrimMargins })
             eraser.performClick(nil)
             if isClip { toast.setClipEncoding(nil, error: true) } else { toast.setPhotoRendering(false) }
+            XCTAssertEqual(eraser.isActiveTool, isClip)
             XCTAssertEqual(eraser.symbolName, isClip ? "eraser.fill" : "eraser")
             XCTAssertFalse(swatch.isSelected)
         }
@@ -497,6 +544,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(tools.count, 5)
         for button in tools {
             XCTAssertEqual(button.bounds.width, 60, accuracy: 0.5)
+            XCTAssertGreaterThan(try XCTUnwrap(button.layer).borderWidth, 0, button.symbolName)
         }
         XCTAssertTrue(try swatch(.apricot).accessibilityPerformPress())
         XCTAssertTrue(try swatch(.jade).accessibilityPerformPress())
