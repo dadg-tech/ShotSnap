@@ -75,7 +75,7 @@ With all four actions off, the preview stays open without a timer. Starting a ca
 
 Set shared defaults in **Настройки… → Оформление**. Choose one of twelve backgrounds including transparent padding, Iris, Apricot, Jade and Black Cherry, or use the system RGB picker. The nine alignment positions redistribute the available space. The outer canvas stays rectangular and clips the shadow. Only the screenshot corners round. With automatic proportions and zero padding, the image keeps its processed dimensions. PNG supports transparency. JPEG, GIF and MP4 use white for transparent areas.
 
-Choose one of ten swatches to preview a background directly in the floating panel. Open **Оформление** for all adjustments to that shot or clip. **Отмена** discards the draft. **Готово** updates the saved screenshot or exports the selected clip range once. Automatic copying updates only a clipboard entry still owned by ShotSnap. The edit never repeats automatic paste.
+Click one of ten swatches in the floating panel to apply its background immediately to this shot or clip. Tools stay visible while it renders. Copy and paste wait for the current export. Open **Оформление** for all adjustments. In that editor, **Отмена** discards the draft and **Готово** applies it. Automatic copying updates only a clipboard entry still owned by ShotSnap. The edit never repeats automatic paste.
 
 ### Shortcuts
 

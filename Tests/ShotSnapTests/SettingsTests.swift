@@ -151,6 +151,66 @@ final class SettingsTests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testRapidClipSwatchesPublishOnlyTheLastExport() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let spool = RawClipSpool(directory: dir.appendingPathComponent("frames"))
+        var frame = Data(repeating: 128, count: 128 * 96 * 4)
+        for i in 0..<3 {
+            frame[0] = UInt8(i)
+            XCTAssertTrue(try frame.withUnsafeBytes {
+                try spool.append(bgra: XCTUnwrap($0.baseAddress), bytesPerRow: 512, width: 128, height: 96,
+                                 time: Double(i) / 10)
+            })
+        }
+        var style = ConfigStore().snapshot(forElement: true)
+        style.autoCopy = false
+        style.autoPaste = false
+        style.saveToDisk = false
+        style.theme = .iris
+        style.padding = .compact
+        style.clipFormat = .gif
+        let session = spool.session(duration: 0.3, scaleFactor: 1, config: style, colorSpaceName: CGColorSpace.sRGB)
+        let clip = try await ClipEncoder.encode(session: session, config: style, to: dir.appendingPathComponent("raw.gif"))
+        let delegate = AppDelegate()
+        let trim = 0.1...0.3
+        delegate.showClipPreview(clip, at: clip.url, saved: false, config: style, trim: trim, copied: false)
+        let panel = try XCTUnwrap(app.windows.first {
+            $0.isVisible && $0.contentView?.subviews.contains { $0 is ThemeSwatchButton } == true
+        })
+        let content = try XCTUnwrap(panel.contentView)
+        func button(_ label: String) -> GlassButton? {
+            content.subviews.compactMap { $0 as? GlassButton }.first { $0.toolTip == label }
+        }
+        defer { _ = button("Закрыть")?.accessibilityPerformPress() }
+        let initial = content.subviews.compactMap { $0 as? ThemeSwatchButton }
+        for theme in [BackgroundTheme.apricot, .jade, .blackCherry] {
+            let swatch = try XCTUnwrap(initial.first { $0.theme == theme })
+            XCTAssertTrue(swatch.accessibilityPerformPress())
+            XCTAssertTrue(swatch.isSelected)
+            let copy = try XCTUnwrap(button("Скопировать файл клипа"))
+            XCTAssertFalse(copy.isHidden)
+            XCTAssertTrue(copy.isEnabled)
+        }
+        for _ in 0..<200 where initial.first?.superview != nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(initial.first?.superview)
+        let swatches = content.subviews.compactMap { $0 as? ThemeSwatchButton }
+        XCTAssertEqual(swatches.filter(\.isSelected).map(\.theme), [.blackCherry])
+        let exports = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+            .filter { $0.lastPathComponent.hasPrefix("ShotSnap-Clip-") }
+        XCTAssertEqual(exports.count, 1)
+        style.theme = .blackCherry
+        let reference = try await ClipEncoder.encode(session: session, config: style,
+                                                    to: dir.appendingPathComponent("expected.gif"), trim: trim)
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(exports.first)), try Data(contentsOf: reference.url))
+    }
+
     /// Opt in on a Mac with a window server. This opens the real, non-activating
     /// toast over the desktop using a synthetic image and no screen capture.
     @MainActor
@@ -168,12 +228,19 @@ final class SettingsTests: XCTestCase {
         let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
         var dismissed = 0
         var applied: [BackgroundTheme] = []
-        let request = AppearanceRequest(style: style, source: .sample) { applied.append($0.theme) }
-        let actions = PreviewToast.Actions(appearance: request, onSend: {}, onCopy: {}, onRevealInFinder: {},
-                                           onOpenPreview: {}, onLive: {}, onDismiss: { dismissed += 1 })
-        func show() {
+        var copied: [BackgroundTheme] = []
+        func show(_ theme: BackgroundTheme = .iris) {
+            var next = style
+            next.theme = theme
+            let request = AppearanceRequest(style: next, source: .sample) { [weak toast] style in
+                applied.append(style.theme)
+                toast?.setPhotoRendering(true)
+            }
+            let actions = PreviewToast.Actions(appearance: request, onSend: {}, onCopy: { copied.append(theme) },
+                                               onRevealInFinder: {}, onOpenPreview: {}, onLive: {},
+                                               onDismiss: { dismissed += 1 })
             toast.show(displayID: nil, pngData: data, width: image.width, height: image.height,
-                       statusText: "Проверка превью", currentTheme: style.theme, cleanEnabled: false,
+                       statusText: "Проверка превью", currentTheme: theme, cleanEnabled: false,
                        sendLabel: "Вставить", persistent: true, actions: actions)
         }
         show()
@@ -201,24 +268,24 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(panel.isVisible)
         XCTAssertFalse(app.windows.contains { $0 is AppearancePanel && $0.isVisible })
         XCTAssertTrue(try swatch(.jade).isSelected)
-        XCTAssertTrue(applied.isEmpty)
-        show() // A save completion cannot reset the draft.
+        XCTAssertEqual(applied, [.apricot, .jade])
+        XCTAssertTrue(try action("Копировать").accessibilityPerformPress())
+        XCTAssertTrue(try action("Вставить").isEnabled)
+        XCTAssertTrue(try action("OCR").isEnabled)
+        XCTAssertNil(content.subviews.first { ($0 as? GlassButton)?.title == "Готово" })
+        XCTAssertTrue(copied.isEmpty)
+        show(.apricot) // A stale save completion must not release a queued action.
         XCTAssertTrue(try swatch(.jade).isSelected)
-        XCTAssertTrue(try action("Отмена").accessibilityPerformPress())
-        XCTAssertTrue(try swatch(.iris).isSelected)
-        XCTAssertTrue(applied.isEmpty)
+        XCTAssertTrue(copied.isEmpty)
+        show(.jade)
+        for _ in 0..<50 where copied.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(copied, [.jade])
         XCTAssertTrue(try swatch(.blackCherry).accessibilityPerformPress())
-        let done = try action("Готово")
-        for _ in 0..<100 where !done.isEnabled { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertTrue(done.accessibilityPerformPress())
-        XCTAssertEqual(applied, [.blackCherry])
-        toast.setPhotoRendering(true)
-        XCTAssertFalse(try action("Копировать").isEnabled)
-        XCTAssertFalse(try action("Вставить").isEnabled)
+        XCTAssertEqual(applied, [.apricot, .jade, .blackCherry])
+        XCTAssertTrue(try action("Вставить").isEnabled)
         XCTAssertTrue(try swatch(.blackCherry).isSelected)
         toast.setPhotoRendering(false) // A failed export restores the old image and actions.
-        XCTAssertTrue(try swatch(.iris).isSelected)
-        XCTAssertTrue(try action("Копировать").isEnabled)
+        XCTAssertTrue(try swatch(.jade).isSelected)
         XCTAssertTrue(button.accessibilityPerformPress())
         let editor = try XCTUnwrap(app.windows.compactMap { $0 as? AppearancePanel }.first(where: \.isVisible))
         XCTAssertFalse(panel.isVisible)

@@ -68,6 +68,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastStyleConfig: StyleConfig?
     private var temporaryClipExports = TemporaryClipFiles()
     private var clipExportID: UUID?
+    private var clipExportTask: Task<Void, Never>?
+    private var photoRenderTask: Task<ImageStyler.StyledResult?, Never>?
     private let pins = PinnedWindowManager()
     private let editor = QuickEditorController()
     private let previewFiles = TemporaryPreviewFileStore()
@@ -440,7 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         notice: snapshot.saveToDisk && savedURL == nil ? "Не удалось сохранить" : delivery.notice, persistent: failed)
     }
 
-    private func showClipPreview(_ clip: RecordedClip, at url: URL, saved: Bool, config snapshot: StyleConfig,
+    func showClipPreview(_ clip: RecordedClip, at url: URL, saved: Bool, config snapshot: StyleConfig,
                                  trim: ClosedRange<TimeInterval>?, storageLimited: Bool = false, copied: Bool,
                                  notice: String? = nil, persistent: Bool = false) {
         let session = clip.session
@@ -461,6 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self?.reexportClip(session, replacing: url, config: next, trim: trim)
                     }
                 },
+                ownsClipboard: { [weak self] in self?.deliveryService.clips.beginReplacement(of: url) != nil },
                 onSend: { [weak self] in
                     guard let self, let expectedChangeCount = self.deliveryService.clips.copy(url) else { return }
                     let targetID = self.config.pasteTargetBundleID
@@ -491,6 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 onDismiss: { [weak self] in
                     // Closing the toast detaches it from an already accepted export.
                     self?.clipExportID = nil
+                    self?.clipExportTask = nil
                 }
             )
         )
@@ -498,20 +502,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func reexportClip(_ session: ClipSession, replacing previousURL: URL, config snapshot: StyleConfig,
                               trim: ClosedRange<TimeInterval>?) {
-        guard clipExportID == nil else { return }
+        // New swatches supersede in-flight exports of the same preview.
+        // Dismissing the preview detaches its accepted export instead.
+        let priorExport = clipExportTask
+        priorExport?.cancel()
         let exportID = UUID()
         let originalCapture = captureID
         clipExportID = exportID
         let outputURL = session.exportURL(format: snapshot.clipFormat)
         let clipboardGeneration = snapshot.autoCopy ? deliveryService.clips.beginReplacement(of: previousURL) : nil
         toast.setClipEncoding(snapshot.clipFormat)
-        Task(priority: .userInitiated) { [weak self] in
+        clipExportTask = Task(priority: .userInitiated) { [weak self] in
+            await priorExport?.value
             var savedURL: URL?
             var published = false
             defer {
                 if !published || savedURL != nil { try? FileManager.default.removeItem(at: outputURL) }
                 if !published, let savedURL { try? FileManager.default.removeItem(at: savedURL) }
-                if self?.clipExportID == exportID { self?.clipExportID = nil }
+                if self?.clipExportID == exportID {
+                    self?.clipExportID = nil
+                    self?.clipExportTask = nil
+                }
             }
             do {
                 let clip = try await ClipEncoder.encode(session: session, config: snapshot, to: outputURL, trim: trim)
@@ -896,6 +907,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.rerenderLastShot(overrideSnapshot: next)
                     }
                 },
+                ownsClipboard: { [weak self] in
+                    self?.saveSession?.clipboard.changeCount == NSPasteboard.general.changeCount
+                },
                 onSend: { [weak self] in
                     guard let self, let data = self.lastStyledPNG else { return }
                     let pb = NSPasteboard.general
@@ -1060,6 +1074,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 onDismiss: { [weak self] in
                     guard let self, self.lastShot != nil else { return }
                     let pending = self.pendingVisionRerender
+                    self.photoRenderTask = nil
                     self.lastCaptureTarget = nil
                     self.lastStyleConfig = nil
                     self.lastShot = nil
@@ -1112,13 +1127,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         session.clipboard.generation = gen
         let t0 = DispatchTime.now().uptimeNanoseconds
 
-        let styleTask = Task.detached(priority: .userInitiated) {
-            ImageStyler.styleAndEncode(
-                image: shot.image,
-                scaleFactor: shot.scaleFactor,
-                config: snapshot
-            )
+        // At most one active full-size render and one latest choice. A running
+        // CoreGraphics pass may finish, but a superseded choice never publishes.
+        let priorRender = photoRenderTask
+        priorRender?.cancel()
+        let styleTask = Task.detached(priority: .userInitiated) { () -> ImageStyler.StyledResult? in
+            _ = await priorRender?.value
+            guard !Task.isCancelled else { return nil }
+            return ImageStyler.styleAndEncode(image: shot.image, scaleFactor: shot.scaleFactor, config: snapshot)
         }
+        photoRenderTask = styleTask
 
         // Register accepted saves synchronously so a dismissal or new capture during encoding
         // cannot drop a committed redaction/edit before it queues behind the prior save.
@@ -1137,6 +1155,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let ms = Self.elapsedMilliseconds(since: t0)
             Self.captureLog.debug("styleMs=\(ms, privacy: .public) visionWarm=\(visionWarm ? 1 : 0, privacy: .public)")
             guard let self else { return }
+            if self.captureID == myCaptureID, self.renderGeneration == gen { self.photoRenderTask = nil }
             guard let styled else {
                 if !isAutomatic, self.captureID == myCaptureID, self.renderGeneration == gen {
                     self.toast.setPhotoRendering(false)

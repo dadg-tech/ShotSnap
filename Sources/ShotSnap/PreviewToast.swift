@@ -17,6 +17,7 @@ final class PreviewToast {
 
     @MainActor struct Actions {
         var appearance: AppearanceRequest?
+        var ownsClipboard: () -> Bool = { false }
         var onAppearance: (AppearanceRequest) -> Void = { _ in }
         var onSend: () -> Void
         var onCopy: () -> Void
@@ -65,6 +66,7 @@ final class PreviewToast {
         actions.onAppearance = { [weak self] in self?.editAppearance($0) }
         if let existingPanel = panel, let existingView = contentView,
            (existingView.clipURL == nil) == (clipURL == nil) {
+            guard existingView.accepts(theme: currentTheme) else { return }
             self.persistent = persistent
             existingView.update(
                 pngData: pngData,
@@ -191,10 +193,7 @@ final class PreviewToast {
             self.panel?.orderFrontRegardless()
             self.isHovering = false
             self.scheduleDismiss()
-            if let result {
-                self.contentView?.endQuickEdit()
-                request.apply(result)
-            }
+            if let result { request.apply(result) }
         }
         editor = draft
         dismissWork?.cancel()
@@ -249,6 +248,7 @@ final class PreviewToast {
         guard panel != nil, !hiddenForCapture else { return }
         guard persistent || isExporting || isEditingInline || editor != nil else { dismiss(); return }
         hiddenForCapture = true
+        contentView?.cancelPendingTool()
         editor?.orderOut(nil)
         dismissWork?.cancel()
         panel?.orderOut(nil)
@@ -486,11 +486,13 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private var swatchButtons: [ThemeSwatchButton] = []
     private var wallpapers: WallpaperPreviews?
     private var wallpaperTask: Task<Void, Never>?
-    private var quickDraft: AppearanceModel?
-    private let quickHint = NSTextField(labelWithString: "")
-    private let cancelQuick = GlassButton(frame: CGRect(x: 14, y: 14, width: 154, height: 30), title: "Отмена")
-    private let applyQuick = GlassButton(frame: CGRect(x: 176, y: 14, width: 154, height: 30),
-                                         title: "Готово", symbolName: "checkmark", style: .primary)
+    private var quickPreview: AppearanceModel?
+    private var pendingTool: (button: GlassButton, target: pid_t?, changeCount: Int)?
+
+    private var tools: [GlassButton] {
+        [appearanceButton, cleanButton, ocrButton, pinButton, editButton, liveButton,
+         trimButton, revealButton, copyButton, sendButton]
+    }
 
     func refreshWallpaper(displayID: CGDirectDisplayID?) {
         guard wallpaperTask == nil, !swatchButtons.isEmpty else { return }
@@ -739,21 +741,6 @@ private final class ToastContentView: NSView, NSDraggingSource {
         trimButton.toolTip = "Выбрать начало и конец клипа"
         trimButton.onClick = { [weak self] in self?.beginTrim() }
         addSubview(trimButton)
-        quickHint.frame = CGRect(x: 14, y: 54, width: w - 28, height: 18)
-        quickHint.alignment = .center
-        quickHint.font = .systemFont(ofSize: 11)
-        quickHint.textColor = NSColor(white: 0.9, alpha: 0.9)
-        addSubview(quickHint)
-        cancelQuick.onClick = { [weak self] in self?.endQuickEdit() }
-        applyQuick.onClick = { [weak self] in
-            guard let self, let draft = self.quickDraft, let request = self.actions.appearance else { return }
-            let next = draft.resolved
-            let changed = next.theme != request.style.theme
-            self.endQuickEdit(keepSelection: changed)
-            if changed { request.apply(next) }
-        }
-        addSubview(cancelQuick)
-        addSubview(applyQuick)
         layoutTools()
 
         // Bottom primary action row
@@ -769,11 +756,48 @@ private final class ToastContentView: NSView, NSDraggingSource {
         sendButton.toolTip = sendLabel
         sendButton.onClick = { [weak self] in self?.actions.onSend() }
         addSubview(sendButton)
+
+        // All tools resolve their actions from the most recently published image
+        // or clip URL. Never retain an old export's copy / paste closure.
+        for button in tools {
+            let action = button.onClick
+            button.onClick = { [weak self, weak button] in
+                guard let self, let button else { return }
+                if self.isExporting {
+                    self.pendingTool = (button, NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                                        NSPasteboard.general.changeCount)
+                    self.statusLabel.stringValue = button === self.copyButton ? "Готовлю к копированию…" :
+                        (button === self.sendButton ? "Готовлю к вставке…" : "Применяю оформление…")
+                } else {
+                    action?()
+                }
+            }
+        }
+    }
+
+    func cancelPendingTool() { pendingTool = nil }
+
+    private func runPendingTool() {
+        guard let pending = pendingTool else { return }
+        pendingTool = nil
+        let button = pending.button
+        guard window?.isVisible == true, !isExporting, button.isEnabled, !button.isHidden else { return }
+        if button === sendButton &&
+            (pending.target == nil || pending.target != NSWorkspace.shared.frontmostApplication?.processIdentifier) {
+            statusLabel.stringValue = "Приложение сменилось. Повторите вставку"
+            return
+        }
+        if (button === sendButton || button === copyButton || button === ocrButton),
+           pending.changeCount != NSPasteboard.general.changeCount, !actions.ownsClipboard() {
+            statusLabel.stringValue = "Буфер изменился. Повторите действие"
+            return
+        }
+        button.onClick?()
     }
 
     private func beginAppearance(toggleClean: Bool = false) {
         guard !isExporting, let request = actions.appearance else { return }
-        var style = quickDraft?.style ?? request.style
+        var style = request.style
         if toggleClean {
             style.stripPostUI.toggle()
             style.autoTrimMargins = style.stripPostUI
@@ -783,54 +807,24 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     private func selectQuickTheme(_ theme: BackgroundTheme) {
-        guard !isExporting, trimEditor == nil, let request = actions.appearance else { return }
-        if theme == currentTheme {
-            endQuickEdit()
-            return
-        }
-        if let quickDraft {
-            if quickDraft.style.theme == theme { return }
-            quickDraft.style.theme = theme
+        guard !isExporting || quickPreview != nil, trimEditor == nil,
+              let request = actions.appearance, theme != (quickPreview?.style.theme ?? currentTheme) else { return }
+        cancelPendingTool()
+        var next = request.style
+        next.theme = theme
+        if let quickPreview {
+            quickPreview.style = next
         } else {
-            var next = request.style
-            next.theme = theme
-            let draft = AppearanceModel(style: next, source: request.source, wallpapers: wallpapers)
-            quickDraft = draft
-            draft.onFrame = { [weak self, weak draft] image in
-                guard let self, let draft, self.quickDraft === draft else { return }
-                guard let image else {
-                    self.statusLabel.stringValue = "Превью недоступно"
-                    return
-                }
+            let preview = AppearanceModel(style: next, source: request.source, wallpapers: wallpapers)
+            quickPreview = preview
+            preview.onFrame = { [weak self, weak preview] image in
+                guard let self, let preview, self.quickPreview === preview, let image else { return }
                 self.thumbView.animates = false
                 self.thumbView.image = NSImage(cgImage: image, size: .zero)
-                self.applyQuick.isEnabled = true
             }
-            thumbMouseDownPoint = nil
-            window?.invalidateCursorRects(for: self)
-            onInlineEditingChanged(true)
-            layoutTools()
         }
-        applyQuick.isEnabled = false
-        updateQuickSelection()
-    }
-
-    private func updateQuickSelection() {
-        guard let draft = quickDraft else { return }
-        let selected = draft.style.theme
-        statusLabel.stringValue = "Фон · \(selected.title)"
-        quickHint.stringValue = clipURL == nil ? "Только для этого снимка" : "Только для этого клипа"
-        for button in swatchButtons { button.isSelected = button.theme == selected }
-    }
-
-    func endQuickEdit(keepSelection: Bool = false) {
-        guard quickDraft != nil else { return }
-        quickDraft = nil
-        statusLabel.stringValue = statusText
-        if !keepSelection { restoreThumbnail() }
-        layoutTools()
-        window?.invalidateCursorRects(for: self)
-        onInlineEditingChanged(false)
+        for button in swatchButtons { button.isSelected = button.theme == theme }
+        if let quickPreview { request.apply(quickPreview.resolved) }
     }
 
     private func rebuildSwatches() {
@@ -849,6 +843,11 @@ private final class ToastContentView: NSView, NSDraggingSource {
             addSubview(button)
             swatchButtons.append(button)
         }
+    }
+
+    func accepts(theme: BackgroundTheme) -> Bool {
+        // Saving the previous image can finish after another swatch was picked.
+        quickPreview == nil || quickPreview?.style.theme == theme
     }
 
     func showCleanupFailure() {
@@ -886,12 +885,9 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.clipTrim = clipTrim
         rebuildSwatches()
         layoutTools()
-        if quickDraft == nil {
-            updateThumbnail()
-            statusLabel.stringValue = statusText
-        } else {
-            updateQuickSelection()
-        }
+        quickPreview = nil
+        updateThumbnail()
+        statusLabel.stringValue = statusText
         updateDimensions()
         sendButton.title = sendLabel
         sendButton.toolTip = sendLabel
@@ -913,21 +909,20 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     func setExporting(_ message: String?, failure: String?) {
-        // The visible thumbnail may already show the selected background, but
-        // drag, copy and paste still reference the previous full-resolution data.
         isExporting = message != nil
-        for button in [appearanceButton, cleanButton, ocrButton, pinButton, editButton,
-                       liveButton, trimButton, copyButton, sendButton] {
-            button.isEnabled = !isExporting
-        }
-        revealButton.isEnabled = hasSavedFile && !isExporting
+        let accessible = !isExporting || quickPreview != nil
+        for button in tools { button.isEnabled = accessible }
+        revealButton.isEnabled = hasSavedFile && accessible
         thumbMouseDownPoint = nil
         window?.invalidateCursorRects(for: self)
-        if quickDraft != nil {
-            updateQuickSelection()
-        } else {
-            if failure != nil { restoreThumbnail() }
-            statusLabel.stringValue = message ?? failure ?? statusText
+        statusLabel.stringValue = message ?? failure ?? statusText
+        if failure != nil {
+            quickPreview = nil
+            cancelPendingTool()
+            restoreThumbnail()
+        } else if !isExporting, pendingTool != nil {
+            // Let the just-completed clip export release its session first.
+            DispatchQueue.main.async { [weak self] in self?.runPendingTool() }
         }
     }
 
@@ -955,7 +950,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     func clearThumbnail() {
         wallpaperTask?.cancel()
-        quickDraft = nil
+        quickPreview = nil
+        cancelPendingTool()
         thumbView.image = nil
         thumbView.animates = false
     }
@@ -993,12 +989,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         let photoButtons = [cleanButton, ocrButton, pinButton, editButton]
         for button in photoButtons + [liveButton, trimButton] { button.isHidden = true }
-        let choosingBackground = quickDraft != nil
-        for button in [revealButton, copyButton, sendButton] { button.isHidden = choosingBackground }
-        quickHint.isHidden = !choosingBackground
-        cancelQuick.isHidden = !choosingBackground
-        applyQuick.isHidden = !choosingBackground
-        guard !trimming, !readOnlyClip, !choosingBackground else { return }
+        guard !trimming, !readOnlyClip else { return }
         let buttons: [GlassButton]
         if clipURL == nil {
             buttons = actions.onLive == nil ? photoButtons : photoButtons + [liveButton]
@@ -1028,7 +1019,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     }
 
     override func resetCursorRects() {
-        if !isExporting && quickDraft == nil { addCursorRect(thumbContainer.frame, cursor: .pointingHand) }
+        if !isExporting { addCursorRect(thumbContainer.frame, cursor: .pointingHand) }
     }
 
     override func mouseEntered(with event: NSEvent) {
@@ -1041,7 +1032,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         let loc = convert(event.locationInWindow, from: nil)
-        if !isExporting && quickDraft == nil && thumbContainer.frame.contains(loc) {
+        if !isExporting && thumbContainer.frame.contains(loc) {
             thumbMouseDownPoint = loc
             didStartThumbDrag = false
         } else {
