@@ -26,6 +26,85 @@ final class DeliveryTests: XCTestCase {
     }
 
     @MainActor
+    func testClipboardWritesForRegionElementAndClipAcrossAllSettings() async throws {
+        let suite = "ShotSnap-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ConfigStore(defaults: defaults)
+        let board = NSPasteboard(name: .init(suite))
+        defer { board.releaseGlobally() }
+        let data = Data([42, 43])
+        let styled = ImageStyler.StyledResult(data: data, mimeType: .png, pixelWidth: 1, pixelHeight: 1)
+        let url = URL(fileURLWithPath: "/tmp/ShotSnap-\(UUID().uuidString).mp4")
+        for mode in ["region", "element", "clip"] {
+            for mask in 0..<16 {
+                var config = store.snapshot(forElement: mode == "element")
+                config.autoCopy = mask & 1 != 0
+                config.autoPaste = mask & 2 != 0
+                config.saveToDisk = mask & 4 != 0
+                config.showPreview = mask & 8 != 0
+                config.pasteTargetBundleID = mask % 3 == 0 ? "" : "test.target"
+                let target = config.pasteTargetBundleID
+                var sent = 0
+                let service = CaptureDelivery(board: board, permitted: { true }, prepare: { $0 == target }, send: {
+                    sent += 1
+                    if mode == "clip" { XCTAssertEqual(board.string(forType: .fileURL), url.absoluteString) }
+                    else { XCTAssertEqual(board.data(forType: .png), data) }
+                    return true
+                })
+                board.clearContents()
+                board.setString("previous", forType: .string)
+                let initial = board.changeCount
+                let payload: CaptureDelivery.Payload = mode == "clip" ? .clip(url) : .image(styled)
+                let result = await service.deliver(payload, using: config)
+                service.finish()
+                XCTAssertFalse(result.failed)
+                XCTAssertEqual(sent, config.autoPaste ? 1 : 0)
+                XCTAssertEqual(result.count != nil, config.autoCopy)
+                if !config.autoCopy {
+                    XCTAssertEqual(board.string(forType: .string), "previous")
+                    if !config.autoPaste { XCTAssertEqual(board.changeCount, initial) }
+                } else if mode == "clip" {
+                    XCTAssertEqual(board.string(forType: .fileURL), url.absoluteString)
+                } else { XCTAssertEqual(board.data(forType: .png), data) }
+            }
+        }
+    }
+
+    @MainActor
+    func testUndeliverableTemporaryPasteDoesNotReplaceClipboard() async throws {
+        let board = NSPasteboard(name: .init("ShotSnapTests-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("unchanged", forType: .string)
+        let initial = board.changeCount
+        var config = ConfigStore().snapshot()
+        config.autoPaste = true
+        config.autoCopy = false
+        for allowed in [false, true] {
+            let service = CaptureDelivery(board: board, permitted: { allowed }, prepare: { _ in false },
+                                          send: { XCTFail(); return false })
+            let result = await service.deliver(.clip(URL(fileURLWithPath: "/tmp/shot.gif")), using: config)
+            XCTAssertTrue(result.failed)
+            XCTAssertNotNil(result.notice)
+            XCTAssertEqual(board.changeCount, initial)
+        }
+    }
+
+    func testTemporaryClipSurvivesLaterCapturesWithCopyDisabled() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let urls = (0..<5).map { directory.appendingPathComponent("\($0).gif") }
+        var files = TemporaryClipFiles()
+        for url in urls {
+            try Data([42]).write(to: url)
+            files.track(url, preserving: urls.first)
+        }
+        XCTAssertEqual(urls.map { FileManager.default.fileExists(atPath: $0.path) }, [true, false, false, true, true])
+    }
+
+    @MainActor
     func testTemporaryPasteRestoresAllItemsAndFormats() async throws {
         let board = NSPasteboard(name: .init("ShotSnapTests-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }

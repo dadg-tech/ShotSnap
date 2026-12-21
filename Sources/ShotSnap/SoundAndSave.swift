@@ -27,6 +27,7 @@ enum SoundEffects {
 struct ClipClipboard {
     let pasteboard: NSPasteboard
     private var lastWrite: (url: URL, changeCount: Int)?
+    var lastCopiedURL: URL? { lastWrite?.url }
 
     init(pasteboard: NSPasteboard) {
         self.pasteboard = pasteboard
@@ -51,6 +52,23 @@ struct ClipClipboard {
         guard let changeCount, pasteboard.changeCount == changeCount else { return false }
         copy(url)
         return lastWrite != nil
+    }
+}
+
+/// Keep the two newest exports for in-flight readers. A URL copied before
+/// automatic copying was disabled can still be referenced by the clipboard,
+/// even while a temporary paste has replaced it.
+struct TemporaryClipFiles {
+    private var exports: [URL] = []
+
+    mutating func track(_ url: URL, preserving copied: URL?) {
+        exports.append(url)
+        let recent = Set(exports.suffix(2))
+        exports.removeAll { old in
+            guard old != copied, !recent.contains(old) else { return false }
+            try? FileManager.default.removeItem(at: old)
+            return true
+        }
     }
 }
 

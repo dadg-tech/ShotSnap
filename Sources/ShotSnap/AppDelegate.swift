@@ -39,7 +39,11 @@ private final class CaptureSaveSession {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private let temporaryPaste = TemporaryPaste(board: .general)
+    private let deliveryService = CaptureDelivery(
+        board: .general, permitted: { AXIsProcessTrusted() },
+        prepare: { await AppDelegate.activateTarget($0) },
+        send: { HotkeyMonitor.postPasteCommand() }
+    )
 
     private var statusItem: NSStatusItem?
     private let config: ConfigStore
@@ -62,9 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var recordingOnlyTap = false
     private var lastCaptureTarget: CaptureTarget?
     private var lastStyleConfig: StyleConfig?
-    private var clipClipboard = ClipClipboard(pasteboard: .general)
-    private var temporaryClipExports: [URL] = []
-    private var clipExport: Task<Void, Never>?
+    private var temporaryClipExports = TemporaryClipFiles()
+    private var clipExportID: UUID?
     private let pins = PinnedWindowManager()
     private let editor = QuickEditorController()
     private let previewFiles = TemporaryPreviewFileStore()
@@ -132,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        temporaryPaste.finish()
+        deliveryService.finish()
         stopPermissionPolling()
         hotkey.stop()
         toast.dismiss()
@@ -425,15 +428,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? FileManager.default.removeItem(at: clip.url)
             config.addRecentFilePath(url.path)
         }
-        let delivery = await deliver(.clip(url), using: snapshot)
-        for oldURL in temporaryClipExports { try? FileManager.default.removeItem(at: oldURL) }
-        temporaryClipExports = savedURL == nil ? [url] : []
+        let delivery = await deliveryService.deliver(.clip(url), using: snapshot)
+        if savedURL == nil {
+            temporaryClipExports.track(url, preserving: deliveryService.clips.lastCopiedURL)
+        }
         recordingHUD.dismiss()
         let failed = delivery.failed || (snapshot.saveToDisk && savedURL == nil)
         guard snapshot.showPreview || snapshot.needsPersistentPreview || failed else { return }
         showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: nil,
                         storageLimited: storageLimited, copied: delivery.count != nil,
-                        notice: delivery.notice ?? (failed ? "Не удалось сохранить" : nil), persistent: failed)
+                        notice: snapshot.saveToDisk && savedURL == nil ? "Не удалось сохранить" : delivery.notice, persistent: failed)
     }
 
     private func showClipPreview(_ clip: RecordedClip, at url: URL, saved: Bool, config snapshot: StyleConfig,
@@ -459,7 +463,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 },
                 onSend: { [weak self] in
                     guard let self else { return }
-                    guard let expectedChangeCount = self.clipClipboard.copy(url) else { return }
+                    guard let expectedChangeCount = self.deliveryService.clips.copy(url) else { return }
                     let targetID = self.config.pasteTargetBundleID
                     Task {
                         if targetID.isEmpty {
@@ -469,7 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         }
                     }
                 },
-                onCopy: { [weak self] in self?.clipClipboard.copy(url) },
+                onCopy: { [weak self] in self?.deliveryService.clips.copy(url) },
                 onRevealInFinder: { NSWorkspace.shared.activateFileViewerSelecting([url]) },
                 onOpenPreview: { [weak self] in
                     if NSWorkspace.shared.open(url) { self?.toast.dismiss() }
@@ -486,8 +490,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self?.reexportClip(session, replacing: url, config: snapshot, trim: range)
                 },
                 onDismiss: { [weak self] in
-                    self?.clipExport?.cancel()
-                    self?.clipExport = nil
+                    // Closing the toast detaches it from an already accepted export.
+                    self?.clipExportID = nil
                 }
             )
         )
@@ -495,17 +499,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func reexportClip(_ session: ClipSession, replacing previousURL: URL, config snapshot: StyleConfig,
                               trim: ClosedRange<TimeInterval>?) {
-        guard clipExport == nil else { return }
+        guard clipExportID == nil else { return }
+        let exportID = UUID()
+        let originalCapture = captureID
+        clipExportID = exportID
         let outputURL = session.exportURL(format: snapshot.clipFormat)
-        let clipboardGeneration = snapshot.autoCopy ? clipClipboard.beginReplacement(of: previousURL) : nil
+        let clipboardGeneration = snapshot.autoCopy ? deliveryService.clips.beginReplacement(of: previousURL) : nil
         toast.setClipEncoding(snapshot.clipFormat)
-        clipExport = Task(priority: .userInitiated) { [weak self] in
+        Task(priority: .userInitiated) { [weak self] in
             var savedURL: URL?
             var published = false
             defer {
                 if !published || savedURL != nil { try? FileManager.default.removeItem(at: outputURL) }
                 if !published, let savedURL { try? FileManager.default.removeItem(at: savedURL) }
-                if !Task.isCancelled { self?.clipExport = nil }
+                if self?.clipExportID == exportID { self?.clipExportID = nil }
             }
             do {
                 let clip = try await ClipEncoder.encode(session: session, config: snapshot, to: outputURL, trim: trim)
@@ -520,19 +527,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 if let savedURL {
                     self.config.addRecentFilePath(savedURL.path)
-                } else {
-                    self.temporaryClipExports.append(outputURL)
-                    // Leave the prior export available to recipients that are still reading it.
-                    if self.temporaryClipExports.count > 2 {
-                        try? FileManager.default.removeItem(at: self.temporaryClipExports.removeFirst())
-                    }
                 }
                 let url = savedURL ?? outputURL
-                let copied = self.clipClipboard.copyReplacement(url, ifUnchangedSince: clipboardGeneration)
+                let copied = self.captureID == originalCapture &&
+                    self.deliveryService.clips.copyReplacement(url, ifUnchangedSince: clipboardGeneration)
+                if savedURL == nil {
+                    self.temporaryClipExports.track(url, preserving: self.deliveryService.clips.lastCopiedURL)
+                }
                 published = true
+                guard self.clipExportID == exportID else { return }
                 self.showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: trim, copied: copied)
             } catch {
-                if !Task.isCancelled { self?.toast.setClipEncoding(nil, error: true) }
+                if self?.clipExportID == exportID { self?.toast.setClipEncoding(nil, error: true) }
             }
         }
     }
@@ -605,7 +611,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 case .window: break
                 }
 
-                let delivery = await self.deliver(.image(styled), using: snapshot, cleanupPending: waiting)
+                let delivery = await self.deliveryService.deliver(.image(styled), using: snapshot, cleanupPending: waiting)
                 session.clipboard.changeCount = delivery.count
                 session.autoCopy = snapshot.autoCopy
                 let elapsedMs = Self.elapsedMilliseconds(since: t0)
@@ -1184,7 +1190,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// and posts ⌘V so the styled screenshot lands straight in the open chat box.
     @MainActor
     private static func activateTarget(_ bundleID: String) async -> Bool {
-        if bundleID.isEmpty { return true }
+        if bundleID.isEmpty {
+            guard let active = NSWorkspace.shared.frontmostApplication else { return false }
+            return active.processIdentifier != ProcessInfo.processInfo.processIdentifier
+        }
         let app: NSRunningApplication
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
             app = running
@@ -1215,62 +1224,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return false
         }
         return HotkeyMonitor.postPasteCommand()
-    }
-
-    private enum Payload {
-        case image(ImageStyler.StyledResult)
-        case clip(URL)
-    }
-
-    private struct Delivery {
-        var count: Int?
-        var notice: String?
-        var failed = false
-    }
-
-    private func deliver(_ payload: Payload, using config: StyleConfig, cleanupPending: Bool = false) async -> Delivery {
-        guard config.autoCopy || config.autoPaste else { return Delivery() }
-        let board = NSPasteboard.general
-        let item: NSPasteboardWriting
-        switch payload {
-        case .image(let styled):
-            let image = NSPasteboardItem()
-            guard image.setData(styled.data, forType: .init(styled.mimeType.identifier)) else {
-                return Delivery(notice: "Ошибка копирования", failed: true)
-            }
-            item = image
-        case .clip(let url): item = url as NSURL
-        }
-        var result = Delivery()
-        if config.autoCopy {
-            switch payload {
-            case .clip(let url):
-                result.count = clipClipboard.copy(url)
-            case .image:
-                board.clearContents()
-                if board.writeObjects([item]) { result.count = board.changeCount }
-            }
-            if result.count == nil { return Delivery(notice: "Ошибка копирования", failed: true) }
-        }
-        guard config.autoPaste else { return result }
-        let target = config.pasteTargetBundleID
-        let sent: Bool
-        if !AXIsProcessTrusted() || !CaptureClipboard.allowsAutoPaste(enabled: config.autoPaste, cleanupPending: cleanupPending) {
-            sent = false
-        } else if let count = result.count {
-            sent = await Self.activateAndPaste(bundleID: target, expectedChangeCount: count)
-        } else {
-            sent = await temporaryPaste.paste(item, prepare: { await Self.activateTarget(target) },
-                                              send: { HotkeyMonitor.postPasteCommand() })
-        }
-        if sent { result.notice = "Вставка запрошена" }
-        else if !AXIsProcessTrusted() { result.notice = "Нет доступа для вставки" }
-        else if cleanupPending { result.notice = "Вставка отменена при очистке" }
-        else if !target.isEmpty && NSWorkspace.shared.frontmostApplication?.bundleIdentifier != target {
-            result.notice = "Цель вставки недоступна"
-        } else { result.notice = "Буфер недоступен или изменён" }
-        result.failed = !sent
-        return result
     }
 
     @MainActor
