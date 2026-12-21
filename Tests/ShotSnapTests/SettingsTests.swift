@@ -314,6 +314,8 @@ final class SettingsTests: XCTestCase {
         editor.open(image: image, anchor: anchor, onDone: { _ in XCTFail() }, onCancel: { cancellations += 1 })
         for _ in 0..<100 where !window.isVisible { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(window.isVisible)
+        window.setFrameOrigin(CGPoint(x: anchor.compact.maxX - window.frame.width - 80,
+                                      y: anchor.compact.minY + 40))
         let cancel = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == .markupCancel })
         XCTAssertTrue(app.sendAction(try XCTUnwrap(cancel.action), to: cancel.target, from: cancel))
         XCTAssertEqual(cancellations, 1)
@@ -325,6 +327,7 @@ final class SettingsTests: XCTestCase {
         editor.orderReturningPreview(preview, thumbnail: thumbnail)
         if editor.isCollapsing {
             XCTAssertTrue(preview.isVisible)
+            XCTAssertEqual(preview.alphaValue, 0, accuracy: 0.01)
             XCTAssertTrue(preview.ignoresMouseEvents)
             XCTAssertTrue(thumbnail.isHidden)
         }
@@ -772,12 +775,13 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(editor.toolbarStyle, .unified)
         let count = applied.count
         func press(_ id: NSToolbarItem.Identifier, in draft: AppearancePanel) throws {
+            let coversPreview = draft.frame.contains(panel.frame)
             let item = try XCTUnwrap(draft.toolbar?.items.first { $0.itemIdentifier == id })
             XCTAssertTrue(app.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
             if draft.isCollapsing {
                 XCTAssertTrue(panel.isVisible)
                 XCTAssertTrue(panel.ignoresMouseEvents)
-                XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
+                XCTAssertEqual(panel.alphaValue, coversPreview ? 1 : 0, accuracy: 0.01)
             }
         }
         try press(.markupCancel, in: editor)
@@ -793,12 +797,15 @@ final class SettingsTests: XCTestCase {
         let finalFrame = next.frame
         try await Task.sleep(for: .milliseconds(350))
         XCTAssertEqual(next.frame, finalFrame)
+        next.setFrameOrigin(CGPoint(x: finalFrame.minX - 120, y: finalFrame.minY + 60))
+        XCTAssertFalse(next.frame.contains(panel.frame))
         try press(.markupDone, in: next)
         for _ in 0..<100 where !panel.isVisible || panel.ignoresMouseEvents {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(panel.isVisible)
         XCTAssertFalse(panel.ignoresMouseEvents)
+        XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
         XCTAssertEqual(applied.last, .jade)
         XCTAssertEqual(applied.count, count + 1)
         toast.dismiss()

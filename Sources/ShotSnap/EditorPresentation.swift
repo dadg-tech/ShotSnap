@@ -217,7 +217,8 @@ class EditorPanel: NSPanel {
 /// controls are revealed by the moving edges of the window in both directions.
 private final class EditorOverlay: NSPanel {
     private let glass = NSVisualEffectView()
-    private var revealDeadline: CFTimeInterval = 0
+    private var revealTask: Task<Void, Never>?
+    private weak var pendingPreview: NSPanel?
     private let card = CALayer()
     private let clip = CALayer()
     private let header = CALayer()
@@ -262,15 +263,29 @@ private final class EditorOverlay: NSPanel {
 
     func revealPreview(_ preview: NSPanel) {
         glass.isHidden = true
-        // Markup may return asynchronously after the transition has started.
-        let remaining = revealDeadline - CACurrentMediaTime()
-        preview.alphaValue = remaining > 0 ? 0 : 1
+        preview.alphaValue = revealTask == nil ? 1 : 0
         preview.order(.below, relativeTo: windowNumber)
-        if remaining > 0 {
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = remaining
-                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-                preview.animator().alphaValue = 1
+        if revealTask != nil { pendingPreview = preview }
+    }
+
+    /// A moved editor leaves the destination exposed. Keep both the fallback
+    /// glass and the real panel hidden until the moving card covers that corner.
+    private func deferReveal(until target: CGRect, duration: TimeInterval) {
+        revealTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration * 0.55))
+            guard let self, !Task.isCancelled else { return }
+            while let frame = card.presentation()?.frame,
+                  abs(frame.maxX - target.maxX) > 0.5 || abs(frame.minY - target.minY) > 0.5 {
+                try? await Task.sleep(for: .milliseconds(4))
+                if Task.isCancelled { return }
+            }
+            revealTask = nil
+            if let preview = pendingPreview {
+                preview.alphaValue = 1
+                pendingPreview = nil
+            } else {
+                // Markup can still be exporting the styled image.
+                glass.isHidden = false
             }
         }
     }
@@ -291,9 +306,13 @@ private final class EditorOverlay: NSPanel {
         // Keep the actual material underneath the moving surface, at the
         // preview's final size. Only the solid fill above it fades away.
         glass.frame = compact.offsetBy(dx: -area.minX, dy: -area.minY)
-        glass.isHidden = false
         let displaced = !expanded.contains(compact)
-        glass.alphaValue = displaced && closing ? 0 : 1
+        let returningFromMove = displaced && closing
+        glass.isHidden = returningFromMove
+        glass.alphaValue = 1
+        if returningFromMove {
+            deferReveal(until: glass.frame, duration: duration)
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         let solid = NSColor.windowBackgroundColor.cgColor
@@ -301,7 +320,7 @@ private final class EditorOverlay: NSPanel {
         card.backgroundColor = closing ? clear : solid
         let fill = CAKeyframeAnimation(keyPath: "backgroundColor")
         fill.values = closing ? [solid, solid, clear, clear] : [clear, solid, solid]
-        fill.keyTimes = closing ? [0, 0.52, 0.92, 1] : [0, 0.31, 1]
+        fill.keyTimes = closing ? [0, returningFromMove ? 0.60 : 0.52, 0.92, 1] : [0, 0.31, 1]
         fill.duration = duration
         card.add(fill, forKey: "material")
         // Once the live window provides its own shadow, the overlay must
@@ -329,6 +348,18 @@ private final class EditorOverlay: NSPanel {
             bounds.toValue = layer.bounds
             let group = CAAnimationGroup()
             group.animations = [position, bounds]
+            if layer === card, returningFromMove {
+                // Finish translation before fading out the solid surface.
+                // Resizing and the picture keep the usual full-duration curve.
+                let offset = CGPoint(x: start.maxX - end.maxX, y: start.minY - end.minY)
+                position.fromValue = CGPoint(x: start.midX - offset.x, y: start.midY - offset.y)
+                let travel = CABasicAnimation(keyPath: "transform")
+                travel.fromValue = CATransform3DMakeTranslation(offset.x, offset.y, 0)
+                travel.toValue = CATransform3DIdentity
+                travel.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0.3, 0.65, 1)
+                travel.duration = duration * 0.80
+                group.animations?.append(travel)
+            }
             if let fade {
                 let opacity = CAKeyframeAnimation(keyPath: "opacity")
                 let isEditor = layer === editor
@@ -390,14 +421,12 @@ private final class EditorOverlay: NSPanel {
         }
         orderFrontRegardless()
         CATransaction.commit()
-        revealDeadline = displaced && closing ? CACurrentMediaTime() + duration * 0.9 : 0
-        if displaced {
-            // Don't leave a separate patch of glass on the desktop when the
-            // user moved the editor, or the canvas is shorter than the toast.
+        if displaced && !closing {
+            // Short canvases can leave part of the original material exposed.
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = duration * (closing ? 0.9 : 0.3)
-                context.timingFunction = CAMediaTimingFunction(name: closing ? .easeIn : .easeOut)
-                glass.animator().alphaValue = closing ? 1 : 0
+                context.duration = duration * 0.3
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                glass.animator().alphaValue = 0
             }
         }
     }
@@ -419,6 +448,9 @@ private final class EditorOverlay: NSPanel {
     }
 
     func clear() {
+        revealTask?.cancel()
+        revealTask = nil
+        pendingPreview = nil
         backdropTask?.cancel()
         backdropTask = nil
         guard isVisible else { return }
