@@ -163,26 +163,38 @@ final class SettingsWindow: NSWindow {
         return super.performKeyEquivalent(with: event)
     }
 
-    private var wantsPresentation = false
+    private var presentation: Task<Void, Never>?
     private var restoreAccessory = false
 
     func present() {
-        wantsPresentation = true
+        presentation?.cancel()
+        let previousApp = NSWorkspace.shared.frontmostApplication
         // Let status-menu tracking finish before activating an accessory app.
-        DispatchQueue.main.async { [weak self] in
-            guard let self, self.wantsPresentation else { return }
+        presentation = Task { @MainActor [weak self] in
+            guard let self, !Task.isCancelled else { return }
             if NSApp.activationPolicy() == .accessory {
                 self.restoreAccessory = NSApp.setActivationPolicy(.regular)
             }
             if self.isMiniaturized { self.deminiaturize(nil) }
-            NSApp.activate()
             self.makeKeyAndOrderFront(nil)
-            if !NSApp.isActive { self.orderFrontRegardless() }
+            guard !NSApp.isActive else { return }
+            NSApp.activate()
+
+            // Cooperative activation can be declined after a status-menu action.
+            // Only follow up while the original app still owns the focus.
+            await Task.yield()
+            guard !Task.isCancelled, self.isVisible, !self.isMiniaturized else { return }
+            if !NSApp.isActive {
+                guard NSWorkspace.shared.frontmostApplication == previousApp else { return }
+                NSApp.activate(ignoringOtherApps: true)
+            }
+            if !self.isKeyWindow { self.makeKeyAndOrderFront(nil) }
         }
     }
 
     override func close() {
-        wantsPresentation = false
+        presentation?.cancel()
+        presentation = nil
         super.close()
         if restoreAccessory {
             restoreAccessory = false

@@ -183,14 +183,26 @@ final class SettingsTests: XCTestCase {
         let original = app.activationPolicy()
         defer { app.setActivationPolicy(original) }
         XCTAssertTrue(app.setActivationPolicy(.accessory))
-        let window = SettingsWindow(model: SettingsModel(config: ConfigStore()))
+        let delegate = AppDelegate(config: ConfigStore())
+        let menu = NSMenu()
+        delegate.populateMenu(menu)
+        let index = try XCTUnwrap(menu.items.firstIndex { $0.keyEquivalent == "," })
+        let existing = Set(app.windows)
+        menu.performActionForItem(at: index)
+        let window = try XCTUnwrap(app.windows.compactMap { $0 as? SettingsWindow }.first { !existing.contains($0) })
         defer { window.close() }
-        window.present()
-        for _ in 0..<100 where !window.isVisible { try await Task.sleep(for: .milliseconds(10)) }
+        // The command-line XCTest runner has no application bundle to activate.
+        let hosted = Bundle.main.bundleURL.pathExtension == "app"
+        for _ in 0..<150 where !window.isVisible || (hosted && !window.isKeyWindow) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(app.activationPolicy(), .regular)
-        window.present()
+        if hosted { XCTAssertTrue(app.isActive && app.keyWindow === window) }
+        menu.performActionForItem(at: index)
         try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(app.windows.filter { $0 is SettingsWindow && $0.isVisible }, [window])
+        if hosted { XCTAssertTrue(app.isActive && app.keyWindow === window) }
         window.performClose(nil)
         XCTAssertEqual(app.activationPolicy(), .accessory)
         window.present()
