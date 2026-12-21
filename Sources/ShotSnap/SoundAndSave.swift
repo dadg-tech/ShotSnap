@@ -15,12 +15,6 @@ enum SoundEffects {
         if shutter.isPlaying { shutter.stop() }
         shutter.play()
     }
-
-    static func playTick() {
-        guard let tick = NSSound(named: "Tink") else { return }
-        tick.volume = 0.35
-        tick.play()
-    }
 }
 
 @MainActor

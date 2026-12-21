@@ -902,7 +902,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.lastCleanEnabled = next.stripPostUI
                         self.lastCaptureTrimEnabled = next.autoTrimMargins
                         self.saveSession?.cleanupEnabled = next.stripPostUI
-                        if self.config.playSound { SoundEffects.playTick() }
                         self.toast.setPhotoRendering(true)
                         self.rerenderLastShot(overrideSnapshot: next)
                     }
@@ -917,7 +916,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     pb.setData(data, forType: NSPasteboard.PasteboardType(self.lastStyledType.identifier))
                     let expectedChangeCount = pb.changeCount
                     self.saveSession?.clipboard.changeCount = expectedChangeCount
-                    if self.config.playSound { SoundEffects.playTick() }
                     let targetID = self.config.pasteTargetBundleID
                     if targetID.isEmpty {
                         HotkeyMonitor.postPasteCommand()
@@ -941,7 +939,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     pb.clearContents()
                     pb.setData(data, forType: NSPasteboard.PasteboardType(self.lastStyledType.identifier))
                     self.saveSession?.clipboard.changeCount = pb.changeCount
-                    if self.config.playSound { SoundEffects.playTick() }
                 },
                 onRevealInFinder: { [weak self] in
                     guard let self, let url = self.currentSavedURL else { return }
@@ -987,7 +984,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 let pb = NSPasteboard.general
                                 pb.clearContents()
                                 pb.setString(text, forType: .string)
-                                if self.config.playSound { SoundEffects.playTick() }
                             }
                             completion(!text.isEmpty)
                             self.flushPendingVisionRerenderIfReady()
@@ -998,7 +994,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self, let data = self.lastStyledPNG else { return }
                     let size = self.lastStyledSize
                     self.pins.pin(pngData: data, pixelWidth: size.width, pixelHeight: size.height)
-                    if self.config.playSound { SoundEffects.playTick() }
                     self.toast.dismiss()
                 },
                 onEdit: { [weak self] in
