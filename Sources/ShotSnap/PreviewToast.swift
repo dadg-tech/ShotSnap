@@ -143,6 +143,7 @@ final class PreviewToast {
         var onDismiss: () -> Void
     }
 
+    var editorAnchor: EditorAnchor? { panel.flatMap { EditorAnchor($0) } }
     private var editor: AppearancePanel?
     private var panel: NSPanel?
     private var contentView: ToastContentView?
@@ -215,7 +216,7 @@ final class PreviewToast {
         }
         let panelW: CGFloat = 344
         let panelH = PreviewLayout.thumbnailY + 168
-        let margin: CGFloat = 18
+        let margin = EditorAnchor.margin
         let targetFrame = NSRect(
             x: screen.visibleFrame.maxX - panelW - margin,
             y: screen.visibleFrame.minY + margin,
@@ -327,18 +328,22 @@ final class PreviewToast {
 
     private func editAppearance(_ request: AppearanceRequest) {
         guard let panel, editor == nil, !isExporting, !hiddenForCapture else { return }
+        let anchor = editorAnchor
         let draft = AppearancePanel(anchor: panel, request: request) { [weak self] result in
-            guard let self, !self.hiddenForCapture else { return }
-            self.closeEditor()
-            self.panel?.orderFrontRegardless()
-            self.isHovering = false
-            self.scheduleDismiss()
-            if let result { request.apply(result) }
+            guard let self, let draft = self.editor, !self.hiddenForCapture else { return }
+            draft.collapseEditor(to: anchor) { [weak self, weak draft] in
+                guard let self, let draft, self.editor === draft else { return }
+                self.closeEditor()
+                if !self.hiddenForCapture { self.panel?.orderFrontRegardless() }
+                self.isHovering = false
+                self.scheduleDismiss()
+                if let result { request.apply(result) }
+            }
         }
         editor = draft
         dismissWork?.cancel()
         panel.orderOut(nil)
-        draft.makeKeyAndOrderFront(nil)
+        draft.expandEditor(from: anchor)
     }
 
     private func closeEditor() {

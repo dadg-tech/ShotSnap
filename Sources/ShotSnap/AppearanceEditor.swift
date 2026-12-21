@@ -1,3 +1,4 @@
+import Carbon.HIToolbox
 import SwiftUI
 
 /// Both editors render the same source as export. A clip needs only its first
@@ -489,47 +490,101 @@ struct AppearanceRequest {
     let apply: (StyleConfig) -> Void
 }
 
-private struct DraftEditor: View {
-    let model: AppearanceModel
-    @ObservedObject var output: PreviewOutput
-    let finish: (StyleConfig?) -> Void
-
-    var body: some View {
-        VStack(spacing: 0) {
-            AppearanceEditor(model: model)
-            Divider()
-            HStack {
-                Text(localized("Только для этого захвата", "Only for this capture")).foregroundStyle(.secondary)
-                Spacer()
-                Button(localized("Отмена", "Cancel")) { finish(nil) }.keyboardShortcut(.cancelAction)
-                Button(localized("Готово", "Done")) { finish(model.resolved) }.keyboardShortcut(.defaultAction)
-                    .disabled(output.failed)
-            }.padding(14)
-        }
-    }
+private extension NSToolbarItem.Identifier {
+    static let appearanceHeading = Self("Appearance.Heading")
 }
 
 @MainActor
-final class AppearancePanel: NSPanel {
+final class AppearancePanel: NSPanel, NSToolbarDelegate {
     override var canBecomeKey: Bool { true }
+    private let model: AppearanceModel
+    private var finish: ((StyleConfig?) -> Void)?
+    private lazy var done = NSToolbarItem.editorAction(.markupDone, done: true, target: self, action: #selector(apply))
 
     init(anchor: NSWindow, request: AppearanceRequest, finish: @escaping (StyleConfig?) -> Void) {
+        model = AppearanceModel(style: request.style, source: request.source, wallpapers: request.wallpapers)
+        self.finish = finish
         let bounds = anchor.screen?.visibleFrame ?? anchor.frame
-        let width = min(724, bounds.width - 32)
-        let height = min(588, bounds.height - 72)
-        let rect = NSRect(x: anchor.frame.maxX - width, y: anchor.frame.minY, width: width, height: height)
-        super.init(contentRect: rect, styleMask: [.titled, .nonactivatingPanel, .resizable],
-                   backing: .buffered, defer: false)
+        let size = NSSize(width: min(724, bounds.width - 32), height: min(588, bounds.height - 72))
+        super.init(contentRect: NSRect(origin: anchor.frame.origin, size: size),
+                   styleMask: [.titled, .nonactivatingPanel, .resizable], backing: .buffered, defer: false)
         isReleasedWhenClosed = false
         hidesOnDeactivate = false
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         title = localized("Оформление", "Appearance")
+        toolbarStyle = .unified
+        let bar = NSToolbar(identifier: "ShotSnap.Appearance")
+        bar.displayMode = .iconOnly
+        bar.delegate = self
+        toolbar = bar
+        titleVisibility = .hidden
         contentMinSize = NSSize(width: 608, height: 420)
-        let model = AppearanceModel(style: request.style, source: request.source, wallpapers: request.wallpapers)
-        let view = NSHostingView(rootView: DraftEditor(model: model, output: model.output, finish: finish))
+        let view = NSHostingView(rootView: AppearanceEditor(model: model))
         view.sizingOptions = []
         contentView = view
-        setFrame(constrainFrameRect(frameRect(forContentRect: rect), to: anchor.screen), display: false)
+        setContentSize(size)
+        setFrame(EditorAnchor.frame(size: frame.size, from: anchor.frame, within: bounds), display: false)
+        model.onFrame = { [weak self] image in self?.done.isEnabled = image != nil }
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [.appearanceHeading, .flexibleSpace, .markupCancel, .markupDone]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        switch id {
+        case .appearanceHeading:
+            // NSPanel ignores NSWindow.subtitle. Keep the scope visible in both languages.
+            let heading = NSTextField(labelWithString: title)
+            heading.font = .preferredFont(forTextStyle: .headline)
+            let scope = NSTextField(labelWithString: localized("Только для этого захвата", "Only for this capture"))
+            scope.font = .preferredFont(forTextStyle: .caption1)
+            scope.textColor = .secondaryLabelColor
+            let stack = NSStackView(views: [heading, scope])
+            stack.orientation = .vertical
+            stack.alignment = .leading
+            stack.spacing = 0
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = title
+            item.view = stack
+            item.autovalidates = false
+            if #available(macOS 26, *) { item.isBordered = false }
+            return item
+        case .markupCancel: return .editorAction(id, done: false, target: self, action: #selector(discard))
+        case .markupDone: return done
+        default: return nil
+        }
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if handleCenterShortcut(event) { return }
+        if event.type == .keyDown, isKeyWindow,
+           event.modifierFlags.intersection([.command, .shift, .control, .option]).isEmpty {
+            switch Int(event.keyCode) {
+            case kVK_Escape: discard(); return
+            case kVK_Return, kVK_ANSI_KeypadEnter: apply(); return
+            default: break
+            }
+        }
+        super.sendEvent(event)
+    }
+
+    @objc private func discard() { complete(nil) }
+
+    @objc private func apply() {
+        guard !model.output.failed else { return }
+        complete(model.resolved)
+    }
+
+    private func complete(_ result: StyleConfig?) {
+        let callback = finish
+        finish = nil
+        callback?(result)
     }
 }

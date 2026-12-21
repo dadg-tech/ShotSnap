@@ -1050,9 +1050,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         : trimmedImage
                     let scale = shot.scaleFactor
                     let displayID = shot.displayID
+                    let anchor = self.toast.editorAnchor
                     self.toast.dismiss()
                     self.editor.open(
-                        image: baseImage,
+                        image: baseImage, anchor: anchor,
                         onDone: { [weak self] annotatedImage in
                             guard let self else { return }
                             let editedShot = CapturedShot(image: annotatedImage, scaleFactor: scale, displayID: displayID)

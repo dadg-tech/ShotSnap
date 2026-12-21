@@ -268,7 +268,8 @@ extension NSToolbarItem.Identifier {
 @MainActor
 final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate {
     private struct Session {
-        let panel: NSPanel
+        let anchor: EditorAnchor?
+        let panel: EditorKeyPanel
         let canvas: QuickEditorCanvas
         let tools: NSToolbarItemGroup
         let colors: NSSegmentedControl
@@ -281,11 +282,11 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
 
     private var session: Session?
 
-    func open(image: CGImage, onDone: @escaping (CGImage) -> Void, onCancel: @escaping () -> Void) {
+    func open(image: CGImage, anchor: EditorAnchor? = nil, onDone: @escaping (CGImage) -> Void, onCancel: @escaping () -> Void) {
         let previousCancel = session?.onCancel
         tearDown()
         let pointer = NSEvent.mouseLocation
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else {
+        guard let screen = anchor?.screen ?? NSScreen.screens.first(where: { $0.frame.contains(pointer) }) ?? NSScreen.main else {
             previousCancel?()
             onCancel()
             return
@@ -345,7 +346,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
             undo?.isEnabled = canUndo
             redo?.isEnabled = canRedo
         }
-        session = Session(panel: panel, canvas: canvas, tools: tools, colors: colors, colorWell: colorWell,
+        session = Session(anchor: anchor, panel: panel, canvas: canvas, tools: tools, colors: colors, colorWell: colorWell,
                           undo: undo, redo: redo, onDone: onDone, onCancel: onCancel)
         let toolbar = NSToolbar(identifier: "ShotSnap.Markup")
         toolbar.displayMode = .iconOnly
@@ -371,8 +372,12 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         canvas.autoresizingMask = [.width, .height]
         root.addSubview(canvas)
         panel.contentView = root
-        panel.setFrameOrigin(CGPoint(x: bounds.midX - panel.frame.width / 2, y: bounds.midY - panel.frame.height / 2))
-        panel.makeKeyAndOrderFront(nil)
+        if anchor == nil {
+            let corner = NSRect(x: bounds.maxX - EditorAnchor.margin, y: bounds.minY + EditorAnchor.margin,
+                                width: 0, height: 0)
+            panel.setFrame(EditorAnchor.frame(size: panel.frame.size, from: corner, within: bounds), display: false)
+        }
+        panel.expandEditor(from: anchor)
         previousCancel?()
     }
 
@@ -387,7 +392,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         return group
     }
 
-    private func item(_ id: NSToolbarItem.Identifier, _ label: String, symbol: String? = nil,
+    private func item(_ id: NSToolbarItem.Identifier, _ label: String, symbol: String,
                       action: Selector) -> NSToolbarItem {
         let item = NSToolbarItem(itemIdentifier: id)
         item.label = label
@@ -395,12 +400,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         item.target = self
         item.action = action
         item.autovalidates = false
-        if let symbol {
-            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-        } else {
-            item.title = label
-            item.visibilityPriority = .high
-        }
+        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
         return item
     }
 
@@ -430,15 +430,8 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
             return palette
         case .markupUndo: return session?.undo
         case .markupRedo: return session?.redo
-        case .markupCancel:
-            let cancel = item(id, localized("Отмена", "Cancel"), action: #selector(cancelEditing))
-            cancel.toolTip = localized("Отменить правки (Esc)", "Discard edits (Esc)")
-            return cancel
-        case .markupDone:
-            let done = item(id, localized("Готово", "Done"), action: #selector(finishEditing))
-            done.toolTip = localized("Применить правки (Return)", "Apply edits (Return)")
-            if #available(macOS 26, *) { done.style = .prominent }
-            return done
+        case .markupCancel: return .editorAction(id, done: false, target: self, action: #selector(cancelEditing))
+        case .markupDone: return .editorAction(id, done: true, target: self, action: #selector(finishEditing))
         default: return nil
         }
     }
@@ -493,27 +486,29 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
 
     @objc private func cancelEditing() {
         let callback = session?.onCancel
-        tearDown()
+        tearDown(animate: true)
         callback?()
     }
 
     @objc private func finishEditing() {
         guard let callback = session?.onDone, let result = session?.canvas.renderedImage() else { return }
-        tearDown()
+        tearDown(animate: true)
         callback(result)
     }
 
-    private func tearDown(closePanel: Bool = true) {
+    private func tearDown(closePanel: Bool = true, animate: Bool = false) {
         guard let closing = session else { return }
         session = nil
         closing.colorWell.disconnect()
-        closing.canvas.discard()
         closing.panel.delegate = nil
-        closing.panel.contentView = nil
-        if closePanel {
-            closing.panel.close()
-        } else {
-            closing.panel.orderOut(nil)
+        closing.panel.onCancel = nil
+        closing.panel.onDone = nil
+        closing.panel.onUndo = nil
+        closing.panel.onRedo = nil
+        closing.panel.collapseEditor(to: animate ? closing.anchor : nil) {
+            closing.canvas.discard()
+            closing.panel.contentView = nil
+            if closePanel { closing.panel.close() } else { closing.panel.orderOut(nil) }
         }
     }
 }

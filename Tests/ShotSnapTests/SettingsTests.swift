@@ -10,6 +10,19 @@ extension NSView {
 }
 
 final class SettingsTests: XCTestCase {
+    func testEditorFramesKeepPreviewCornerOnSecondaryDisplay() {
+        let screen = NSRect(x: -1440, y: 130, width: 1440, height: 860)
+        let preview = NSRect(x: -362, y: 148, width: 344, height: 302)
+        for size in [NSSize(width: 724, height: 640), NSSize(width: 1000, height: 520)] {
+            let frame = EditorAnchor.frame(size: size, from: preview, within: screen)
+            XCTAssertEqual(frame.maxX, preview.maxX)
+            XCTAssertEqual(frame.minY, preview.minY)
+            XCTAssertEqual(frame.size, size)
+        }
+        XCTAssertEqual(EditorAnchor.frame(size: NSSize(width: 2000, height: 1100),
+                                          from: preview, within: screen), screen)
+    }
+
     @MainActor
     func testRecordingPanelAndExportSharePreviewStyle() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
@@ -625,6 +638,27 @@ final class SettingsTests: XCTestCase {
         toast.restoreAfterCancellation()
         XCTAssertTrue(editor.isVisible)
         XCTAssertEqual(dismissed, 0)
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertEqual(editor.frame.maxX, panel.frame.maxX, accuracy: 1)
+        XCTAssertEqual(editor.frame.minY, panel.frame.minY, accuracy: 1)
+        XCTAssertEqual(editor.toolbarStyle, .unified)
+        let count = applied.count
+        func press(_ id: NSToolbarItem.Identifier, in draft: AppearancePanel) throws {
+            let item = try XCTUnwrap(draft.toolbar?.items.first { $0.itemIdentifier == id })
+            XCTAssertTrue(app.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+        }
+        try press(.markupCancel, in: editor)
+        for _ in 0..<100 where !panel.isVisible { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertFalse(editor.isVisible)
+        XCTAssertEqual(applied.count, count)
+        button.performClick(nil)
+        let next = try XCTUnwrap(app.windows.compactMap { $0 as? AppearancePanel }.first(where: \.isVisible))
+        try await Task.sleep(for: .milliseconds(350))
+        try press(.markupDone, in: next)
+        for _ in 0..<100 where !panel.isVisible { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(panel.isVisible)
+        XCTAssertEqual(applied.count, count + 1)
         toast.dismiss()
         XCTAssertFalse(editor.isVisible)
         XCTAssertEqual(dismissed, 1)
