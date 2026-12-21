@@ -99,7 +99,7 @@ if [ -n "${SHOTSNAP_CODESIGN_ID:-}" ]; then
     SIGN_ID="${SHOTSNAP_CODESIGN_ID}"
     if [[ "${SHOTSNAP_CODESIGN_ID}" == *"Developer ID Application"* ]]; then
         IS_DEVELOPER_ID=1
-    elif security find-identity -v -p codesigning 2>/dev/null | grep -qE "${SHOTSNAP_CODESIGN_ID}.*Developer ID Application:" ; then
+    elif [ "${SIGN_ID}" != "-" ] && security find-identity -v -p codesigning 2>/dev/null | grep -qE -- "${SHOTSNAP_CODESIGN_ID}.*Developer ID Application:"; then
         IS_DEVELOPER_ID=1
     fi
 else
