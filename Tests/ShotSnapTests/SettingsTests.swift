@@ -4,6 +4,34 @@ import XCTest
 @testable import ShotSnap
 
 final class SettingsTests: XCTestCase {
+    @MainActor
+    func testRecordingPanelAndExportSharePreviewStyle() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let hud = RecordingHUD()
+        defer { hud.dismiss() }
+        for format in ClipFormat.allCases {
+            hud.show(format: format, targetAppKitRect: nil, onStop: {}, onCancel: {})
+            let root = try XCTUnwrap(app.windows.first {
+                $0.isVisible && $0.contentView?.bounds.size == RecordingHUD.panelSize
+            }?.contentView)
+            let row = try XCTUnwrap(root.subviews.last)
+            let labels = row.subviews.compactMap { ($0 as? NSTextField)?.stringValue }
+            XCTAssertEqual(labels, ["0:00", format.rawValue.uppercased()])
+            let buttons = row.subviews.compactMap { $0 as? GlassButton }
+            XCTAssertEqual(buttons.map(\.symbolName), ["stop.fill", "xmark"])
+            XCTAssertEqual(buttons.map(\.cornerRadius), [8, 12])
+            XCTAssertTrue(buttons.allSatisfy { $0.bounds.height == 24 && row.bounds.contains($0.frame) })
+            let background = Array(root.subviews.dropLast())
+            hud.showEncoding(format: format)
+            XCTAssertEqual(root.layer?.cornerRadius, 16)
+            XCTAssertEqual(Array(root.subviews.dropLast()), background)
+            XCTAssertTrue(row.subviews.contains { $0 is NSProgressIndicator })
+            XCTAssertFalse(row.subviews.contains { $0 is GlassButton })
+            hud.dismiss()
+        }
+    }
+
     func testLanguageResolution() {
         XCTAssertEqual(AppLanguage.system.resolved(preferred: ["ru-RU", "en"]), .ru)
         XCTAssertEqual(AppLanguage.system.resolved(preferred: ["fr", "en-GB", "ru"]), .en)

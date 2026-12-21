@@ -1,6 +1,49 @@
 import AppKit
 import QuartzCore
 
+@MainActor
+enum FloatingPanelStyle {
+    static func closeButton(at origin: NSPoint) -> GlassButton {
+        GlassButton(frame: NSRect(origin: origin, size: NSSize(width: 24, height: 24)),
+                    symbolName: "xmark", style: .iconOnly, fontSize: 11, cornerRadius: 12)
+    }
+
+    static func apply(to view: NSView) {
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 16
+        view.layer?.cornerCurve = .continuous
+        view.layer?.masksToBounds = true
+
+        // Translucent macOS HUD material (solidifies when Reduce Transparency is on).
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if reduceTransparency {
+            view.layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 0.98).cgColor
+        } else {
+            let glassView = NSVisualEffectView(frame: view.bounds)
+            glassView.autoresizingMask = [.width, .height]
+            glassView.material = .hudWindow
+            glassView.blendingMode = .behindWindow
+            glassView.state = .active
+            glassView.appearance = NSAppearance(named: .darkAqua)
+            glassView.wantsLayer = true
+            glassView.layer?.cornerRadius = 16
+            glassView.layer?.cornerCurve = .continuous
+            glassView.layer?.masksToBounds = true
+            view.addSubview(glassView)
+
+            // Subtle dark tint layer for reliable vibrancy contrast.
+            let tintOverlay = NSView(frame: view.bounds)
+            tintOverlay.autoresizingMask = [.width, .height]
+            tintOverlay.wantsLayer = true
+            tintOverlay.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.42).cgColor
+            view.addSubview(tintOverlay)
+        }
+
+        view.layer?.borderWidth = 0.75
+        view.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.18).cgColor
+    }
+}
+
 /// Custom Apple-HIG translucent glass button with immediate pointer-down response,
 /// crisp hover luminance lift, SF Symbol alignment, and zero jarring Light-Mode bezels.
 final class GlassButton: NSView {

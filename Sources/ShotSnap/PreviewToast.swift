@@ -517,7 +517,6 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private var thumbMouseDownPoint: NSPoint?
     private var didStartThumbDrag = false
 
-    private let glassView = NSVisualEffectView()
     private let thumbContainer = NSView()
     private let thumbView = PassiveImageView()
     private let statusLabel = NSTextField(labelWithString: "")
@@ -607,13 +606,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         let w = frame.width
         let h = frame.height
 
-        self.closeButton = GlassButton(
-            frame: NSRect(x: w - inset - 24, y: h - 31, width: 24, height: 24),
-            symbolName: "xmark",
-            style: .iconOnly,
-            fontSize: 11,
-            cornerRadius: 12
-        )
+        self.closeButton = FloatingPanelStyle.closeButton(at: NSPoint(x: w - inset - 24, y: h - 31))
 
         // layoutTools assigns the frames for the current photo or clip.
         let toolFont = NSFont.smallSystemFontSize
@@ -663,38 +656,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
     required init?(coder: NSCoder) { fatalError() }
 
     private func setupUI() {
-        wantsLayer = true
-        layer?.cornerRadius = 16
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
-
-        // Translucent macOS HUD material (solidifies when Reduce Transparency is on).
-        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        if reduceTransparency {
-            layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 0.98).cgColor
-        } else {
-            glassView.frame = bounds
-            glassView.autoresizingMask = [.width, .height]
-            glassView.material = .hudWindow
-            glassView.blendingMode = .behindWindow
-            glassView.state = .active
-            glassView.appearance = NSAppearance(named: .darkAqua)
-            glassView.wantsLayer = true
-            glassView.layer?.cornerRadius = 16
-            glassView.layer?.cornerCurve = .continuous
-            glassView.layer?.masksToBounds = true
-            addSubview(glassView)
-
-            // Subtle dark tint layer for reliable vibrancy contrast.
-            let tintOverlay = NSView(frame: bounds)
-            tintOverlay.wantsLayer = true
-            tintOverlay.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.42).cgColor
-            addSubview(tintOverlay)
-        }
-
-        // Specular 0.5pt outer glass rim.
-        layer?.borderWidth = 0.75
-        layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.18).cgColor
+        FloatingPanelStyle.apply(to: self)
 
         let inset: CGFloat = 14
         let h = bounds.height

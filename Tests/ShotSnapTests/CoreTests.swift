@@ -13,7 +13,7 @@ final class CoreTests: XCTestCase {
     func testRecordingHUDDocksBelowTarget() {
         let visible = CGRect(x: -1000, y: 20, width: 1000, height: 780)
         let target = CGRect(x: -800, y: 250, width: 400, height: 200)
-        let hud = RecordingHUD.dockedFrame(hudSize: CGSize(width: 269, height: 44),
+        let hud = RecordingHUD.dockedFrame(hudSize: RecordingHUD.panelSize,
                                             targetRect: target, visibleFrame: visible)
         XCTAssertEqual(hud.midX, target.midX)
         XCTAssertEqual(hud.maxY, target.minY - 12)
@@ -22,7 +22,7 @@ final class CoreTests: XCTestCase {
     func testRecordingHUDFlipsAboveAndClampsAtScreenEdge() {
         let visible = CGRect(x: 0, y: 48, width: 1000, height: 750)
         let target = CGRect(x: 870, y: 72, width: 120, height: 160)
-        let hud = RecordingHUD.dockedFrame(hudSize: CGSize(width: 269, height: 44),
+        let hud = RecordingHUD.dockedFrame(hudSize: RecordingHUD.panelSize,
                                             targetRect: target, visibleFrame: visible)
         XCTAssertEqual(hud.minY, target.maxY + 12)
         XCTAssertEqual(hud.maxX, visible.maxX - 12)
@@ -31,7 +31,7 @@ final class CoreTests: XCTestCase {
     func testRecordingHUDFallsBackToBottomCenterForFullScreen() {
         let visible = CGRect(x: -1000, y: 48, width: 1000, height: 730)
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
-        let hud = RecordingHUD.dockedFrame(hudSize: CGSize(width: 269, height: 44),
+        let hud = RecordingHUD.dockedFrame(hudSize: RecordingHUD.panelSize,
                                             targetRect: target, visibleFrame: visible)
         XCTAssertEqual(hud.midX, visible.midX)
         XCTAssertEqual(hud.minY, visible.minY + 12)
