@@ -4,10 +4,50 @@ import Foundation
 import QuartzCore
 import UniformTypeIdentifiers
 
-/// Use the current AppKit button metrics for the compact panel's action rows.
+/// Native controls that work on the first click without activating ShotSnap.
+final class PreviewButton: NSButton {
+    var onClick: (() -> Void)?
+    var symbolName: String {
+        didSet { updateSymbol() }
+    }
+
+    init(_ symbol: String, title: String = "", quiet: Bool = false) {
+        symbolName = symbol
+        super.init(frame: .zero)
+        self.title = title
+        target = self
+        action = #selector(performAction)
+        setButtonType(.momentaryPushIn)
+        bezelStyle = .rounded
+        imageHugsTitle = true
+        symbolConfiguration = NSImage.SymbolConfiguration(pointSize: NSFont.systemFontSize, weight: .regular)
+        if #available(macOS 26, *) { borderShape = .capsule }
+        if quiet {
+            isBordered = false
+            showsBorderOnlyWhileMouseInside = true
+        }
+        updateSymbol()
+    }
+
+    required init?(coder: NSCoder) { nil }
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    // AppKit gives borderless symbol buttons different optical insets. Keep the
+    // alignment rectangle equal to the hit area for every control in the row.
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
+    private func updateSymbol() {
+        image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+        imagePosition = title.isEmpty ? .imageOnly : .imageLeading
+    }
+
+    @objc private func performAction() { onClick?() }
+}
+
 @MainActor
 private enum PreviewLayout {
-    static let buttonHeight = NSButton(title: localized("Копировать", "Copy"), target: nil, action: nil).intrinsicContentSize.height
+    static let buttonHeight = ceil(PreviewButton("doc.on.doc", title: localized("Копировать", "Copy")).intrinsicContentSize.height)
     static let actionsY: CGFloat = 14
     static let toolsY = actionsY + buttonHeight + 6
     static let appearanceY = toolsY + buttonHeight + 6
@@ -138,7 +178,7 @@ final class PreviewToast {
             backing: .buffered,
             defer: false
         )
-        p.appearance = NSAppearance(named: .darkAqua)
+        p.becomesKeyOnlyIfNeeded = true
         p.level = .floating
         p.hidesOnDeactivate = false
         p.isOpaque = false
@@ -207,6 +247,7 @@ final class PreviewToast {
         guard let panel, let screen = panel.screen, trimEditor == nil, !isExporting, !hiddenForCapture else { return }
         let frame = ClipTrimEditor.expandedFrame(from: panel.frame, within: screen.visibleFrame)
         let view = ClipTrimEditor(compactFrame: panel.frame, size: frame.size)
+        view.appearance = NSAppearance(named: .darkAqua)
         trimEditor = view
         dismissWork?.cancel()
         panel.contentView = nil
@@ -405,7 +446,6 @@ final class ThemeSwatchButton: NSView {
             ]
         }
         dotLayer.borderWidth = 0.5
-        dotLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.22).cgColor
         updateRing()
     }
 
@@ -425,15 +465,21 @@ final class ThemeSwatchButton: NSView {
         CATransaction.commit()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateRing()
+    }
+
     private func updateRing() {
         setAccessibilitySelected(isSelected)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
+        dotLayer.borderColor = NSColor.labelColor.withAlphaComponent(0.22).cgColor
         if isSelected {
-            ringLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.95).cgColor
+            ringLayer.borderColor = NSColor.controlAccentColor.cgColor
         } else if isHovered {
-            ringLayer.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.40).cgColor
+            ringLayer.borderColor = NSColor.secondaryLabelColor.cgColor
         } else {
             ringLayer.borderColor = NSColor.clear.cgColor
         }
@@ -494,7 +540,7 @@ private final class PassiveImageView: NSImageView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
-private final class ToastContentView: NSView, NSDraggingSource {
+private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
     private var pngData: Data
     private var previewImage: NSImage?
     private var imgWidth: Int
@@ -521,32 +567,30 @@ private final class ToastContentView: NSView, NSDraggingSource {
     private let thumbView = PassiveImageView()
     private let statusLabel = NSTextField(labelWithString: "")
     private let dimensionLabel = NSTextField(labelWithString: "")
-    private let closeButton: GlassButton
-    private let cleanButton: GlassButton
-    private let ocrButton: GlassButton
-    private let pinButton: GlassButton
-    private let editButton: GlassButton
-    private let liveButton: GlassButton
-    private let trimButton = GlassButton(frame: .zero, title: localized("Обрезать", "Trim"), symbolName: "scissors",
-                                         fontSize: NSFont.smallSystemFontSize)
+    private let closeButton = PreviewButton("xmark", quiet: true)
+    private let cleanButton = PreviewButton("eraser", quiet: true)
+    private let ocrButton = PreviewButton("text.viewfinder", title: "OCR", quiet: true)
+    private let pinButton = PreviewButton("pin", quiet: true)
+    private let editButton = PreviewButton("pencil", quiet: true)
+    private let liveButton = PreviewButton("record.circle", quiet: true)
+    private let trimButton = PreviewButton("scissors", title: localized("Обрезать", "Trim"), quiet: true)
+    private let toolRow = NSStackView()
+    private let actionRow = NSStackView()
     private var clipTrim: PreviewToast.Trim?
     private(set) var clipURL: URL?
     private var fileSizeBytes: Int64?
     private var isExporting = false
-    private let revealButton: GlassButton
-    private let copyButton: GlassButton
-    private let sendButton: GlassButton
-    private let appearanceButton = GlassButton(
-        frame: NSRect(x: 14, y: PreviewLayout.appearanceY, width: 124, height: PreviewLayout.buttonHeight),
-        title: localized("Оформление", "Appearance"), symbolName: "slider.horizontal.3", fontSize: NSFont.systemFontSize
-    )
+    private let revealButton = PreviewButton("folder")
+    private let copyButton = PreviewButton("doc.on.doc", title: localized("Копировать", "Copy"))
+    private let sendButton = PreviewButton("doc.on.clipboard", title: localized("Вставить", "Paste"))
+    private let appearanceButton = PreviewButton("slider.horizontal.3", title: localized("Оформление", "Appearance"), quiet: true)
     private var swatchButtons: [ThemeSwatchButton] = []
     private var wallpapers: WallpaperPreviews?
     private var wallpaperTask: Task<Void, Never>?
     private var quickPreview: AppearanceModel?
-    private var pendingTool: (button: GlassButton, target: pid_t?, changeCount: Int)?
+    private var pendingTool: (button: PreviewButton, target: pid_t?, changeCount: Int)?
 
-    private var tools: [GlassButton] {
+    private var tools: [PreviewButton] {
         [appearanceButton, cleanButton, ocrButton, pinButton, editButton, liveButton,
          trimButton, revealButton, copyButton, sendButton]
     }
@@ -601,52 +645,6 @@ private final class ToastContentView: NSView, NSDraggingSource {
         self.onHoverChanged = onHoverChanged
         self.onOCRFeedbackChanged = onOCRFeedbackChanged
 
-        let inset: CGFloat = 14
-        let gap: CGFloat = 7
-        let w = frame.width
-        let h = frame.height
-
-        self.closeButton = FloatingPanelStyle.closeButton(at: NSPoint(x: w - inset - 24, y: h - 31))
-
-        // layoutTools assigns the frames for the current photo or clip.
-        let toolFont = NSFont.smallSystemFontSize
-        self.cleanButton = GlassButton(frame: .zero, fontSize: toolFont)
-        self.ocrButton = GlassButton(frame: .zero, title: "OCR", symbolName: "text.viewfinder", fontSize: toolFont)
-        self.pinButton = GlassButton(frame: .zero, symbolName: "pin", fontSize: toolFont)
-        self.editButton = GlassButton(frame: .zero, symbolName: "pencil", fontSize: toolFont)
-        self.liveButton = GlassButton(frame: .zero, symbolName: "record.circle",
-                                      style: .activeTint(.systemRed), fontSize: toolFont)
-
-        let actionY = PreviewLayout.actionsY
-        let actionH = PreviewLayout.buttonHeight
-        let revealW: CGFloat = 34
-        let copyW = (w - inset * 2 - revealW - 2 * gap) / 2
-        let sendX = inset + revealW + gap + copyW + gap
-
-        self.revealButton = GlassButton(
-            frame: NSRect(x: inset, y: actionY, width: revealW, height: actionH),
-            symbolName: "folder",
-            style: .secondary,
-            fontSize: NSFont.systemFontSize,
-            cornerRadius: 9
-        )
-        self.copyButton = GlassButton(
-            frame: NSRect(x: inset + revealW + gap, y: actionY, width: copyW, height: actionH),
-            title: localized("Копировать", "Copy"),
-            symbolName: "doc.on.doc",
-            style: .secondary,
-            fontSize: NSFont.systemFontSize,
-            cornerRadius: 9
-        )
-        self.sendButton = GlassButton(
-            frame: NSRect(x: sendX, y: actionY, width: w - sendX - inset, height: actionH),
-            title: localized("Вставить", "Paste"),
-            symbolName: "doc.on.clipboard",
-            style: .primary,
-            fontSize: NSFont.systemFontSize,
-            cornerRadius: 9
-        )
-
         super.init(frame: frame)
         setupUI()
     }
@@ -655,7 +653,13 @@ private final class ToastContentView: NSView, NSDraggingSource {
     required init?(coder: NSCoder) { fatalError() }
 
     private func setupUI() {
-        FloatingPanelStyle.apply(to: self)
+        material = .popover
+        blendingMode = .behindWindow
+        state = .active
+        wantsLayer = true
+        layer?.cornerRadius = 16
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
 
         let inset: CGFloat = 14
         let h = bounds.height
@@ -663,14 +667,17 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
         // Header row
         statusLabel.frame = NSRect(x: inset, y: h - 28, width: w - inset * 2 - 28, height: 18)
-        statusLabel.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
-        statusLabel.textColor = NSColor(calibratedWhite: 0.96, alpha: 0.96)
+        statusLabel.font = NSFont.systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        statusLabel.textColor = .labelColor
         statusLabel.lineBreakMode = .byTruncatingTail
         statusLabel.stringValue = statusText
         addSubview(statusLabel)
 
+        let side = PreviewLayout.buttonHeight
+        closeButton.frame = CGRect(x: w - inset - side, y: h - 19 - side / 2, width: side, height: side)
         closeButton.toolTip = localized("Закрыть", "Close")
         closeButton.onClick = onDismissRequested
+        closeButton.setAccessibilityLabel(closeButton.toolTip)
         addSubview(closeButton)
 
         // Thumbnail preview well
@@ -680,9 +687,8 @@ private final class ToastContentView: NSView, NSDraggingSource {
         thumbContainer.wantsLayer = true
         thumbContainer.layer?.cornerRadius = 10
         thumbContainer.layer?.cornerCurve = .continuous
-        thumbContainer.layer?.backgroundColor = NSColor(calibratedWhite: 0.0, alpha: 0.34).cgColor
+        updateThumbnailColors()
         thumbContainer.layer?.borderWidth = 0.5
-        thumbContainer.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.10).cgColor
         thumbContainer.layer?.masksToBounds = true
         addSubview(thumbContainer)
 
@@ -692,58 +698,81 @@ private final class ToastContentView: NSView, NSDraggingSource {
         thumbContainer.addSubview(thumbView)
 
         rebuildSwatches()
+        appearanceButton.frame = CGRect(x: inset, y: PreviewLayout.appearanceY,
+                                        width: ceil(appearanceButton.intrinsicContentSize.width), height: PreviewLayout.buttonHeight)
         appearanceButton.onClick = { [weak self] in self?.beginAppearance() }
         addSubview(appearanceButton)
         dimensionLabel.lineBreakMode = .byTruncatingTail
         dimensionLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium)
-        dimensionLabel.textColor = NSColor(calibratedWhite: 0.72, alpha: 0.88)
+        dimensionLabel.textColor = .secondaryLabelColor
         dimensionLabel.alignment = .right
         updateDimensions()
         addSubview(dimensionLabel)
 
+        for (row, y) in [(toolRow, PreviewLayout.toolsY), (actionRow, PreviewLayout.actionsY)] {
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 6
+            row.frame = NSRect(x: inset, y: y, width: w - 2 * inset, height: PreviewLayout.buttonHeight)
+            addSubview(row)
+        }
+        toolRow.distribution = .fillEqually
+        toolRow.spacing = clipURL == nil ? 4 : 5
+        actionRow.distribution = .fill
+        revealButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        sendButton.bezelColor = .controlAccentColor
+        if #available(macOS 26, *) { sendButton.tintProminence = .primary }
         // Tools row
         updateCleanupButton(enabled: cleanEnabled)
         cleanButton.onClick = { [weak self] in self?.toggleCleanup() }
-        addSubview(cleanButton)
+        toolRow.addArrangedSubview(cleanButton)
 
         ocrButton.toolTip = localized("Скопировать распознанный текст", "Copy recognized text")
+        ocrButton.setAccessibilityLabel(ocrButton.toolTip)
         ocrButton.onClick = { [weak self] in self?.handleOCRClick() }
-        addSubview(ocrButton)
+        toolRow.addArrangedSubview(ocrButton)
 
         pinButton.toolTip = localized("Закрепить на экране", "Pin to Screen")
         pinButton.onClick = { [weak self] in self?.actions.onPin() }
-        addSubview(pinButton)
+        toolRow.addArrangedSubview(pinButton)
 
         editButton.toolTip = localized("Добавить пометки или скрыть часть снимка", "Annotate or redact the screenshot")
         editButton.onClick = { [weak self] in self?.actions.onEdit() }
-        addSubview(editButton)
+        toolRow.addArrangedSubview(editButton)
 
-        liveButton.toolTip = localized("Записать клип этой области", "Record a clip of this area")
         liveButton.onClick = { [weak self] in
             guard let self else { return }
             if let toggle = self.actions.onToggleClipFormat { toggle() }
             else { self.actions.onLive?() }
         }
-        addSubview(liveButton)
         trimButton.toolTip = localized("Выбрать начало и конец клипа", "Select clip start and end")
         trimButton.onClick = { [weak self] in self?.beginTrim() }
-        addSubview(trimButton)
-        layoutTools()
+        toolRow.addArrangedSubview(trimButton)
+        toolRow.addArrangedSubview(liveButton)
 
         // Bottom primary action row
         revealButton.toolTip = localized("Показать в Finder", "Show in Finder")
         revealButton.isEnabled = hasSavedFile
         revealButton.onClick = { [weak self] in self?.actions.onRevealInFinder() }
-        addSubview(revealButton)
+        actionRow.addArrangedSubview(revealButton)
 
         copyButton.toolTip = clipURL == nil ? localized("Скопировать снимок", "Copy Screenshot") : localized("Скопировать файл клипа", "Copy Clip File")
         copyButton.onClick = { [weak self] in self?.handleCopyClick() }
-        addSubview(copyButton)
+        actionRow.addArrangedSubview(copyButton)
 
         sendButton.toolTip = sendLabel
+        sendButton.setAccessibilityLabel(sendLabel)
         sendButton.onClick = { [weak self] in self?.actions.onSend() }
-        addSubview(sendButton)
+        actionRow.addArrangedSubview(sendButton)
+        copyButton.widthAnchor.constraint(equalTo: sendButton.widthAnchor).isActive = true
+        for row in [toolRow, actionRow] {
+            for button in row.arrangedSubviews {
+                button.heightAnchor.constraint(equalTo: row.heightAnchor).isActive = true
+            }
+        }
 
+        layoutTools()
+        for button in [revealButton, pinButton, editButton] { button.setAccessibilityLabel(button.toolTip) }
         // All tools resolve their actions from the most recently published image
         // or clip URL. Never retain an old export's copy / paste closure.
         // Cleanup, like swatches, can immediately supersede an in-flight quick edit.
@@ -769,7 +798,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         guard let pending = pendingTool else { return }
         pendingTool = nil
         let button = pending.button
-        guard window?.isVisible == true, !isExporting, button.isEnabled, !button.isHidden else { return }
+        guard window?.isVisible == true, !isExporting, button.isEnabled, !button.isHiddenOrHasHiddenAncestor else { return }
         if button === sendButton &&
             (pending.target == nil || pending.target != NSWorkspace.shared.frontmostApplication?.processIdentifier) {
             statusLabel.stringValue = localized("Приложение сменилось. Повторите вставку", "App changed. Try pasting again")
@@ -791,9 +820,10 @@ private final class ToastContentView: NSView, NSDraggingSource {
 
     private func updateCleanupButton(enabled: Bool) {
         cleanButton.symbolName = enabled ? "eraser.fill" : "eraser"
-        cleanButton.style = enabled ? .activeTint(.systemTeal) : .secondary
+        cleanButton.contentTintColor = enabled ? .controlAccentColor : nil
         cleanButton.toolTip = enabled ? localized("Отключить очистку поста", "Disable post cleanup")
                                       : localized("Включить очистку поста", "Enable post cleanup")
+        cleanButton.setAccessibilityLabel(cleanButton.toolTip)
     }
 
     private func toggleCleanup() {
@@ -892,6 +922,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         updateDimensions()
         sendButton.title = localized("Вставить", "Paste")
         sendButton.toolTip = sendLabel
+        sendButton.setAccessibilityLabel(sendLabel)
         revealButton.isEnabled = hasSavedFile
 
         updateCleanupButton(enabled: cleanEnabled)
@@ -904,8 +935,11 @@ private final class ToastContentView: NSView, NSDraggingSource {
             liveButton.toolTip = localized("Экспорт в \(liveButton.title)", "Export as \(liveButton.title)")
             liveButton.title = localized("В ", "To ") + destination.rawValue.uppercased()
             liveButton.symbolName = "arrow.triangle.2.circlepath"
-            liveButton.style = .secondary
+        } else {
+            liveButton.symbolName = "record.circle"
+            liveButton.toolTip = localized("Записать клип этой области", "Record a clip of this area") + " (\(liveButton.title))"
         }
+        liveButton.setAccessibilityLabel(liveButton.toolTip)
     }
 
     func setExporting(_ message: String?, failure: String?) {
@@ -974,23 +1008,20 @@ private final class ToastContentView: NSView, NSDraggingSource {
                                       height: bounds.height - 38 - thumbBottom)
         thumbView.frame = thumbContainer.bounds.insetBy(dx: 4, dy: 4)
 
-        let photoButtons = [cleanButton, ocrButton, pinButton, editButton]
-        for button in photoButtons + [liveButton, trimButton] { button.isHidden = true }
-        guard !readOnlyClip else { return }
-        let buttons: [GlassButton]
-        if clipURL == nil {
-            buttons = actions.onLive == nil ? photoButtons : photoButtons + [liveButton]
-        } else {
-            buttons = clipTrim == nil ? [cleanButton, liveButton] : [cleanButton, trimButton, liveButton]
-        }
-        let visibleCount = buttons.count
-        guard visibleCount > 0 else { return }
-        let width = (bounds.width - 28 - CGFloat(visibleCount - 1) * 7) / CGFloat(visibleCount)
-        for (index, button) in buttons.enumerated() {
-            button.isHidden = false
-            button.frame = CGRect(x: 14 + CGFloat(index) * (width + 7), y: PreviewLayout.toolsY,
-                                  width: width, height: PreviewLayout.buttonHeight)
-        }
+        toolRow.isHidden = readOnlyClip
+        for button in [ocrButton, pinButton, editButton] { button.isHidden = clipURL != nil }
+        trimButton.isHidden = clipURL == nil || clipTrim == nil
+        liveButton.isHidden = clipURL == nil ? actions.onLive == nil : readOnlyClip
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateThumbnailColors()
+    }
+
+    private func updateThumbnailColors() {
+        thumbContainer.layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.07).cgColor
+        thumbContainer.layer?.borderColor = NSColor.separatorColor.cgColor
     }
 
     override func updateTrackingAreas() {
@@ -1065,7 +1096,7 @@ private final class ToastContentView: NSView, NSDraggingSource {
         isReading = true
         ocrButton.title = ""
         ocrButton.symbolName = "ellipsis"
-        ocrButton.style = .secondary
+        ocrButton.contentTintColor = nil
         onOCRFeedbackChanged(true)
         actions.onOCR { [weak self] found in
             self?.showOCRResult(found)
@@ -1076,11 +1107,11 @@ private final class ToastContentView: NSView, NSDraggingSource {
         isReading = false
         ocrButton.title = found ? "" : localized("Нет", "None")
         ocrButton.symbolName = found ? "checkmark" : "exclamationmark.circle"
-        ocrButton.style = found ? .activeTint(.systemGreen) : .secondary
+        ocrButton.contentTintColor = found ? .systemGreen : nil
         let reset = DispatchWorkItem { [weak self] in
             self?.ocrButton.title = "OCR"
             self?.ocrButton.symbolName = "text.viewfinder"
-            self?.ocrButton.style = .secondary
+            self?.ocrButton.contentTintColor = nil
             self?.ocrFeedbackReset = nil
             self?.onOCRFeedbackChanged(false)
         }
@@ -1093,11 +1124,11 @@ private final class ToastContentView: NSView, NSDraggingSource {
         copyFeedbackReset?.cancel()
         copyButton.title = localized("Готово", "Done")
         copyButton.symbolName = "checkmark"
-        copyButton.style = .activeTint(.systemGreen)
+        copyButton.contentTintColor = .systemGreen
         let reset = DispatchWorkItem { [weak self] in
             self?.copyButton.title = localized("Копировать", "Copy")
             self?.copyButton.symbolName = "doc.on.doc"
-            self?.copyButton.style = .secondary
+            self?.copyButton.contentTintColor = nil
             self?.copyFeedbackReset = nil
         }
         copyFeedbackReset = reset

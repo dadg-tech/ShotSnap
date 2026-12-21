@@ -3,6 +3,12 @@ import Carbon.HIToolbox
 import XCTest
 @testable import ShotSnap
 
+extension NSView {
+    @MainActor var previewButtons: [PreviewButton] {
+        subviews.compactMap { $0 as? PreviewButton } + subviews.flatMap(\.previewButtons)
+    }
+}
+
 final class SettingsTests: XCTestCase {
     @MainActor
     func testRecordingPanelAndExportSharePreviewStyle() throws {
@@ -292,21 +298,13 @@ final class SettingsTests: XCTestCase {
             XCTAssertTrue(common.isSubset(of: palette))
             XCTAssertTrue(palette.contains(theme))
         }
-        for (name, title, width) in [("text.viewfinder", "OCR", 57.6), ("doc.on.clipboard", localized("Вставить", "Paste"), 134.0),
-                                     ("slider.horizontal.3", localized("Оформление", "Appearance"), 124.0)] {
-            let height = NSButton(title: title, target: nil, action: nil).intrinsicContentSize.height
-            let button = GlassButton(frame: CGRect(x: 0, y: 0, width: width, height: height),
-                                     title: title, symbolName: name,
-                                     fontSize: title == "OCR" ? NSFont.smallSystemFontSize : NSFont.systemFontSize)
-            button.layoutSubtreeIfNeeded()
-            let icon = try XCTUnwrap(button.subviews.compactMap { $0 as? NSImageView }.first)
-            let label = try XCTUnwrap(button.subviews.compactMap { $0 as? NSTextField }.first)
-            XCTAssertNotNil(icon.image, name)
-            XCTAssertGreaterThanOrEqual(label.frame.width, label.intrinsicContentSize.width, title)
-            let text = label.frame.insetBy(dx: 4, dy: 0)
-            XCTAssertGreaterThanOrEqual(text.width, label.attributedStringValue.size().width, title)
-            XCTAssertEqual(icon.frame.union(text).midX, button.bounds.midX, accuracy: 0.5)
-            XCTAssertEqual(icon.frame.midY, label.frame.midY, accuracy: 0.5)
+        for (symbol, title, width) in [("text.viewfinder", "OCR", 60.0), ("record.circle", "MP4", 60.0),
+                                       ("doc.on.clipboard", "Вставить", 134.0), ("doc.on.doc", "Копировать", 134.0),
+                                       ("scissors", "Обрезать", 102.0), ("arrow.triangle.2.circlepath", "To MP4", 102.0)] {
+            let button = PreviewButton(symbol, title: title, quiet: width < 134)
+            XCTAssertNotNil(button.image)
+            XCTAssertTrue(button.imageHugsTitle)
+            XCTAssertLessThanOrEqual(button.intrinsicContentSize.width, width, title)
         }
     }
 
@@ -342,10 +340,10 @@ final class SettingsTests: XCTestCase {
             $0.isVisible && $0.contentView?.subviews.contains { $0 is ThemeSwatchButton } == true
         })
         let content = try XCTUnwrap(panel.contentView)
-        func button(_ label: String) -> GlassButton? {
-            content.subviews.compactMap { $0 as? GlassButton }.first { $0.toolTip == label }
+        func button(_ label: String) -> PreviewButton? {
+            content.previewButtons.first { $0.toolTip == label }
         }
-        defer { _ = button(localized("Закрыть", "Close"))?.accessibilityPerformPress() }
+        defer { button(localized("Закрыть", "Close"))?.performClick(nil) }
         let initial = content.subviews.compactMap { $0 as? ThemeSwatchButton }
         for theme in [BackgroundTheme.apricot, .jade, .blackCherry] {
             let swatch = try XCTUnwrap(initial.first { $0.theme == theme })
@@ -397,23 +395,35 @@ final class SettingsTests: XCTestCase {
             let content = try XCTUnwrap(app.windows.compactMap(\.contentView).first {
                 $0.subviews.contains { $0 is ThemeSwatchButton } && $0.window?.isVisible == true
             })
-            let eraser = try XCTUnwrap(content.subviews.compactMap { $0 as? GlassButton }.first {
+            content.layoutSubtreeIfNeeded()
+            let eraser = try XCTUnwrap(content.previewButtons.first {
                 $0.symbolName == (isClip ? "eraser.fill" : "eraser")
             })
+            let height = try XCTUnwrap(content.previewButtons.first { $0.symbolName == "doc.on.doc" }).intrinsicContentSize.height
+            let visible = content.previewButtons.filter { !$0.isHiddenOrHasHiddenAncestor }
+            for button in visible {
+                XCTAssertEqual(button.bounds.height, height, accuracy: 0.5, button.symbolName)
+            }
+            let row = visible.filter { $0.superview === eraser.superview }
+            XCTAssertEqual(row.count, isClip ? 2 : 4)
+            for button in row {
+                XCTAssertEqual(button.bounds.width, eraser.bounds.width, accuracy: 0.5)
+                XCTAssertEqual(button.frame.midY, eraser.frame.midY, accuracy: 0.5)
+            }
             for name in ["eraser", "eraser.fill"] {
                 XCTAssertNotNil(NSImage(systemSymbolName: name, accessibilityDescription: nil))
             }
-            XCTAssertTrue(eraser.accessibilityPerformPress())
+            eraser.performClick(nil)
             XCTAssertEqual(eraser.symbolName, isClip ? "eraser" : "eraser.fill")
             XCTAssertTrue(content.window?.isVisible == true)
             XCTAssertFalse(app.windows.contains { $0 is AppearancePanel && $0.isVisible })
             let swatch = try XCTUnwrap(content.subviews.compactMap { $0 as? ThemeSwatchButton }.first { $0.theme == .jade })
             XCTAssertTrue(swatch.accessibilityPerformPress())
-            XCTAssertTrue(eraser.accessibilityPerformPress())
+            eraser.performClick(nil)
             XCTAssertEqual(edits.map(\.theme), [.iris, .jade, .jade])
             XCTAssertEqual(edits.map(\.stripPostUI), [!isClip, !isClip, isClip])
             XCTAssertTrue(edits.allSatisfy { $0.autoTrimMargins == style.autoTrimMargins })
-            XCTAssertTrue(eraser.accessibilityPerformPress())
+            eraser.performClick(nil)
             if isClip { toast.setClipEncoding(nil, error: true) } else { toast.setPhotoRendering(false) }
             XCTAssertEqual(eraser.symbolName, isClip ? "eraser.fill" : "eraser")
             XCTAssertFalse(swatch.isSelected)
@@ -454,9 +464,9 @@ final class SettingsTests: XCTestCase {
         }
         show()
         let panel = try XCTUnwrap(app.windows.first { window in
-            window.contentView?.subviews.contains(where: { ($0 as? GlassButton)?.title == localized("Оформление", "Appearance") }) == true
+            window.contentView?.previewButtons.contains(where: { $0.title == localized("Оформление", "Appearance") }) == true
         })
-        let button = try XCTUnwrap(panel.contentView?.subviews.compactMap { $0 as? GlassButton }
+        let button = try XCTUnwrap(panel.contentView?.previewButtons
             .first { $0.title == localized("Оформление", "Appearance") })
         toast.hideForCapture()
         XCTAssertFalse(panel.isVisible)
@@ -469,12 +479,24 @@ final class SettingsTests: XCTestCase {
         func swatch(_ theme: BackgroundTheme) throws -> ThemeSwatchButton {
             try XCTUnwrap(content.subviews.compactMap { $0 as? ThemeSwatchButton }.first { $0.theme == theme })
         }
-        func action(_ title: String) throws -> GlassButton {
-            try XCTUnwrap(content.subviews.compactMap { $0 as? GlassButton }.first { $0.title == title && !$0.isHidden })
+        func action(_ title: String) throws -> PreviewButton {
+            try XCTUnwrap(content.previewButtons.first { $0.title == title && !$0.isHidden })
         }
-        let nativeHeight = NSButton(title: localized("Копировать", "Copy"), target: nil, action: nil).intrinsicContentSize.height
-        for name in [localized("Копировать", "Copy"), localized("Вставить", "Paste"), "OCR", localized("Оформление", "Appearance")] {
-            XCTAssertEqual(try action(name).frame.height, nativeHeight, accuracy: 0.5)
+        content.layoutSubtreeIfNeeded()
+        let nativeHeight = try action(localized("Копировать", "Copy")).intrinsicContentSize.height
+        XCTAssertFalse(panel.isKeyWindow)
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        for control in content.previewButtons where !control.isHiddenOrHasHiddenAncestor {
+            XCTAssertTrue(content.bounds.contains(control.convert(control.bounds, to: content)))
+            XCTAssertNotNil(control.image)
+            XCTAssertEqual(control.bounds.height, nativeHeight, accuracy: 0.5, control.symbolName)
+            XCTAssertFalse(control.mouseDownCanMoveWindow)
+        }
+        let row = try XCTUnwrap(try action("OCR").superview)
+        let tools = row.previewButtons.filter { !$0.isHiddenOrHasHiddenAncestor }
+        XCTAssertEqual(tools.count, 5)
+        for button in tools {
+            XCTAssertEqual(button.bounds.width, 60, accuracy: 0.5)
         }
         XCTAssertTrue(try swatch(.apricot).accessibilityPerformPress())
         XCTAssertTrue(try swatch(.jade).accessibilityPerformPress())
@@ -482,12 +504,12 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(app.windows.contains { $0 is AppearancePanel && $0.isVisible })
         XCTAssertTrue(try swatch(.jade).isSelected)
         XCTAssertEqual(applied, [.apricot, .jade])
-        XCTAssertTrue(try action(localized("Копировать", "Copy")).accessibilityPerformPress())
+        try action(localized("Копировать", "Copy")).performClick(nil)
         XCTAssertTrue(try action(localized("Вставить", "Paste")).isEnabled)
         XCTAssertEqual(try action(localized("Вставить", "Paste")).accessibilityLabel(),
                        localized("Вставить в Telegram", "Paste into Telegram"))
         XCTAssertTrue(try action("OCR").isEnabled)
-        XCTAssertNil(content.subviews.first { ($0 as? GlassButton)?.title == localized("Готово", "Done") })
+        XCTAssertNil(content.previewButtons.first { $0.title == localized("Готово", "Done") })
         XCTAssertTrue(copied.isEmpty)
         show(.apricot) // A stale save completion must not release a queued action.
         XCTAssertTrue(try swatch(.jade).isSelected)
@@ -501,7 +523,7 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(try swatch(.blackCherry).isSelected)
         toast.setPhotoRendering(false) // A failed export restores the old image and actions.
         XCTAssertTrue(try swatch(.jade).isSelected)
-        XCTAssertTrue(button.accessibilityPerformPress())
+        button.performClick(nil)
         let editor = try XCTUnwrap(app.windows.compactMap { $0 as? AppearancePanel }.first(where: \.isVisible))
         XCTAssertFalse(panel.isVisible)
         toast.hideForCapture()

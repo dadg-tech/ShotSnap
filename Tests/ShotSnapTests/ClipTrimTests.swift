@@ -46,11 +46,18 @@ final class ClipTrimTests: XCTestCase {
             let panel = try XCTUnwrap(app.windows.first {
                 $0.isVisible && $0.contentView?.subviews.contains { $0 is ThemeSwatchButton } == true
             })
-            let buttons = try XCTUnwrap(panel.contentView).subviews.compactMap { $0 as? GlassButton }
-            defer { _ = buttons.first { $0.symbolName == "xmark" }?.accessibilityPerformPress() }
+            let buttons = try XCTUnwrap(panel.contentView).previewButtons
+            defer { buttons.first { $0.symbolName == "xmark" }?.performClick(nil) }
             try await Task.sleep(for: .milliseconds(300))
             let initial = panel.frame
-            XCTAssertTrue(try XCTUnwrap(buttons.first { $0.symbolName == "scissors" }).accessibilityPerformPress())
+            let trimButton = try XCTUnwrap(buttons.first { $0.symbolName == "scissors" })
+            let tools = buttons.filter { $0.superview === trimButton.superview && !$0.isHiddenOrHasHiddenAncestor }
+            XCTAssertEqual(tools.count, 3)
+            for button in tools {
+                XCTAssertEqual(button.bounds.width, 102, accuracy: 0.5)
+                XCTAssertEqual(button.bounds.height, trimButton.bounds.height, accuracy: 0.5)
+            }
+            trimButton.performClick(nil)
             let editor = try XCTUnwrap(panel.contentView as? ClipTrimEditor)
             let view = try XCTUnwrap(editor.subviews.compactMap { $0 as? AVPlayerView }.first)
             for _ in 0..<300 where view.isHidden && panel.contentView === editor {
