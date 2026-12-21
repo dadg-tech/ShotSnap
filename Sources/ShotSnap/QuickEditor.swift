@@ -289,8 +289,8 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
     private var session: Session?
     var isCollapsing: Bool { controls?.panel.isCollapsing == true }
 
-    func orderReturningPreview(_ preview: NSPanel) {
-        controls?.panel.orderReturningPreview(preview)
+    func orderReturningPreview(_ preview: NSPanel, thumbnail: NSView) {
+        controls?.panel.orderReturningPreview(preview, thumbnail: thumbnail)
     }
 
     func prepare() {

@@ -282,7 +282,21 @@ final class SettingsTests: XCTestCase {
         let cancel = try XCTUnwrap(window.toolbar?.items.first { $0.itemIdentifier == .markupCancel })
         XCTAssertTrue(app.sendAction(try XCTUnwrap(cancel.action), to: cancel.target, from: cancel))
         XCTAssertEqual(cancellations, 1)
+        let preview = NSPanel(contentRect: anchor.compact, styleMask: [.borderless, .nonactivatingPanel],
+                              backing: .buffered, defer: false)
+        defer { preview.orderOut(nil) }
+        let thumbnail = NSImageView()
+        preview.contentView?.addSubview(thumbnail)
+        editor.orderReturningPreview(preview, thumbnail: thumbnail)
+        if editor.isCollapsing {
+            XCTAssertTrue(preview.isVisible)
+            XCTAssertTrue(preview.ignoresMouseEvents)
+            XCTAssertTrue(thumbnail.isHidden)
+        }
         editor.open(image: image, anchor: anchor, onDone: { _ in XCTFail() }, onCancel: { cancellations += 1 })
+        XCTAssertFalse(preview.ignoresMouseEvents)
+        XCTAssertFalse(thumbnail.isHidden)
+        XCTAssertEqual(preview.alphaValue, 1, accuracy: 0.01)
         let canvas = try XCTUnwrap(window.contentView)
         try await Task.sleep(for: .milliseconds(350))
         XCTAssertTrue(window.contentView === canvas)
@@ -725,6 +739,11 @@ final class SettingsTests: XCTestCase {
         func press(_ id: NSToolbarItem.Identifier, in draft: AppearancePanel) throws {
             let item = try XCTUnwrap(draft.toolbar?.items.first { $0.itemIdentifier == id })
             XCTAssertTrue(app.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+            if draft.isCollapsing {
+                XCTAssertTrue(panel.isVisible)
+                XCTAssertTrue(panel.ignoresMouseEvents)
+                XCTAssertEqual(panel.alphaValue, 1, accuracy: 0.01)
+            }
         }
         try press(.markupCancel, in: editor)
         for _ in 0..<100 where !panel.isVisible || panel.ignoresMouseEvents {

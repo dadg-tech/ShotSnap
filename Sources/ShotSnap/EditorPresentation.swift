@@ -79,14 +79,19 @@ class EditorPanel: NSPanel {
     private var refresh: Task<Void, Never>?
     private var windowSize: CGSize = .zero
     private weak var returningPreview: NSPanel?
+    private weak var returningThumbnail: NSView?
     private var onCollapse: (() -> Void)?
     var isCollapsing: Bool { onCollapse != nil }
 
-    func orderReturningPreview(_ preview: NSPanel) {
-        // A short or repositioned editor may not cover the preview's frame.
+    /// Keep the real material, buttons and selection ring underneath the
+    /// shrinking surface. Only the shared image belongs to the overlay.
+    func orderReturningPreview(_ preview: NSPanel, thumbnail: NSView) {
+        guard isCollapsing else { return }
         returningPreview = preview
-        preview.alphaValue = 0
-        preview.order(.below, relativeTo: overlay.windowNumber)
+        returningThumbnail = thumbnail
+        thumbnail.isHidden = true
+        preview.ignoresMouseEvents = true
+        overlay.revealPreview(preview)
     }
 
     /// Reuse the image-free controls for the return trip. Refresh after
@@ -149,6 +154,9 @@ class EditorPanel: NSPanel {
         if completion != nil { orderOut(nil) }
         alphaValue = 1
         ignoresMouseEvents = false
+        returningThumbnail?.isHidden = false
+        returningThumbnail = nil
+        returningPreview?.ignoresMouseEvents = false
         returningPreview?.alphaValue = 1
         returningPreview = nil
         overlay.clear()
@@ -185,6 +193,7 @@ class EditorPanel: NSPanel {
 /// controls are revealed by the moving edges of the window in both directions.
 private final class EditorOverlay: NSPanel {
     private let glass = NSVisualEffectView()
+    private var revealDeadline: CFTimeInterval = 0
     private let card = CALayer()
     private let clip = CALayer()
     private let header = CALayer()
@@ -225,6 +234,21 @@ private final class EditorOverlay: NSPanel {
         for layer in [editor, picture, header, footer] { clip.addSublayer(layer) }
     }
 
+    func revealPreview(_ preview: NSPanel) {
+        glass.isHidden = true
+        // Markup may return asynchronously after the transition has started.
+        let remaining = revealDeadline - CACurrentMediaTime()
+        preview.alphaValue = remaining > 0 ? 0 : 1
+        preview.order(.below, relativeTo: windowNumber)
+        if remaining > 0 {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = remaining
+                context.timingFunction = CAMediaTimingFunction(name: .easeIn)
+                preview.animator().alphaValue = 1
+            }
+        }
+    }
+
     func setControls(_ image: CGImage?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -241,6 +265,7 @@ private final class EditorOverlay: NSPanel {
         // Keep the actual material underneath the moving surface, at the
         // preview's final size. Only the solid fill above it fades away.
         glass.frame = compact.offsetBy(dx: -area.minX, dy: -area.minY)
+        glass.isHidden = false
         let displaced = !expanded.contains(compact)
         glass.alphaValue = displaced && closing ? 0 : 1
         CATransaction.begin()
@@ -253,6 +278,17 @@ private final class EditorOverlay: NSPanel {
         fill.keyTimes = closing ? [0, 0.52, 0.92, 1] : [0, 0.31, 1]
         fill.duration = duration
         card.add(fill, forKey: "material")
+        // Once the live window provides its own shadow, the overlay must
+        // not cast another one around the image and transparent controls.
+        if closing {
+            let shadow = CAKeyframeAnimation(keyPath: "shadowOpacity")
+            shadow.values = [card.shadowOpacity, card.shadowOpacity, 0, 0]
+            shadow.keyTimes = fill.keyTimes
+            shadow.duration = duration
+            shadow.fillMode = .forwards
+            shadow.isRemovedOnCompletion = false
+            card.add(shadow, forKey: "shadow")
+        }
         picture.contents = image
 
         func move(_ layer: CALayer, _ small: CGRect, _ large: CGRect, fade: (Float, Float)? = nil) {
@@ -289,7 +325,7 @@ private final class EditorOverlay: NSPanel {
         move(clip, small, large)
         let well = anchor.thumbnail.offsetBy(dx: -compact.minX, dy: -compact.minY)
         let destination = imageRect.offsetBy(dx: -expanded.minX, dy: -expanded.minY)
-        if let controls = anchor.controls {
+        if !closing, let controls = anchor.controls {
             // Keep the title against the top edge and the actions against the
             // bottom. Neither strip includes any pixels from the screenshot.
             let top = CGRect(x: 0, y: 0, width: small.width, height: small.height - well.maxY)
@@ -308,6 +344,7 @@ private final class EditorOverlay: NSPanel {
              EditorAnchor.fittedImage(image, in: destination))
         orderFrontRegardless()
         CATransaction.commit()
+        revealDeadline = displaced && closing ? CACurrentMediaTime() + duration * 0.9 : 0
         if displaced {
             // Don't leave a separate patch of glass on the desktop when the
             // user moved the editor, or the canvas is shorter than the toast.

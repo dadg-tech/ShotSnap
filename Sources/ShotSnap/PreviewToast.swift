@@ -288,7 +288,7 @@ final class PreviewToast {
             p.setFrame(targetFrame.offsetBy(dx: 0, dy: -8), display: false)
         }
         if returning {
-            markup.orderReturningPreview(p)
+            markup.orderReturningPreview(p, thumbnail: root.thumbnailView)
         } else {
             p.orderFrontRegardless()
         }
@@ -385,17 +385,20 @@ final class PreviewToast {
         panel.orderOut(nil)
         draft.present(from: anchor, fallback: contentView?.thumbnailImage) { [weak self] result in
             guard let self, let draft = self.editor, !self.hiddenForCapture else { return }
+            if let result, let image = draft.renderedPreview {
+                self.contentView?.showDraftThumbnail(image, theme: result.theme)
+            }
             draft.collapse(to: anchor) { [weak self, weak draft] in
                 guard let self, let draft, self.editor === draft else { return }
-                if let result, let image = draft.renderedPreview {
-                    self.contentView?.showDraftThumbnail(image, theme: result.theme)
-                }
                 self.closeEditor()
                 if !self.hiddenForCapture { self.panel?.orderFrontRegardless() }
                 self.isHovering = false
                 self.scheduleDismiss()
                 self.schedulePreparation()
                 if let result { request.apply(result) }
+            }
+            if let preview = self.panel, let content = self.contentView {
+                draft.orderReturningPreview(preview, thumbnail: content.thumbnailView)
             }
         }
     }
@@ -692,6 +695,7 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
     private var thumbMouseDownPoint: NSPoint?
     private var didStartThumbDrag = false
 
+    var thumbnailView: NSView { thumbView }
     var thumbnailRect: NSRect { thumbView.convert(thumbView.bounds, to: nil) }
     var thumbnailImage: CGImage? {
         thumbView.image?.cgImage(forProposedRect: nil, context: nil, hints: nil)
