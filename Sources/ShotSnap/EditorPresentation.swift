@@ -111,8 +111,111 @@ extension NSView {
             }
         } else {
             layer.render(in: context)
+            drawTransitionToolbar(in: context)
         }
         return context.makeImage()
+    }
+
+    /// Restore toolbar contrast in the cached transition image. The window
+    /// server normally composites the glass after CALayer rendering.
+    private func drawTransitionToolbar(in context: CGContext) {
+        guard #available(macOS 26, *), let window, let toolbar = window.toolbar,
+              self === window.contentView?.superview, toolbar.isVisible else { return }
+        let top = window.contentLayoutRect.maxY
+        let band = CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)
+        guard !band.isEmpty else { return }
+        context.saveGState()
+        defer { context.restoreGState() }
+        context.clip(to: band)
+        NSGraphicsContext.saveGraphicsState()
+        defer { NSGraphicsContext.restoreGraphicsState() }
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let ink = dark ? NSColor.white : NSColor.black
+        let wash = ink.withAlphaComponent(dark ? 0.035 : 0.015)
+        wash.setFill()
+        band.fill()
+
+        func group(_ rect: CGRect) {
+            guard !rect.isNull else { return }
+            let radius = rect.height / 2
+            let path = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+            ink.withAlphaComponent(dark ? 0.14 : 0.065).setFill()
+            path.fill()
+            ink.withAlphaComponent(0.16).setStroke()
+            path.lineWidth = 0.5
+            path.stroke()
+        }
+
+        var history = CGRect.null
+        var actionsHeight: CGFloat = 0
+        var segments = [NSView]()
+        let palette = toolbar.items.first { $0.itemIdentifier == .markupColors }?.view
+        func visit(_ view: NSView) {
+            guard !view.isHidden else { return }
+            let rect = view.convert(view.bounds, to: self)
+            guard rect.intersects(band) else { return }
+            if view === palette || view is NSSegmentedControl {
+                segments.append(view)
+                return
+            }
+            if let button = view as? NSButton, let action = button.action,
+               let item = toolbar.items.first(where: { $0.action == action }) {
+                switch item.itemIdentifier {
+                case .markupUndo, .markupRedo:
+                    history = history.union(rect)
+                    guard let symbol = item.image?.withSymbolConfiguration(
+                        NSImage.SymbolConfiguration(paletteColors: [ink])) else { return }
+                    NSColor.windowBackgroundColor.setFill()
+                    rect.fill()
+                    wash.setFill()
+                    rect.fill()
+                    let size = symbol.size
+                    let icon = CGRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
+                                      width: size.width, height: size.height)
+                    symbol.draw(in: icon, from: .zero, operation: .sourceOver, fraction: item.isEnabled ? 1 : 0.35)
+                case .markupCancel, .markupDone:
+                    actionsHeight = rect.height
+                    let primary = item.itemIdentifier == .markupDone
+                    let radius = rect.height / 2
+                    let shape = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
+                    NSColor.windowBackgroundColor.setFill()
+                    shape.fill()
+                    if primary {
+                        NSColor.controlAccentColor.withAlphaComponent(item.isEnabled ? 1 : 0.55).setFill()
+                        shape.fill()
+                    } else {
+                        group(rect)
+                    }
+                    let title = NSAttributedString(string: item.title, attributes: [
+                        .font: button.font ?? NSFont.systemFont(ofSize: NSFont.systemFontSize),
+                        .foregroundColor: (primary ? NSColor.white : ink).withAlphaComponent(item.isEnabled ? 1 : 0.35)
+                    ])
+                    let size = title.size()
+                    title.draw(at: CGPoint(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2))
+                default: break
+                }
+                return
+            }
+            view.subviews.forEach { visit($0) }
+        }
+        for child in subviews where child !== window.contentView { visit(child) }
+        group(history)
+        // Only the segment selections need AppKit's offscreen drawing.
+        // Redrawing the entire title bar here costs an extra frame.
+        for view in segments {
+            let rect = view.convert(view.bounds, to: self)
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let image = rep.cgImage else { continue }
+            NSColor.windowBackgroundColor.setFill()
+            rect.fill()
+            wash.setFill()
+            rect.fill()
+            context.draw(image, in: rect)
+            group(rect.insetBy(dx: 0, dy: min(0, (rect.height - actionsHeight) / 2)))
+        }
     }
 }
 

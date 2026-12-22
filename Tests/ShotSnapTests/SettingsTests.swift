@@ -399,6 +399,34 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testMarkupTransitionKeepsTheSystemAccentInTheToolbar() async throws {
+        guard #available(macOS 26, *) else { throw XCTSkip("Liquid Glass toolbar") }
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let editor = QuickEditorController()
+        let image = try XCTUnwrap(AppearanceSource.sample.prepare(ConfigStore().snapshot())).image
+        editor.open(image: image, onDone: { _ in }, onCancel: {})
+        let window = try XCTUnwrap(app.windows.first { $0.delegate === editor })
+        defer { window.close() }
+        for _ in 0..<100 where window.contentView?.superview?.layer == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let frame = try XCTUnwrap(window.contentView?.superview)
+        frame.layoutSubtreeIfNeeded()
+        let snapshot = try XCTUnwrap(frame.transitionControls(excluding: window.contentLayoutRect))
+        let pixels = NSBitmapImageRep(cgImage: snapshot)
+        let accent = try XCTUnwrap(NSColor.controlAccentColor.usingColorSpace(.sRGB))
+        let y = Int((frame.bounds.height - window.contentLayoutRect.maxY) / 2)
+        let matches = (max(0, snapshot.width - 120)..<snapshot.width).filter { x in
+            guard let c = pixels.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return abs(c.redComponent - accent.redComponent) < 0.05 &&
+                abs(c.greenComponent - accent.greenComponent) < 0.05 &&
+                abs(c.blueComponent - accent.blueComponent) < 0.05
+        }
+        XCTAssertGreaterThan(matches.count, 8)
+    }
+
+    @MainActor
     func testFocusedWindowShortcuts() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
         let app = NSApplication.shared
