@@ -5,11 +5,25 @@ import QuartzCore
 /// another display while the editor prepares its image.
 struct EditorAnchor {
     static let margin: CGFloat = 18
+    static let previewRadius: CGFloat = 16
+
+    /// The moving surface and the live preview share their lower-right corner.
+    /// Only the area outside the rounded preview needs to cover the desktop.
+    static func returnMargin(in extent: CGRect, preview: CGSize) -> CGPath {
+        let path = CGMutablePath()
+        path.addRect(extent)
+        let hole = CGRect(x: extent.maxX - preview.width, y: extent.minY,
+                          width: preview.width, height: preview.height)
+        path.addRoundedRect(in: hole, cornerWidth: previewRadius, cornerHeight: previewRadius)
+        return path
+    }
+
     let compact: NSRect
     let screen: NSScreen
     let thumbnail: NSRect
     let controls: CGImage?
     var markup: (style: StyleConfig, scale: CGFloat)?
+    var openingThumbnail: CGImage?
 
     @MainActor init?(_ window: NSWindow, thumbnail: NSRect? = nil, controls: CGImage? = nil) {
         guard let screen = window.screen else { return nil }
@@ -221,6 +235,7 @@ private final class EditorOverlay: NSPanel {
     private weak var pendingPreview: NSPanel?
     private let card = CALayer()
     private let clip = CALayer()
+    private let rim = CAShapeLayer()
     private let header = CALayer()
     private let footer = CALayer()
     private let editor = CALayer()
@@ -251,14 +266,14 @@ private final class EditorOverlay: NSPanel {
         card.shadowRadius = 12
         card.shadowOffset = CGSize(width: 0, height: -4)
         for layer in [card, clip] {
-            layer.cornerRadius = 16
+            layer.cornerRadius = EditorAnchor.previewRadius
             layer.cornerCurve = .continuous
         }
         clip.masksToBounds = true
         picture.contentsGravity = .resizeAspect
         root.addSublayer(card)
         card.addSublayer(clip)
-        for layer in [editor, backdrop, picture, header, footer] { clip.addSublayer(layer) }
+        for layer in [rim, editor, header, footer, backdrop, picture] { clip.addSublayer(layer) }
     }
 
     func revealPreview(_ preview: NSPanel) {
@@ -272,10 +287,10 @@ private final class EditorOverlay: NSPanel {
     /// glass and the real panel hidden until the moving card covers that corner.
     private func deferReveal(until target: CGRect, duration: TimeInterval) {
         revealTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(duration * 0.55))
+            try? await Task.sleep(for: .seconds(duration * 0.44))
             guard let self, !Task.isCancelled else { return }
             while let frame = card.presentation()?.frame,
-                  abs(frame.maxX - target.maxX) > 0.5 || abs(frame.minY - target.minY) > 0.5 {
+                  abs(frame.maxX - target.maxX) > 0.01 || abs(frame.minY - target.minY) > 0.01 {
                 try? await Task.sleep(for: .milliseconds(4))
                 if Task.isCancelled { return }
             }
@@ -302,25 +317,29 @@ private final class EditorOverlay: NSPanel {
         let compact = anchor.compact
         let area = expanded.union(compact).insetBy(dx: -24, dy: -24)
         setFrame(area, display: false)
-        // The window server needs time to establish behind-window blur.
-        // Keep the actual material underneath the moving surface, at the
-        // preview's final size. Only the solid fill above it fades away.
+        // The fixed-size material is a fallback for a late returning preview.
+        // During expansion its stationary edges would show through the card.
         glass.frame = compact.offsetBy(dx: -area.minX, dy: -area.minY)
-        let displaced = !expanded.contains(compact)
-        let returningFromMove = displaced && closing
-        glass.isHidden = returningFromMove
-        glass.alphaValue = 1
+        let returningFromMove = closing && !expanded.contains(compact)
+        glass.isHidden = !closing || returningFromMove
         if returningFromMove {
             deferReveal(until: glass.frame, duration: duration)
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        // Carry a single surface while the window moves. Soften the editor
+        // background towards the preview before revealing the real material.
         let solid = NSColor.windowBackgroundColor.cgColor
-        let clear = NSColor.windowBackgroundColor.withAlphaComponent(0).cgColor
+        let neutral = NSColor.unemphasizedSelectedContentBackgroundColor
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let compactColor = (neutral.blended(withFraction: dark ? 0.15 : 0, of: .white) ?? neutral).cgColor
+        let clear = compactColor.copy(alpha: 0) ?? NSColor.clear.cgColor
         card.backgroundColor = closing ? clear : solid
         let fill = CAKeyframeAnimation(keyPath: "backgroundColor")
-        fill.values = closing ? [solid, solid, clear, clear] : [clear, solid, solid]
-        fill.keyTimes = closing ? [0, returningFromMove ? 0.60 : 0.52, 0.92, 1] : [0, 0.31, 1]
+        let reveal: NSNumber = returningFromMove ? 0.50 : 0.39
+        let fadeEnd: NSNumber = 0.88
+        fill.values = closing ? [solid, solid, compactColor, clear, clear] : [compactColor, solid, solid]
+        fill.keyTimes = closing ? [0, 0.21, reveal, fadeEnd, 1] : [0, 0.43, 1]
         fill.duration = duration
         card.add(fill, forKey: "material")
         // Once the live window provides its own shadow, the overlay must
@@ -328,7 +347,7 @@ private final class EditorOverlay: NSPanel {
         if closing {
             let shadow = CAKeyframeAnimation(keyPath: "shadowOpacity")
             shadow.values = [card.shadowOpacity, card.shadowOpacity, 0, 0]
-            shadow.keyTimes = fill.keyTimes
+            shadow.keyTimes = [0, reveal, fadeEnd, 1]
             shadow.duration = duration
             shadow.fillMode = .forwards
             shadow.isRemovedOnCompletion = false
@@ -357,7 +376,7 @@ private final class EditorOverlay: NSPanel {
                 travel.fromValue = CATransform3DMakeTranslation(offset.x, offset.y, 0)
                 travel.toValue = CATransform3DIdentity
                 travel.timingFunction = CAMediaTimingFunction(controlPoints: 0.3, 0.3, 0.65, 1)
-                travel.duration = duration * 0.80
+                travel.duration = duration * 0.70
                 group.animations?.append(travel)
             }
             if let fade {
@@ -380,6 +399,22 @@ private final class EditorOverlay: NSPanel {
         move(card, compact.offsetBy(dx: -area.minX, dy: -area.minY),
              expanded.offsetBy(dx: -area.minX, dy: -area.minY))
         move(clip, small, large)
+        // Keep the cutout pinned to the bottom right as the clip shrinks.
+        rim.isHidden = !closing
+        if closing {
+            let extent = large.union(small)
+            rim.path = EditorAnchor.returnMargin(in: extent, preview: small.size)
+            rim.fillRule = .evenOdd
+            rim.fillColor = compactColor
+            move(rim, extent.offsetBy(dx: small.width - extent.width, dy: 0),
+                 extent.offsetBy(dx: large.width - extent.width, dy: 0))
+            let edge = CAKeyframeAnimation(keyPath: "opacity")
+            edge.values = [0, 0, 1, 1, 0]
+            edge.keyTimes = [0, NSNumber(value: reveal.doubleValue - 0.04), reveal, 0.93, 1]
+            edge.duration = duration
+            rim.opacity = 0
+            rim.add(edge, forKey: "margin")
+        }
         let well = anchor.thumbnail.offsetBy(dx: -compact.minX, dy: -compact.minY)
         let destination = imageRect.offsetBy(dx: -expanded.minX, dy: -expanded.minY)
         if !closing, let controls = anchor.controls {
@@ -393,42 +428,40 @@ private final class EditorOverlay: NSPanel {
             move(header, top.offsetBy(dx: 0, dy: well.maxY),
                  top.offsetBy(dx: dx, dy: large.height - top.height), fade: (0.05, 0.45))
             let actions = CGRect(origin: .zero, size: bottom.size)
-            move(footer, actions, actions.offsetBy(dx: dx, dy: 0), fade: (0.01, 0.24))
+            move(footer, actions, actions.offsetBy(dx: dx, dy: 0), fade: (0.01, 0.17))
         }
         // Reveal the inspector on the right as space becomes available.
-        move(editor, large.offsetBy(dx: 0, dy: small.height - large.height), large, fade: (0.28, 0.90))
+        move(editor, large.offsetBy(dx: 0, dy: small.height - large.height), large, fade: (0.21, 0.90))
         let source = EditorAnchor.fittedImage(image, in: destination)
         picture.cornerRadius = 0
         picture.masksToBounds = false
-        if closing, let markup = anchor.markup, let image, !well.isEmpty {
+        if let markup = anchor.markup, let image, !well.isEmpty {
             let layout = EditorAnchor.MarkupLayout(imageSize: CGSize(width: image.width, height: image.height),
                                                   scale: max(1, markup.scale), style: markup.style, well: well)
-            // Both rectangles follow the same curve. The margin grows from
-            // zero while the screenshot moves directly to its final position.
+            // The styled margin and corners shrink away on entry and grow
+            // back on exit, even when the user has cropped the screenshot.
             move(backdrop, layout.canvas, source, fade: (0.07, 0.65))
             move(picture, layout.content, source)
             if layout.radius > 0 {
                 picture.masksToBounds = true
-                picture.cornerRadius = layout.radius
+                picture.cornerRadius = closing ? layout.radius : 0
                 let rounding = CABasicAnimation(keyPath: "cornerRadius")
-                rounding.fromValue = 0
+                rounding.fromValue = closing ? 0 : layout.radius
                 rounding.duration = duration * 0.7
                 picture.add(rounding, forKey: "rounding")
             }
-            prepareBackdrop(layout, style: markup.style, density: anchor.screen.backingScaleFactor)
+            if !closing, let thumbnail = anchor.openingThumbnail {
+                // The growing screenshot covers the thumbnail's inner image.
+                // Its styled margins are ready even on the very first frame.
+                backdrop.contents = thumbnail
+            } else {
+                prepareBackdrop(layout, style: markup.style, density: anchor.screen.backingScaleFactor)
+            }
         } else {
             move(picture, EditorAnchor.fittedImage(image, in: well), source)
         }
         orderFrontRegardless()
         CATransaction.commit()
-        if displaced && !closing {
-            // Short canvases can leave part of the original material exposed.
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = duration * 0.3
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                glass.animator().alphaValue = 0
-            }
-        }
     }
 
     private func prepareBackdrop(_ layout: EditorAnchor.MarkupLayout, style: StyleConfig, density: CGFloat) {
@@ -457,7 +490,7 @@ private final class EditorOverlay: NSPanel {
         orderOut(nil)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        for layer in [card, clip, header, footer, editor, backdrop, picture] {
+        for layer in [card, clip, rim, header, footer, editor, backdrop, picture] {
             layer.removeAllAnimations()
             layer.contents = nil
         }

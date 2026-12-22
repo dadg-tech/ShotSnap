@@ -1048,8 +1048,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         ?? ImageStyler.prepare(image: shot.image, scale: shot.scaleFactor, config: markupConfig)
                     let scale = shot.scaleFactor
                     let displayID = shot.displayID
-                    var anchor = self.toast.editorAnchor
-                    anchor?.markup = (editConfig, scale)
+                    let anchor = self.toast.markupAnchor(style: editConfig, scale: scale)
                     self.toast.dismiss()
                     self.toast.markup.open(
                         image: baseImage, anchor: anchor,

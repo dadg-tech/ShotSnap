@@ -143,9 +143,17 @@ final class PreviewToast {
         var onDismiss: () -> Void
     }
 
-    var editorAnchor: EditorAnchor? {
+    private var editorAnchor: EditorAnchor? {
         panel.flatMap { EditorAnchor($0, thumbnail: contentView?.thumbnailRect, controls: previewControls) }
     }
+
+    func markupAnchor(style: StyleConfig, scale: CGFloat) -> EditorAnchor? {
+        guard var anchor = editorAnchor else { return nil }
+        anchor.markup = (style, scale)
+        anchor.openingThumbnail = contentView?.thumbnailImage
+        return anchor
+    }
+
     let markup = QuickEditorController()
     private var previewControls: CGImage?
     private var cachedDraft: AppearancePanel?
@@ -688,7 +696,7 @@ extension NSVisualEffectView {
         blendingMode = .behindWindow
         state = .active
         wantsLayer = true
-        layer?.cornerRadius = 16
+        layer?.cornerRadius = EditorAnchor.previewRadius
         layer?.cornerCurve = .continuous
         layer?.masksToBounds = true
     }

@@ -371,7 +371,10 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
             redo?.isEnabled = canRedo
             panel?.controlsChanged()
         }
-        session = Session(anchor: anchor, canvas: canvas, onDone: onDone, onCancel: onCancel)
+        // Never retain the pre-redaction thumbnail for the return transition.
+        var returnAnchor = anchor
+        returnAnchor?.openingThumbnail = nil
+        session = Session(anchor: returnAnchor, canvas: canvas, onDone: onDone, onCancel: onCancel)
 
         // Measure the actual title bar, which varies with the system toolbar style.
         let inset: CGFloat = 16

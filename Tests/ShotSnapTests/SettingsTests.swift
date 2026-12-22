@@ -23,6 +23,23 @@ final class SettingsTests: XCTestCase {
                                           from: preview, within: screen), screen)
     }
 
+    func testReturnMarginRevealsOnlyTheRoundedPreviewAtTheLowerRight() {
+        let preview = CGSize(width: 344, height: 308)
+        for size in [CGSize(width: 600, height: 446), CGSize(width: 724, height: 640),
+                     CGSize(width: 980, height: 220), preview] {
+            let extent = CGRect(origin: .zero, size: size).union(CGRect(origin: .zero, size: preview))
+            let path = EditorAnchor.returnMargin(in: extent, preview: preview)
+            func covered(_ x: CGFloat, _ y: CGFloat) -> Bool {
+                path.contains(CGPoint(x: extent.maxX - x, y: y), using: .evenOdd)
+            }
+            XCTAssertFalse(covered(preview.width / 2, preview.height / 2))
+            XCTAssertFalse(covered(preview.width - 1, preview.height / 2))
+            XCTAssertTrue(covered(preview.width - 1, preview.height - 1))
+            if extent.width > preview.width { XCTAssertTrue(covered(preview.width + 1, 40)) }
+            if extent.height > preview.height { XCTAssertTrue(covered(40, preview.height + 1)) }
+        }
+    }
+
     @MainActor
     func testTransitionSeparatesControlsAndFitsOneImage() throws {
         let view = NSView(frame: NSRect(x: 0, y: 0, width: 120, height: 60))
