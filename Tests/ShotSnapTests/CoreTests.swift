@@ -13,7 +13,7 @@ final class CoreTests: XCTestCase {
     func testRecordingHUDDocksBelowTarget() {
         let visible = CGRect(x: -1000, y: 20, width: 1000, height: 780)
         let target = CGRect(x: -800, y: 250, width: 400, height: 200)
-        let hud = RecordingHUD.dockedFrame(hudSize: CGSize(width: 269, height: 44),
+        let hud = RecordingHUD.dockedFrame(hudSize: RecordingHUD.panelSize,
                                             targetRect: target, visibleFrame: visible)
         XCTAssertEqual(hud.midX, target.midX)
         XCTAssertEqual(hud.maxY, target.minY - 12)
@@ -22,7 +22,7 @@ final class CoreTests: XCTestCase {
     func testRecordingHUDFlipsAboveAndClampsAtScreenEdge() {
         let visible = CGRect(x: 0, y: 48, width: 1000, height: 750)
         let target = CGRect(x: 870, y: 72, width: 120, height: 160)
-        let hud = RecordingHUD.dockedFrame(hudSize: CGSize(width: 269, height: 44),
+        let hud = RecordingHUD.dockedFrame(hudSize: RecordingHUD.panelSize,
                                             targetRect: target, visibleFrame: visible)
         XCTAssertEqual(hud.minY, target.maxY + 12)
         XCTAssertEqual(hud.maxX, visible.maxX - 12)
@@ -31,7 +31,7 @@ final class CoreTests: XCTestCase {
     func testRecordingHUDFallsBackToBottomCenterForFullScreen() {
         let visible = CGRect(x: -1000, y: 48, width: 1000, height: 730)
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
-        let hud = RecordingHUD.dockedFrame(hudSize: CGSize(width: 269, height: 44),
+        let hud = RecordingHUD.dockedFrame(hudSize: RecordingHUD.panelSize,
                                             targetRect: target, visibleFrame: visible)
         XCTAssertEqual(hud.midX, visible.midX)
         XCTAssertEqual(hud.minY, visible.minY + 12)
@@ -41,6 +41,27 @@ final class CoreTests: XCTestCase {
     func testClipFormatTogglesBetweenGIFAndMP4() {
         XCTAssertEqual(ClipFormat.gif.toggled, .mp4)
         XCTAssertEqual(ClipFormat.mp4.toggled, .gif)
+    }
+
+    func testEditorReusesOnlyMatchingPreparedCapture() throws {
+        let image = try makeImage(width: 160, height: 140) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            context.fill(CGRect(x: 30, y: 25, width: 100, height: 90))
+        }
+        var style = styleConfig
+        style.showPreview = true
+        style.autoTrimMargins = true
+        style.stripPostUI = false
+        let shot = CapturedShot(image: image, scaleFactor: 1, displayID: nil)
+        let prepared = try XCTUnwrap(ImageStyler.styleAndEncode(image: image, scaleFactor: 1, config: style)?.prepared)
+        XCTAssertLessThan(prepared.image.width, image.width)
+        let source = AppearanceSource.shot(shot, prepared: prepared)
+        XCTAssertTrue(source.prepare(style)?.image === prepared.image)
+        XCTAssertNil(prepared.matching(shot, trim: true, clean: true))
+        let other = CapturedShot(image: try makeImage(width: 160, height: 140), scaleFactor: 1, displayID: nil)
+        XCTAssertNil(prepared.matching(other, trim: true, clean: false))
+        style.autoTrimMargins = false
+        XCTAssertTrue(source.prepare(style)?.image === image)
     }
 
     func testAutoTrimRemovesWhitespaceWithoutCuttingContent() throws {
@@ -124,6 +145,47 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(wallpaper.variantID(for: "standalone", mode: nil, assets: assets), "standalone")
     }
 
+    @MainActor
+    func testWallpaperPreservesNativeDetailWhenCanvasAndSourceHaveOppositeOrientations() async throws {
+        for portrait in [true, false] {
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+            defer { try? FileManager.default.removeItem(at: url) }
+            let source = try makeImage(width: portrait ? 1536 : 384, height: portrait ? 384 : 1536) { ctx in
+                ctx.setFillColor(gray: 0, alpha: 1)
+                for x in stride(from: 0, to: ctx.width, by: 2) {
+                    ctx.fill(CGRect(x: x, y: 0, width: 1, height: ctx.height))
+                }
+                ctx.setFillColor(gray: 0.25, alpha: 1)
+                ctx.fill(CGRect(x: ctx.width / 2 - 5, y: 0, width: 10, height: ctx.height))
+            }
+            let writer = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil))
+            CGImageDestinationAddImage(writer, source, nil)
+            XCTAssertTrue(CGImageDestinationFinalize(writer))
+            let shot = try makeImage(width: portrait ? 48 : 240, height: portrait ? 240 : 48)
+            let wallpaper = DesktopWallpaper(file: url)
+            let palette = WallpaperPreviews(source: wallpaper)
+            let renderer = PreviewRenderer(source: .shot(CapturedShot(image: shot, scaleFactor: 1, displayID: nil)))
+            var style = styleConfig
+            style.theme = .wallpaper
+            style.wallpaper = wallpaper
+            style.padding = .spacious
+            style.shadowPercent = 0
+            for ratio in [AspectRatioPreset.auto, portrait ? .portrait4x5 : .landscape16x9, .square] {
+                style.aspectRatio = ratio
+                let preview = await renderer.render(style, wallpaper: palette.plain)
+                let photo = ImageStyler.render(image: shot, scaleFactor: 1, config: style)
+                let clip = ClipFrameCompositor(firstFrame: shot, scaleFactor: 1, config: style)?.renderFrame(shot)
+                for output in [photo, clip, preview] {
+                    let result = try XCTUnwrap(output)
+                    let edge = CGRect(x: result.width / 2 - 16, y: 5, width: 32, height: 1)
+                    let original = CGRect(x: source.width / 2 - 16, y: 5, width: 32, height: 1)
+                    XCTAssertEqual(try pixels(in: edge, of: result), try pixels(in: original, of: source),
+                                   "Lost detail in \(result.width)×\(result.height) background")
+                }
+            }
+        }
+    }
+
     func testWallpaperBlurOnlyAffectsBackground() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
         defer { try? FileManager.default.removeItem(at: url) }
@@ -179,9 +241,9 @@ final class CoreTests: XCTestCase {
         let context = try makeContext(width: decoded.width, height: decoded.height)
         context.draw(decoded, in: CGRect(x: 0, y: 0, width: decoded.width, height: decoded.height))
         let data = try XCTUnwrap(context.data?.assumingMemoryBound(to: UInt8.self))
-        // Count rows at x=60 with dark luminance (< 200). Must be exactly 1 crisp row.
+        // Inspect only the content. The extra aspect-ratio margin now contains a shadow.
         var darkRows = 0
-        for y in 0..<decoded.height {
+        for y in 16..<104 {
             if data[y * context.bytesPerRow + 60 * 4] < 200 {
                 darkRows += 1
             }
@@ -286,6 +348,7 @@ final class CoreTests: XCTestCase {
             var config = styleConfig
             config.clipFormat = format
             config.theme = .clean
+            config.padding = .balanced
             let compositor = try XCTUnwrap(ClipFrameCompositor(firstFrame: frame, scaleFactor: 1, config: config))
             let styled = try XCTUnwrap(compositor.renderFrame(frame))
             XCTAssertEqual(styled.width, maxWidth)
@@ -456,7 +519,7 @@ final class CoreTests: XCTestCase {
     }
 
     @MainActor
-    func testClipReplacementWithdrawsOriginalAndPreservesUnrelatedClipboardWrites() {
+    func testClipReplacementKeepsOriginalUntilReadyAndPreservesUnrelatedClipboardWrites() {
         let pasteboard = NSPasteboard(name: .init("ShotSnapTests-\(UUID().uuidString)"))
         defer { pasteboard.releaseGlobally() }
         var clipboard = ClipClipboard(pasteboard: pasteboard)
@@ -465,8 +528,8 @@ final class CoreTests: XCTestCase {
 
         let originalGeneration = clipboard.copy(original)
         let replacementGeneration = clipboard.beginReplacement(of: original)
-        XCTAssertNotEqual(replacementGeneration, originalGeneration)
-        XCTAssertNil(pasteboard.string(forType: .fileURL))
+        XCTAssertEqual(replacementGeneration, originalGeneration)
+        XCTAssertEqual(pasteboard.string(forType: .fileURL).flatMap(URL.init(string:)), original)
         XCTAssertTrue(clipboard.copyReplacement(edited, ifUnchangedSince: replacementGeneration))
         XCTAssertEqual(pasteboard.string(forType: .fileURL).flatMap(URL.init(string:)), edited)
 
@@ -731,6 +794,117 @@ final class CoreTests: XCTestCase {
         XCTAssertFalse(CaptureClipboard.allowsAutoPaste(enabled: true, cleanupPending: true))
         XCTAssertTrue(CaptureClipboard.allowsAutoPaste(enabled: true, cleanupPending: false))
         XCTAssertFalse(CaptureClipboard.allowsAutoPaste(enabled: false, cleanupPending: false))
+    }
+
+    @MainActor
+    func testEditorDragsApplyEachToolWithoutMovingPanel() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let image = try makeImage(width: 480, height: 320) { context in
+            context.setFillColor(gray: 0, alpha: 1)
+            for x in stride(from: 0, to: 480, by: 2) {
+                context.fill(CGRect(x: x, y: 0, width: 1, height: 320))
+            }
+        }
+        func descendants(_ view: NSView) -> [NSView] {
+            view.subviews + view.subviews.flatMap { descendants($0) }
+        }
+        for tool in AnnotationTool.allCases {
+            let symbol = tool.symbol
+            let editor = QuickEditorController()
+            var output: CGImage?
+            editor.open(image: image, onDone: { output = $0 }, onCancel: {})
+            let panel = try XCTUnwrap(app.windows.first { $0.delegate === editor })
+            defer { if panel.isVisible { panel.close() } }
+            let root = try XCTUnwrap(panel.contentView)
+            root.layoutSubtreeIfNeeded()
+            let toolbar = try XCTUnwrap(panel.toolbar)
+            let chrome = try XCTUnwrap(root.superview)
+            chrome.layoutSubtreeIfNeeded()
+            func item(_ id: NSToolbarItem.Identifier) throws -> NSToolbarItem {
+                try XCTUnwrap(toolbar.visibleItems?.first { $0.itemIdentifier == id })
+            }
+            func press(_ item: NSToolbarItem) throws {
+                XCTAssertTrue(item.isEnabled)
+                XCTAssertTrue(app.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+            }
+            let tools = try XCTUnwrap(try item(.markupTools) as? NSToolbarItemGroup)
+            let palette = try XCTUnwrap(try item(.markupColors).view)
+            let colors = try XCTUnwrap(palette.subviews.compactMap { $0 as? NSSegmentedControl }.first)
+            XCTAssertEqual(tools.subitems.count, 4)
+            XCTAssertEqual(colors.segmentCount, 4)
+            let well = try XCTUnwrap(palette.subviews.compactMap { $0 as? NSColorWell }.first)
+            XCTAssertFalse(well.mouseDownCanMoveWindow)
+            XCTAssertFalse(well.supportsAlpha)
+            XCTAssertEqual(colors.selectedSegment, 0)
+            XCTAssertEqual(well.colorWellStyle, .minimal)
+            for i in 0..<colors.segmentCount {
+                XCTAssertNotNil(colors.image(forSegment: i))
+                XCTAssertNotNil(colors.toolTip(forSegment: i))
+            }
+            XCTAssertEqual(try XCTUnwrap(well.color.usingColorSpace(.sRGB)).redComponent,
+                           AnnotationColor.red.r, accuracy: 0.001)
+            for subitem in tools.subitems {
+                XCTAssertNotNil(subitem.image)
+                XCTAssertNotNil(subitem.toolTip)
+            }
+            XCTAssertTrue(panel.isMovableByWindowBackground)
+            let controls = descendants(chrome).compactMap { $0 as? NSControl }.filter {
+                !$0.isHiddenOrHasHiddenAncestor && !$0.bounds.isEmpty && !$0.isDescendant(of: root)
+            }
+            XCTAssertGreaterThanOrEqual(controls.count, 6)
+            for control in controls where control is NSButton || control is NSSegmentedControl {
+                XCTAssertFalse(control.mouseDownCanMoveWindow)
+            }
+            colors.selectedSegment = 1
+            XCTAssertTrue(colors.sendAction(colors.action, to: colors.target))
+            XCTAssertEqual(colors.selectedSegment, 1)
+            let amber = well.color
+            XCTAssertEqual(tools.selectedIndex, AnnotationTool.arrow.rawValue)
+            tools.selectedIndex = tool.rawValue
+            try press(tools)
+            if tool.usesColor {
+                well.color = NSColor(srgbRed: 0.5, green: 0.25, blue: 0.95, alpha: 1)
+                XCTAssertTrue(well.sendAction(well.action, to: well.target))
+                XCTAssertEqual(colors.selectedSegment, -1)
+                XCTAssertEqual(tools.selectedIndex, tool.rawValue)
+                well.color = amber
+                XCTAssertTrue(well.sendAction(well.action, to: well.target))
+                XCTAssertEqual(colors.selectedSegment, 1)
+                well.color = NSColor(srgbRed: 0.5, green: 0.25, blue: 0.95, alpha: 1)
+                XCTAssertTrue(well.sendAction(well.action, to: well.target))
+            }
+            let frame = panel.frame
+            let start = CGPoint(x: root.bounds.midX - 36, y: root.bounds.midY - 48)
+            let end = CGPoint(x: root.bounds.midX + 36, y: root.bounds.midY + 12)
+            let canvas = try XCTUnwrap(root.hitTest(start))
+            XCTAssertFalse(canvas.mouseDownCanMoveWindow, symbol)
+            // Route events through the panel so AppKit chooses the gesture recipient.
+            for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end)] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+                panel.sendEvent(event)
+                XCTAssertEqual(panel.frame, frame, symbol)
+            }
+            try press(item(.markupUndo))
+            try press(item(.markupRedo))
+            try press(item(.markupDone))
+            let result = try XCTUnwrap(output)
+            if symbol == "crop" {
+                XCTAssertLessThan(result.width, image.width)
+                XCTAssertLessThan(result.height, image.height)
+            } else {
+                let bounds = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+                let data = try pixels(in: bounds, of: result)
+                XCTAssertNotEqual(data, try pixels(in: bounds, of: image), symbol)
+                if tool.usesColor {
+                    XCTAssertTrue(stride(from: 0, to: data.count, by: 4).contains { i in
+                        abs(Int(data[i]) - 128) <= 1 && abs(Int(data[i + 1]) - 64) <= 1 && abs(Int(data[i + 2]) - 242) <= 1
+                    }, symbol)
+                }
+            }
+        }
     }
 
     func testAnnotationsModifyTheirRegionsWithoutResizing() throws {
@@ -1185,9 +1359,237 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(store.autoTrimMargins)
     }
 
+    func testAlignmentRedistributesSpaceWithoutChangingCanvas() throws {
+        let image = try makeImage(width: 60, height: 40)
+        var config = styleConfig
+        config.theme = .clean
+        config.padding = .compact
+        config.shadowPercent = 0
+        for ratio in [AspectRatioPreset.auto, .square] {
+            config.aspectRatio = ratio
+            for alignment in ShotAlignment.allCases {
+                config.alignment = alignment
+                let output = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: config))
+                XCTAssertEqual(output.width, 108)
+                XCTAssertEqual(output.height, ratio == .auto ? 88 : 108)
+                let x = alignment.rawValue % 3 * 24
+                let y = alignment.rawValue / 3 * (ratio == .auto ? 24 : 34)
+                let sample = CGRect(x: x + 3, y: y + 3, width: 1, height: 1)
+                XCTAssertEqual(try pixels(in: sample, of: output)[3], 255)
+                if x > 0 { XCTAssertEqual(try pixels(in: sample.offsetBy(dx: -5, dy: 0), of: output)[3], 0) }
+                if y > 0 { XCTAssertEqual(try pixels(in: sample.offsetBy(dx: 0, dy: -5), of: output)[3], 0) }
+            }
+        }
+    }
+
+    func testShadowAndRoundingDoNotEnlargeOrRoundBackground() throws {
+        let image = try makeImage(width: 100, height: 80)
+        var config = styleConfig
+        config.theme = .custom
+        config.customColor = RGB(0x123456)
+        config.cornerRadius = 12
+        let corner = CGRect(x: 0, y: 0, width: 1, height: 1)
+        for strength in [0, 100] {
+            config.shadowPercent = strength
+            let output = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 2, config: config))
+            XCTAssertEqual(output.width, 100)
+            XCTAssertEqual(output.height, 80)
+            XCTAssertEqual(try pixels(in: corner, of: output), Data([0x12, 0x34, 0x56, 255]))
+        }
+        config.theme = .clean
+        config.padding = .compact
+        let shadow = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: config))
+        config.shadowPercent = 0
+        let clear = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: config))
+        let edge = corner.offsetBy(dx: 72, dy: 110)
+        XCTAssertGreaterThan(try pixels(in: edge, of: shadow)[3], 0)
+        XCTAssertEqual(try pixels(in: edge, of: clear)[3], 0)
+    }
+
+    @MainActor
+    func testDraftDoesNotChangeSettingsOrFollowingCaptures() throws {
+        let suite = "ShotSnapTests-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = ConfigStore(defaults: defaults)
+        var initial = store.snapshot()
+        initial.theme = .clean
+        initial.alignment = .topRight
+        initial.shadowPercent = 0
+        initial.customColor = RGB(0xAF1234)
+        store.applyAppearance(initial)
+        let raw = CapturedShot(image: try makeImage(width: 96, height: 80), scaleFactor: 1, displayID: nil)
+        var accepted: StyleConfig?
+        let request = AppearanceRequest(style: store.snapshot(), source: .shot(raw)) { accepted = $0 }
+        let editor = AppearanceModel(style: request.style, source: request.source)
+        editor.style.theme = .ocean
+        editor.style.alignment = .bottom
+        editor.style.shadowPercent = 75
+        XCTAssertNil(accepted)
+        request.apply(editor.resolved)
+        XCTAssertEqual(accepted?.theme, .ocean)
+        let next = ConfigStore(defaults: defaults).snapshot(forElement: true)
+        XCTAssertEqual(next.theme, .clean)
+        XCTAssertEqual(next.alignment, .topRight)
+        XCTAssertEqual(next.shadowPercent, 0)
+        XCTAssertEqual(next.customColor, RGB(0xAF1234))
+        XCTAssertFalse(next.stripPostUI)
+        XCTAssertFalse(next.autoTrimMargins)
+    }
+
+    func testClipAndPhotoPlaceContentAtSamePosition() throws {
+        let image = try makeImage(width: 80, height: 64)
+        var style = styleConfig
+        style.padding = .balanced
+        style.theme = .custom
+        style.customColor = RGB(0x6229CA)
+        style.shadowPercent = 62
+        style.cornerRadius = 14
+        for position in ShotAlignment.allCases {
+            style.alignment = position
+            let compositor = try XCTUnwrap(ClipFrameCompositor(firstFrame: image, scaleFactor: 1, config: style))
+            let frame = try XCTUnwrap(compositor.renderFrame(image))
+            let photo = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: style))
+            XCTAssertEqual(frame.width, photo.width)
+            XCTAssertEqual(frame.height, photo.height)
+            for location in [CGPoint(x: 0, y: 0), CGPoint(x: 24, y: 24), CGPoint(x: 118, y: 108)] {
+                let rect = CGRect(origin: location, size: CGSize(width: 1, height: 1))
+                XCTAssertEqual(try pixels(in: rect, of: photo), try pixels(in: rect, of: frame))
+            }
+        }
+    }
+
+    func testFramingAtBothDisplayScalesAndEveryAspectRatio() throws {
+        let shot = try makeImage(width: 84, height: 60)
+        var config = styleConfig
+        config.theme = .clean
+        config.shadowPercent = 0
+        for scale: CGFloat in [1, 2] {
+            for ratio in AspectRatioPreset.allCases {
+                config.aspectRatio = ratio
+                for padding in [PaddingPreset.none, .balanced] {
+                    config.padding = padding
+                    let margin = CGFloat(padding.rawValue) * scale * 2
+                    let w = 84 + margin, h = 60 + margin
+                    let width = ratio.ratio.map { ceil(max(w, h * $0)) } ?? w
+                    let height = ratio.ratio.map { ceil(max(h, w / $0)) } ?? h
+                    for position in ShotAlignment.allCases {
+                        config.alignment = position
+                        let output = try XCTUnwrap(ImageStyler.render(image: shot, scaleFactor: scale, config: config))
+                        XCTAssertEqual(output.width, Int(width))
+                        XCTAssertEqual(output.height, Int(height))
+                        let x = floor((width - 84) * CGFloat(position.rawValue % 3) / 2)
+                        let y = ceil((height - 60) * CGFloat(position.rawValue / 3) / 2)
+                        let origin = CGRect(x: x, y: y, width: 1, height: 1)
+                        XCTAssertEqual(try pixels(in: origin, of: output)[3], 255)
+                        XCTAssertEqual(try pixels(in: origin.offsetBy(dx: 83, dy: 59), of: output)[3], 255)
+                    }
+                }
+            }
+        }
+    }
+
+    func testNewGradientsRunFromTopLeftToBottomRight() throws {
+        let image = try makeImage(width: 44, height: 40)
+        var style = styleConfig
+        style.padding = .balanced
+        style.shadowPercent = 0
+        for theme in [BackgroundTheme.iris, .apricot, .jade, .blackCherry] {
+            style.theme = theme
+            let output = try XCTUnwrap(ImageStyler.render(image: image, scaleFactor: 1, config: style))
+            let ends = theme.gradientColors
+            for (x, y, rgb) in [(0, 0, ends.start), (output.width - 1, output.height - 1, ends.end)] {
+                let point = CGRect(x: x, y: y, width: 1, height: 1)
+                let pixel = try pixels(in: point, of: output)
+                XCTAssertEqual(CGFloat(pixel[0]), rgb.0 * 255, accuracy: 2)
+                XCTAssertEqual(CGFloat(pixel[1]), rgb.1 * 255, accuracy: 2)
+                XCTAssertEqual(CGFloat(pixel[2]), rgb.2 * 255, accuracy: 2)
+                XCTAssertEqual(pixel[3], 255)
+            }
+        }
+    }
+
+    func testPaletteUsesReferenceColors() {
+        XCTAssertEqual(BackgroundTheme.presets.count, 12)
+        for (theme, start, end) in [(BackgroundTheme.iris, 0xB9D9FF, 0x9674F5), (.apricot, 0xFFE7AE, 0xFF9479),
+                                    (.jade, 0xBCEAC4, 0x218780), (.blackCherry, 0xA94877, 0x251536)] {
+            XCTAssertTrue(theme.gradientColors.start == RGB(start).components)
+            XCTAssertTrue(theme.gradientColors.end == RGB(end).components)
+        }
+    }
+
+    @MainActor
+    func testPreviewUpdatesDuringEditsAndUsesLatestValue() async throws {
+        let raw = try makeImage(width: 2400, height: 1200)
+        let source = AppearanceSource.shot(CapturedShot(image: raw, scaleFactor: 2, displayID: nil))
+        let model = AppearanceModel(style: styleConfig, source: source, wallpapers: WallpaperPreviews(source: .init()))
+        var updates = 0
+        model.onFrame = { _ in updates += 1 }
+        // A burst of changes before the first render should produce just the latest value.
+        for _ in 0..<20 {
+            model.style.padding = .compact
+            model.style.padding = .balanced
+        }
+        for _ in 0..<100 where model.output.image == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let first = try XCTUnwrap(model.output.image)
+        XCTAssertEqual(first.width, 720 + 2 * 29)
+        XCTAssertEqual(updates, 1)
+        for value in 1...30 {
+            model.style.cornerRadius = CGFloat(value)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertGreaterThan(updates, 1, "Dragging a slider should not defer every frame until release")
+        model.style.padding = .none
+        XCTAssertFalse(model.frameIsCurrent)
+        for _ in 0..<100 where model.output.image?.width != 720 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(model.output.image?.width, 720)
+        XCTAssertTrue(model.frameIsCurrent)
+        XCTAssertEqual(ImageStyler.render(image: raw, scaleFactor: 2, config: model.style)?.width, 2400)
+    }
+
+    @MainActor
+    func testInteractiveRenderingCost() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_BENCHMARK_PREVIEW"] == "1")
+        let image = try makeImage(width: 3840, height: 2160) { ctx in
+            ctx.setFillColor(gray: 0.25, alpha: 1)
+            ctx.fill(CGRect(x: 0, y: 0, width: 1920, height: 2160))
+        }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).png")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])).write(to: file)
+        let source = DesktopWallpaper(file: file)
+        let previews = WallpaperPreviews(source: source)
+        XCTAssertNotNil(previews.plain)
+        XCTAssertNotNil(previews.blurred)
+        let shot = CapturedShot(image: image, scaleFactor: 2, displayID: nil)
+        let renderer = PreviewRenderer(source: .shot(shot))
+        var style = styleConfig
+        style.padding = .balanced
+        for theme in [BackgroundTheme.iris, .wallpaper, .blurredWallpaper] {
+            style.theme = theme
+            style.wallpaper = theme.usesWallpaper ? source : nil
+            for interactive in [false, true] {
+                var samples: [Double] = []
+                for i in 0...20 {
+                    style.cornerRadius = CGFloat(i * 3)
+                    style.shadowPercent = i * 5
+                    let start = CFAbsoluteTimeGetCurrent()
+                    let result = interactive
+                        ? await renderer.render(style, wallpaper: previews[theme])
+                        : ImageStyler.render(image: image, scaleFactor: 2, config: style)
+                    let elapsed = 1000 * (CFAbsoluteTimeGetCurrent() - start)
+                    XCTAssertNotNil(result)
+                    if i > 0 { samples.append(elapsed) }
+                }
+                samples.sort()
+                print("Preview 4K \(theme) interactive=\(interactive) median=\(samples[10]) ms p95=\(samples[18]) ms")
+            }
+        }
+    }
+
     private var styleConfig: StyleConfig {
         StyleConfig(
-            theme: .light, padding: .none, aspectRatio: .auto, cornerRadius: 0, outerRadius: 0,
+            theme: .light, padding: .none, aspectRatio: .auto, cornerRadius: 0,
             includeCursor: false, autoPaste: false, showPreview: false, interceptShortcut: false,
             autoTrimMargins: false, stripPostUI: false, pasteTargetBundleID: "", pasteTargetName: ""
         )

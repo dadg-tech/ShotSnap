@@ -1,6 +1,49 @@
 import AppKit
 import QuartzCore
 
+@MainActor
+enum FloatingPanelStyle {
+    static func closeButton(at origin: NSPoint) -> GlassButton {
+        GlassButton(frame: NSRect(origin: origin, size: NSSize(width: 24, height: 24)),
+                    symbolName: "xmark", style: .iconOnly, fontSize: 11, cornerRadius: 12)
+    }
+
+    static func apply(to view: NSView) {
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 16
+        view.layer?.cornerCurve = .continuous
+        view.layer?.masksToBounds = true
+
+        // Translucent macOS HUD material (solidifies when Reduce Transparency is on).
+        let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        if reduceTransparency {
+            view.layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 0.98).cgColor
+        } else {
+            let glassView = NSVisualEffectView(frame: view.bounds)
+            glassView.autoresizingMask = [.width, .height]
+            glassView.material = .hudWindow
+            glassView.blendingMode = .behindWindow
+            glassView.state = .active
+            glassView.appearance = NSAppearance(named: .darkAqua)
+            glassView.wantsLayer = true
+            glassView.layer?.cornerRadius = 16
+            glassView.layer?.cornerCurve = .continuous
+            glassView.layer?.masksToBounds = true
+            view.addSubview(glassView)
+
+            // Subtle dark tint layer for reliable vibrancy contrast.
+            let tintOverlay = NSView(frame: view.bounds)
+            tintOverlay.autoresizingMask = [.width, .height]
+            tintOverlay.wantsLayer = true
+            tintOverlay.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.42).cgColor
+            view.addSubview(tintOverlay)
+        }
+
+        view.layer?.borderWidth = 0.75
+        view.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.18).cgColor
+    }
+}
+
 /// Custom Apple-HIG translucent glass button with immediate pointer-down response,
 /// crisp hover luminance lift, SF Symbol alignment, and zero jarring Light-Mode bezels.
 final class GlassButton: NSView {
@@ -34,7 +77,6 @@ final class GlassButton: NSView {
     private var isPressed = false
     private var trackingAreaRef: NSTrackingArea?
 
-    private let contentStack = NSStackView()
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
 
@@ -53,41 +95,62 @@ final class GlassButton: NSView {
         self.cornerRadius = cornerRadius
         super.init(frame: frame)
 
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
         wantsLayer = true
         layer?.cornerRadius = cornerRadius
         layer?.cornerCurve = .continuous
         layer?.borderWidth = 0.5
 
-        contentStack.orientation = .horizontal
-        contentStack.alignment = .centerY
-        contentStack.spacing = 4.5
-        contentStack.translatesAutoresizingMaskIntoConstraints = false
-
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        titleLabel.cell?.usesSingleLineMode = true
         titleLabel.lineBreakMode = .byTruncatingTail
         titleLabel.alignment = .center
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        contentStack.addArrangedSubview(iconView)
-        contentStack.addArrangedSubview(titleLabel)
-        addSubview(contentStack)
-
-        NSLayoutConstraint.activate([
-            contentStack.centerXAnchor.constraint(equalTo: centerXAnchor),
-            contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
-            contentStack.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 6),
-            contentStack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
-            iconView.widthAnchor.constraint(lessThanOrEqualToConstant: 14),
-            iconView.heightAnchor.constraint(lessThanOrEqualToConstant: 14)
-        ])
-
+        addSubview(iconView)
+        addSubview(titleLabel)
         updateAppearance()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        // Center the visible group as a unit, including icon-only states such
+        // as OCR progress. Control the icon box independently of symbol bearings.
+        let side = iconView.isHidden ? 0 : max(0, min(bounds.height - 6, ceil(fontSize + 3)))
+        let gap: CGFloat = titleLabel.isHidden || iconView.isHidden ? 0 : 5
+        let label = titleLabel.attributedStringValue.size()
+        let width = titleLabel.isHidden ? 0 : max(0, min(ceil(label.width), bounds.width - 10 - side - gap))
+        let left = (bounds.width - side - gap - width) / 2
+        iconView.frame = NSRect(x: left, y: (bounds.height - side) / 2, width: side, height: side)
+        // The text field reserves space on both sides of its drawing rect.
+        // Keep that space outside the visible group, even on a 1x screen.
+        let height = ceil(titleLabel.intrinsicContentSize.height)
+        titleLabel.frame = NSRect(x: left + side + gap - 4, y: (bounds.height - height) / 2,
+                                  width: width + 8, height: height)
+    }
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        super.hitTest(point) == nil ? nil : self
+    }
+
+    override func accessibilityLabel() -> String? {
+        toolTip ?? (title.isEmpty ? nil : title)
+    }
+
+    override func accessibilityPerformPress() -> Bool {
+        guard isEnabled, let onClick else { return false }
+        onClick()
+        return true
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
 
     private func updateAppearance() {
         let weight: NSFont.Weight = {
@@ -99,15 +162,16 @@ final class GlassButton: NSView {
         titleLabel.isHidden = title.isEmpty
 
         if let symbolName {
-            let cfg = NSImage.SymbolConfiguration(pointSize: fontSize - 0.5, weight: weight)
+            let cfg = NSImage.SymbolConfiguration(pointSize: fontSize + 1, weight: weight)
             iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: title)?
                 .withSymbolConfiguration(cfg)
-            iconView.isHidden = false
+            iconView.isHidden = iconView.image == nil
         } else {
             iconView.image = nil
             iconView.isHidden = true
         }
 
+        needsLayout = true
         let fg: NSColor
         let bg: NSColor
         let border: NSColor
@@ -115,12 +179,13 @@ final class GlassButton: NSView {
         switch style {
         case .primary:
             fg = .white
+            let accent = NSColor.controlAccentColor
             if isPressed {
-                bg = NSColor(calibratedRed: 0.04, green: 0.42, blue: 0.90, alpha: 1.0)
+                bg = accent.blended(withFraction: 0.15, of: .black) ?? accent
             } else if isHovered {
-                bg = NSColor(calibratedRed: 0.14, green: 0.56, blue: 1.0, alpha: 1.0)
+                bg = accent.blended(withFraction: 0.10, of: .white) ?? accent
             } else {
-                bg = NSColor(calibratedRed: 0.08, green: 0.49, blue: 0.98, alpha: 0.96)
+                bg = accent
             }
             border = NSColor(calibratedWhite: 1.0, alpha: 0.24)
 

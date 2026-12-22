@@ -26,7 +26,7 @@ final class PinnedWindowManager: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        panel.title = "Pinned Screenshot"
+        panel.title = localized("Закреплённый снимок", "Pinned Screenshot")
         panel.appearance = NSAppearance(named: .darkAqua)
         panel.isOpaque = false
         panel.backgroundColor = .clear
@@ -157,9 +157,9 @@ private final class PinnedContentView: NSView {
     private let sizing: PinSizing
     private let controls = NSView()
     private let copyButton = GlassButton(frame: NSRect(x: 2, y: 2, width: 32, height: 28),
-                                         symbolName: "doc.on.doc", style: .iconOnly, cornerRadius: 14)
+                                         symbolName: "doc.on.doc", style: .iconOnly, fontSize: 13, cornerRadius: 14)
     private let closeButton = GlassButton(frame: NSRect(x: 38, y: 2, width: 32, height: 28),
-                                          symbolName: "xmark", style: .iconOnly, cornerRadius: 14)
+                                          symbolName: "xmark", style: .iconOnly, fontSize: 11, cornerRadius: 14)
     private let resizeGrip: PinResizeGrip
     private var copyFeedbackReset: DispatchWorkItem?
 
@@ -175,8 +175,8 @@ private final class PinnedContentView: NSView {
         controls.layer?.cornerRadius = 16
         controls.layer?.backgroundColor = NSColor(white: 0, alpha: 0.72).cgColor
         controls.isHidden = true
-        configure(copyButton, label: "Copy Screenshot") { [weak self] in self?.copyScreenshot() }
-        configure(closeButton, label: "Close Pin") { [weak self] in self?.window?.close() }
+        configure(copyButton, label: localized("Скопировать снимок", "Copy Screenshot")) { [weak self] in self?.copyScreenshot() }
+        configure(closeButton, label: localized("Закрыть закреплённый снимок", "Close Pin")) { [weak self] in self?.window?.close() }
         addSubview(controls)
 
         resizeGrip.frame = NSRect(x: bounds.maxX - 28, y: 4, width: 24, height: 24)
@@ -269,7 +269,7 @@ private final class PinResizeGrip: NSView {
     init(sizing: PinSizing) {
         self.sizing = sizing
         super.init(frame: .zero)
-        toolTip = "Resize Pin"
+        toolTip = localized("Изменить размер", "Resize Pin")
     }
 
     required init?(coder: NSCoder) { return nil }

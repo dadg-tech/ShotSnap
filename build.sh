@@ -25,7 +25,12 @@ if ! [[ "${BUILD_NUMBER}" =~ ^[0-9]+$ ]]; then
     exit 1
 fi
 
-swift build -c release --disable-sandbox \
+# Some SwiftPM toolchains pass the deployment target as the linked SDK.
+# Keep macOS 14 compatibility while adopting the controls of the installed SDK.
+SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+SDK_VERSION="$(xcrun --sdk macosx --show-sdk-version)"
+swift build -c release --disable-sandbox --sdk "$SDK_PATH" \
+    -Xlinker -platform_version -Xlinker macos -Xlinker 14.0 -Xlinker "$SDK_VERSION" \
     -Xswiftc -debug-prefix-map -Xswiftc "${PWD}=." \
     -Xswiftc -file-prefix-map -Xswiftc "${PWD}=."
 
@@ -60,6 +65,13 @@ cat > "${CONTENTS}/Info.plist" <<'EOF'
     <string>local.shotsnap.app</string>
     <key>CFBundleName</key>
     <string>ShotSnap</string>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>ru</string>
+    </array>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleURLTypes</key>
@@ -99,7 +111,7 @@ if [ -n "${SHOTSNAP_CODESIGN_ID:-}" ]; then
     SIGN_ID="${SHOTSNAP_CODESIGN_ID}"
     if [[ "${SHOTSNAP_CODESIGN_ID}" == *"Developer ID Application"* ]]; then
         IS_DEVELOPER_ID=1
-    elif security find-identity -v -p codesigning 2>/dev/null | grep -qE "${SHOTSNAP_CODESIGN_ID}.*Developer ID Application:" ; then
+    elif [ "${SIGN_ID}" != "-" ] && security find-identity -v -p codesigning 2>/dev/null | grep -qE -- "${SHOTSNAP_CODESIGN_ID}.*Developer ID Application:"; then
         IS_DEVELOPER_ID=1
     fi
 else

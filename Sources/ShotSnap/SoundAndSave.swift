@@ -15,43 +15,54 @@ enum SoundEffects {
         if shutter.isPlaying { shutter.stop() }
         shutter.play()
     }
-
-    static func playTick() {
-        guard let tick = NSSound(named: "Tink") else { return }
-        tick.volume = 0.35
-        tick.play()
-    }
 }
 
 @MainActor
 struct ClipClipboard {
     let pasteboard: NSPasteboard
     private var lastWrite: (url: URL, changeCount: Int)?
+    var lastCopiedURL: URL? { lastWrite?.url }
 
     init(pasteboard: NSPasteboard) {
         self.pasteboard = pasteboard
     }
 
     @discardableResult
-    mutating func copy(_ url: URL) -> Int {
+    mutating func copy(_ url: URL) -> Int? {
         pasteboard.clearContents()
         let wroteFile = pasteboard.writeObjects([url as NSURL])
         let changeCount = pasteboard.changeCount
         lastWrite = wroteFile ? (url, changeCount) : nil
-        return changeCount
+        return wroteFile ? changeCount : nil
     }
 
-    mutating func beginReplacement(of url: URL) -> Int? {
+    func beginReplacement(of url: URL) -> Int? {
         guard let lastWrite, lastWrite.url == url, lastWrite.changeCount == pasteboard.changeCount else { return nil }
-        let changeCount = pasteboard.clearContents()
-        self.lastWrite = nil
-        return changeCount
+        // Keep the previous file available until its replacement is ready.
+        return lastWrite.changeCount
     }
 
     mutating func copyReplacement(_ url: URL, ifUnchangedSince changeCount: Int?) -> Bool {
         guard let changeCount, pasteboard.changeCount == changeCount else { return false }
         copy(url)
         return lastWrite != nil
+    }
+}
+
+/// Keep the two newest exports for in-flight readers. A URL copied before
+/// automatic copying was disabled can still be referenced by the clipboard,
+/// even while a temporary paste has replaced it.
+struct TemporaryClipFiles {
+    private var exports: [URL] = []
+
+    mutating func track(_ url: URL, preserving copied: URL?) {
+        exports.append(url)
+        let recent = Set(exports.suffix(2))
+        exports.removeAll { old in
+            guard old != copied, !recent.contains(old) else { return false }
+            try? FileManager.default.removeItem(at: old)
+            return true
+        }
     }
 }
 

@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import CoreGraphics
@@ -12,7 +13,7 @@ final class HotkeyMonitor: @unchecked Sendable {
     var onTriggerCapture: (@Sendable () -> Void)?
     var onCancelCapture: (@Sendable () -> Void)?
     var onStopRecording: (@Sendable (Bool) -> Void)?
-    var onToggleClipMode: (@Sendable () -> Void)?
+    var onEnterClipMode: (@Sendable () -> Void)?
     var onToggleWindowMode: (@Sendable () -> Void)?
 
     private var eventTap: CFMachPort?
@@ -152,7 +153,7 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
         if mode == .standard, keyCode == kVK_ANSI_G,
            event.flags.intersection(Self.shortcutModifierMask).isEmpty {
-            if !isRepeat { onToggleClipMode?() }
+            if !isRepeat { onEnterClipMode?() }
             return nil
         }
         guard !isRepeat else { return Unmanaged.passUnretained(event) }
@@ -192,6 +193,15 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
 
         if flags == targetFlags {
+            // Custom capture shortcuts must not swallow Fn-Control-C or the
+            // focused editor's history commands. The tap runs on the main loop.
+            if keyCode == kVK_ANSI_C, flags == .maskControl, event.flags.contains(.maskSecondaryFn) {
+                return Unmanaged.passUnretained(event)
+            }
+            if keyCode == kVK_ANSI_Z, flags == .maskCommand || flags == [.maskCommand, .maskShift],
+               MainActor.assumeIsolated({ NSApp.keyWindow?.delegate is QuickEditorController }) {
+                return Unmanaged.passUnretained(event)
+            }
             onTriggerCapture?()
             return nil
         }
@@ -200,15 +210,23 @@ final class HotkeyMonitor: @unchecked Sendable {
     }
 
     /// Synthesizes ⌘V into the currently focused app (zero focus bounce needed).
-    static func postPasteCommand() {
+    @discardableResult
+    @MainActor static func postPasteCommand(to pid: pid_t? = nil) -> Bool {
         guard let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
-            return
+            return false
         }
         down.flags = .maskCommand
         up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        if let pid {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+            down.postToPid(pid)
+            up.postToPid(pid)
+        } else {
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+        }
+        return true
     }
 }

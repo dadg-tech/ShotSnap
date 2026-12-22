@@ -118,13 +118,10 @@ final class OverlayController {
         for panel in panels { panel.overlayView.stopAnimation() }
     }
 
-    func toggleClipMode() {
-        setClipMode(!isSelectingClip)
-    }
-
-    fileprivate func setClipMode(_ enabled: Bool) {
-        guard isActive, !elementMode, isSelectingClip != enabled else { return }
-        isSelectingClip = enabled
+    // G is a shortcut into recording. Only cancellation ends clip selection.
+    func enterClipMode() {
+        guard isActive, !elementMode, !isSelectingClip else { return }
+        isSelectingClip = true
         for panel in panels { panel.overlayView.updateClipMode() }
     }
 
@@ -298,11 +295,7 @@ private final class OverlayPanel: NSPanel {
     override var canBecomeMain: Bool { false }
 }
 
-private final class CaptureModeControl: NSSegmentedControl {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-}
-
-private final class ClipFormatButton: NSButton {
+private final class ClipFormatControl: NSSegmentedControl {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 }
 
@@ -312,8 +305,7 @@ private final class OverlayView: NSView {
     private let scaleFactor: CGFloat
     private let hintTopInset: CGFloat
 
-    private let modeControl = CaptureModeControl(frame: .zero)
-    private let formatButton = ClipFormatButton(frame: .zero)
+    private let formatControl = ClipFormatControl(frame: .zero)
     private var hintFrame: NSRect = .zero
 
     var showsHint = false {
@@ -325,7 +317,7 @@ private final class OverlayView: NSView {
     // Only the drawn frame interpolates. Hit testing and capture always use the AX frame.
     private var animation: Task<Void, Never>?
     private var animatedRect: CGRect?
-    private var elementHintText = OverlayView.elementHint
+    private lazy var elementHintText = elementHint
     private var pressedElement: CGRect?
     private var dragStart: NSPoint?
     private var currentRect: NSRect = .null
@@ -347,17 +339,17 @@ private final class OverlayView: NSView {
         .font: NSFont.systemFont(ofSize: 13, weight: .medium),
         .foregroundColor: NSColor.white
     ]
-    private static let elementHint = NSAttributedString(
-        string: "Smart  •  Scroll or ↑ ↓ to change level  •  Space for region  •  Esc to cancel",
-        attributes: hintAttributes
+    private let elementHint = NSAttributedString(
+        string: localized("Элемент  •  Прокрутка или ↑ ↓ — уровень  •  Пробел — область  •  Esc — отмена", "Smart  •  Scroll or ↑ ↓ to change level  •  Space for region  •  Esc to cancel"),
+        attributes: OverlayView.hintAttributes
     )
-    private static let unavailableHint = NSAttributedString(
-        string: "No accessible element here  •  Space to select a region  •  Esc to cancel", attributes: hintAttributes
+    private let unavailableHint = NSAttributedString(
+        string: localized("Нет доступных элементов  •  Пробел — область  •  Esc — отмена", "No accessible element here  •  Space to select a region  •  Esc to cancel"), attributes: OverlayView.hintAttributes
     )
-    private static let containerHint = NSAttributedString(
-        string: "Only the full area is available  •  Click to capture  •  Space to select a region", attributes: hintAttributes
+    private let containerHint = NSAttributedString(
+        string: localized("Доступна вся область  •  Щелчок — снять  •  Пробел — выбрать область", "Only the full area is available  •  Click to capture  •  Space to select a region"), attributes: OverlayView.hintAttributes
     )
-    private static let clipStroke = NSColor.systemPink.withAlphaComponent(0.95).cgColor
+    private static let clipStroke = NSColor.systemRed.withAlphaComponent(0.95).cgColor
     private static let clipFill = NSColor.systemRed.withAlphaComponent(0.16).cgColor
 
     init(frame: NSRect, screen: NSScreen, controller: OverlayController) {
@@ -368,24 +360,14 @@ private final class OverlayView: NSView {
         super.init(frame: frame)
         wantsLayer = false
         appearance = NSAppearance(named: .darkAqua)
-        modeControl.segmentCount = 2
-        modeControl.segmentStyle = .capsule
-        modeControl.trackingMode = .selectOne
-        modeControl.setLabel("Photo", forSegment: 0)
-        modeControl.setToolTip("Switch capture mode (G)", forSegment: 0)
-        modeControl.setToolTip("Switch capture mode (G)", forSegment: 1)
-        modeControl.target = self
-        modeControl.action = #selector(selectMode)
-        addSubview(modeControl)
-
-        formatButton.title = "GIF / MP4"
-        formatButton.bezelStyle = .rounded
-        formatButton.controlSize = .small
-        formatButton.font = .systemFont(ofSize: 11, weight: .medium)
-        formatButton.toolTip = "Switch between GIF and MP4"
-        formatButton.target = self
-        formatButton.action = #selector(toggleFormat)
-        addSubview(formatButton)
+        formatControl.segmentCount = ClipFormat.allCases.count
+        formatControl.trackingMode = .selectOne
+        for (index, format) in ClipFormat.allCases.enumerated() {
+            formatControl.setLabel(format.rawValue.uppercased(), forSegment: index)
+        }
+        formatControl.target = self
+        formatControl.action = #selector(selectFormat)
+        addSubview(formatControl)
         updateHint()
     }
 
@@ -459,7 +441,7 @@ private final class OverlayView: NSView {
     }
 
     func highlight(_ global: CGRect?, onlyContainer: Bool) {
-        let hint = global == nil ? Self.unavailableHint : (onlyContainer ? Self.containerHint : Self.elementHint)
+        let hint = global == nil ? unavailableHint : (onlyContainer ? containerHint : elementHint)
         if elementHintText !== hint {
             elementHintText = hint
             updateHint()
@@ -649,12 +631,10 @@ private final class OverlayView: NSView {
         }
     }
 
-    @objc private func selectMode() {
-        controller.setClipMode(modeControl.selectedSegment == 1)
-    }
-
-    @objc private func toggleFormat() {
-        controller.setClipFormat(controller.clipFormat.toggled)
+    @objc private func selectFormat() {
+        let index = formatControl.selectedSegment
+        guard controller.isSelectingClip, ClipFormat.allCases.indices.contains(index) else { return }
+        controller.setClipFormat(ClipFormat.allCases[index])
     }
 
     func updateClipMode() {
@@ -665,37 +645,24 @@ private final class OverlayView: NSView {
 
     private var hintText: NSAttributedString {
         if controller.elementMode { return elementHintText }
-        let otherMode = windowMode ? "Region" : "Window"
-        return NSAttributedString(string: "Space \(otherMode)  ·  Esc Cancel", attributes: Self.hintAttributes)
+        let otherMode = windowMode ? localized("Область", "Region") : localized("Окно", "Window")
+        let prefix = controller.isSelectingClip ? "" : localized("G Клип  ·  ", "G Clip  ·  ")
+        return NSAttributedString(string: prefix + localized("Пробел — \(otherMode)  ·  Esc — отмена", "Space \(otherMode)  ·  Esc Cancel"), attributes: Self.hintAttributes)
     }
 
     private func updateHint() {
         setNeedsDisplay(hintFrame)
-        if controller.elementMode {
-            let textSize = hintText.size()
-            let width = ceil(textSize.width) + 28
-            let height: CGFloat = 38
-            hintFrame = NSRect(x: floor(bounds.midX - width / 2), y: bounds.maxY - hintTopInset - height,
-                               width: width, height: height)
-            modeControl.isHidden = true
-            formatButton.isHidden = true
-            setNeedsDisplay(hintFrame)
-            return
-        }
         let isClip = controller.isSelectingClip
-        let modeWidth: CGFloat = 120
-        let formatWidth: CGFloat = 76
-        let width = modeWidth + (isClip ? formatWidth + 4 : 0) + ceil(hintText.size().width) + 28
-        let height: CGFloat = 38
+        formatControl.isHidden = !showsHint || !isClip
+        formatControl.selectedSegment = ClipFormat.allCases.firstIndex(of: controller.clipFormat) ?? 0
+        formatControl.sizeToFit()
+        let extra = isClip ? formatControl.frame.width + 6 : 0
+        let width = extra + ceil(hintText.size().width) + 28
+        let height = max(38, formatControl.frame.height + 12)
         hintFrame = NSRect(x: floor(bounds.midX - width / 2), y: bounds.maxY - hintTopInset - height,
                            width: width, height: height)
-        modeControl.frame = NSRect(x: hintFrame.minX + 8, y: hintFrame.minY + 6, width: modeWidth, height: 26)
-        modeControl.setLabel(controller.clipFormat.rawValue.uppercased(), forSegment: 1)
-        modeControl.selectedSegment = isClip ? 1 : 0
-        modeControl.isHidden = !showsHint
-        formatButton.frame = NSRect(x: modeControl.frame.maxX + 4, y: hintFrame.minY + 6,
-                                    width: formatWidth, height: 26)
-        formatButton.isHidden = !showsHint || !isClip
+        formatControl.setFrameOrigin(NSPoint(x: hintFrame.minX + 8,
+                                             y: floor(hintFrame.midY - formatControl.frame.height / 2)))
         setNeedsDisplay(hintFrame)
     }
 

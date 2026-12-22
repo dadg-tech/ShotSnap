@@ -49,22 +49,30 @@ enum ClipEncoder {
         }
     }
 
+    // Use the same source sample and framing for the returning preview and export.
+    static func openingFrame(session: ClipSession, config: StyleConfig, range: ClosedRange<TimeInterval>) throws
+        -> (index: Int, compositor: ClipFrameCompositor, image: CGImage) {
+        guard range.lowerBound >= 0, range.upperBound <= session.duration, range.upperBound > range.lowerBound,
+              let startIndex = session.frameTimes.lastIndex(where: { $0 <= range.lowerBound }) else {
+            throw ClipError.noFrames
+        }
+        let first = try session.frame(at: 0)
+        let start = startIndex == 0 ? first : try session.frame(at: startIndex)
+        guard let compositor = ClipFrameCompositor(firstFrame: first, scaleFactor: session.scaleFactor, config: config),
+              let poster = compositor.renderFrame(start) else {
+            throw ClipError.encodingFailed
+        }
+        return (startIndex, compositor, poster)
+    }
+
     static func encode(session: ClipSession, config: StyleConfig, to url: URL,
                        trim: ClosedRange<TimeInterval>? = nil) async throws -> RecordedClip {
         try Task.checkCancellation()
         let range = trim ?? 0...session.duration
         let duration = range.upperBound - range.lowerBound
         let sourceTimes = session.frameTimes
-        guard range.lowerBound >= 0, range.upperBound <= session.duration, duration > 0,
-              let startIndex = sourceTimes.lastIndex(where: { $0 <= range.lowerBound }) else {
-            throw ClipError.noFrames
-        }
-        let first = try session.frame(at: 0)
-        let start = startIndex == 0 ? first : try session.frame(at: startIndex)
-        guard let compositor = ClipFrameCompositor(firstFrame: first, scaleFactor: session.scaleFactor, config: config),
-              let poster = compositor.renderFrame(start), let png = pngData(for: poster) else {
-            throw ClipError.encodingFailed
-        }
+        let (startIndex, compositor, poster) = try openingFrame(session: session, config: config, range: range)
+        guard let png = pngData(for: poster) else { throw ClipError.encodingFailed }
         func styledFrame(_ index: Int) throws -> CGImage {
             if index == startIndex { return poster }
             return try autoreleasepool {
@@ -76,7 +84,7 @@ enum ClipEncoder {
         }
         var indices = [startIndex]
         var times: [Double] = [0]
-        if config.clipFormat == .gif && session.baseConfig.clipFormat == .mp4 {
+        if config.clipFormat == .gif {
             let fps = Double(ClipFormat.gif.framesPerSecond)
             var index = startIndex
             for tick in 1..<max(1, Int(ceil(duration * fps))) {
@@ -242,6 +250,7 @@ final class MP4ClipWriter {
 
 @MainActor
 final class ClipRecorder {
+    nonisolated static let captureFPS: Int32 = 24
     nonisolated static let limit: TimeInterval = 15
     private static let temporaryRoot = FileManager.default.temporaryDirectory
         .appendingPathComponent("shotsnap-clips", isDirectory: true)
@@ -290,7 +299,7 @@ final class ClipRecorder {
         if resolvedConfig.theme.usesWallpaper {
             resolvedConfig.wallpaper = .current(displayID: displayID)
         }
-        settings.minimumFrameInterval = CMTime(value: 1, timescale: resolvedConfig.clipFormat.framesPerSecond)
+        settings.minimumFrameInterval = CMTime(value: 1, timescale: ClipRecorder.captureFPS)
         settings.queueDepth = 4
         let directory = Self.temporaryDirectory
         try FileManager.default.createDirectory(at: Self.temporaryRoot, withIntermediateDirectories: true,
@@ -454,7 +463,7 @@ private final class ClipStreamOutput: NSObject, SCStreamOutput, SCStreamDelegate
                     }
                     return
                 }
-                let frameDuration = 1 / Double(self.config.clipFormat.framesPerSecond)
+                let frameDuration = 1 / Double(ClipRecorder.captureFPS)
                 let duration = min(ClipRecorder.limit,
                                    max(end - self.firstUptime, self.lastTime.seconds + frameDuration))
                 continuation.resume(returning: self.spool.session(duration: duration, scaleFactor: self.scale,

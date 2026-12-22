@@ -3,7 +3,7 @@ import AVFoundation
 import ImageIO
 
 /// Snapshot the display and appearance on the main actor. Read and decode files off it.
-struct DesktopWallpaper: Sendable {
+struct DesktopWallpaper: Sendable, Equatable {
     var file: URL?
     var useSystemSelection = false
     var displayUUID: String?
@@ -21,7 +21,7 @@ struct DesktopWallpaper: Sendable {
             file: NSWorkspace.shared.desktopImageURL(for: screen),
             useSystemSelection: true,
             displayUUID: uuid.map { CFUUIDCreateString(nil, $0) as String },
-            dark: NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
+            dark: NSApp?.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua,
             portrait: screen.frame.height > screen.frame.width
         )
     }
@@ -81,27 +81,58 @@ struct DesktopWallpaper: Sendable {
         return match?.id ?? id
     }
 
-    func image(maxSize: Int, preview: Bool = false) -> CGImage? {
+    enum Resolution {
+        case thumbnail(Int)
+        case filling(CGSize)
+
+        func pixelLimit(for source: CGImageSource) -> Int? {
+            switch self {
+            case .thumbnail(let limit):
+                return limit
+            case .filling(let canvas):
+                // ImageIO caps the long edge. Fit needs enough pixels on BOTH
+                // axes after orientation and the center crop. If metadata is
+                // missing, keep the original instead of guessing a smaller size.
+                guard let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+                      let w = info[kCGImagePropertyPixelWidth] as? Int,
+                      let h = info[kCGImagePropertyPixelHeight] as? Int, w > 0, h > 0 else { return nil }
+                let rotated = (5...8).contains(info[kCGImagePropertyOrientation] as? Int ?? 1)
+                let scale = max(canvas.width / CGFloat(rotated ? h : w),
+                                canvas.height / CGFloat(rotated ? w : h))
+                // Keep a little extra detail for the final high-quality downsample.
+                return min(max(w, h), Int(ceil(CGFloat(max(w, h)) * min(1, scale * 1.25))))
+            }
+        }
+    }
+
+    func image(_ resolution: Resolution, preview: Bool = false) -> CGImage? {
         if useSystemSelection, let id = aerialID() {
             let movie = Self.root.appendingPathComponent("aerials/videos/\(id).mov")
             if !preview, FileManager.default.fileExists(atPath: movie.path) {
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
                 generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: maxSize, height: maxSize)
+                // A square maximumSize would downsample a wide movie before
+                // the portrait crop. Use the native frame for sharp backgrounds.
+                if case .thumbnail(let limit) = resolution {
+                    generator.maximumSize = CGSize(width: limit, height: limit)
+                }
                 if let image = try? generator.copyCGImage(at: .zero, actualTime: nil) { return image }
             }
-            return thumbnail(Self.root.appendingPathComponent("aerials/thumbnails/\(id).png"), maxSize)
+            return thumbnail(Self.root.appendingPathComponent("aerials/thumbnails/\(id).png"), resolution)
         }
         guard let file, file.isFileURL else { return nil }
-        return thumbnail(file, maxSize)
+        return thumbnail(file, resolution)
     }
 
-    private func thumbnail(_ url: URL, _ size: Int) -> CGImage? {
+    private func thumbnail(_ url: URL, _ resolution: Resolution) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        var options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: size
-        ] as CFDictionary)
+            kCGImageSourceCreateThumbnailWithTransform: true
+        ]
+        if let limit = resolution.pixelLimit(for: source) {
+            options[kCGImageSourceThumbnailMaxPixelSize] = max(1, limit)
+        }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     }
 }
