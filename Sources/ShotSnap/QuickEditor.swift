@@ -350,6 +350,37 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         panel.contentView?.layoutSubtreeIfNeeded()
     }
 
+    private static let canvasInset: CGFloat = 16
+
+    // Warm only geometry and chrome. The actual shot belongs to the editing session.
+    func prepareLayout(image: CGImage, from preview: NSWindow) {
+        guard session == nil, let screen = preview.screen else { return }
+        prepare()
+        guard let panel = controls?.panel, !panel.isVisible else { return }
+        sizePanel(panel, image: image, screen: screen)
+        panel.prepareLayout(from: preview)
+    }
+
+    private func sizePanel(_ panel: EditorKeyPanel, image: CGImage, screen: NSScreen) {
+        let bounds = screen.visibleFrame
+        // Measure the actual title bar, which varies with the system toolbar style.
+        let inset = Self.canvasInset
+        let chrome = panel.frame.height - panel.contentLayoutRect.height
+        let maxWidth = min(bounds.width, max(toolbarWidth, floor(bounds.width * 0.80)))
+        let maxHeight = floor(bounds.height * 0.80) - chrome
+        let imageWidth = CGFloat(image.width)
+        let imageHeight = CGFloat(image.height)
+        let preferredScale = max(1 / screen.backingScaleFactor, 200 / max(imageWidth, imageHeight))
+        let scale = min(preferredScale, (maxWidth - 2 * inset) / imageWidth, (maxHeight - 2 * inset) / imageHeight)
+        let contentSize = CGSize(
+            width: min(maxWidth, max(toolbarWidth, ceil(imageWidth * scale) + 2 * inset)),
+            height: min(maxHeight, max(180, ceil(imageHeight * scale) + 2 * inset))
+        )
+        if panel.contentView?.bounds.size != contentSize {
+            panel.setContentSize(contentSize)
+        }
+    }
+
     func open(image: CGImage, anchor: EditorAnchor? = nil, onDone: @escaping (CGImage) -> Void, onCancel: @escaping () -> Void) {
         controls?.panel.stopTransition()
         let previousCancel = session?.onCancel
@@ -376,25 +407,12 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
         returnAnchor?.openingThumbnail = nil
         session = Session(anchor: returnAnchor, canvas: canvas, onDone: onDone, onCancel: onCancel)
 
-        // Measure the actual title bar, which varies with the system toolbar style.
-        let inset: CGFloat = 16
-        let chrome = panel.frame.height - panel.contentLayoutRect.height
-        let maxWidth = min(bounds.width, max(toolbarWidth, floor(bounds.width * 0.80)))
-        let maxHeight = floor(bounds.height * 0.80) - chrome
-        let imageWidth = CGFloat(image.width)
-        let imageHeight = CGFloat(image.height)
-        let preferredScale = max(1 / screen.backingScaleFactor, 200 / max(imageWidth, imageHeight))
-        let scale = min(preferredScale, (maxWidth - 2 * inset) / imageWidth, (maxHeight - 2 * inset) / imageHeight)
-        let contentSize = CGSize(
-            width: min(maxWidth, max(toolbarWidth, ceil(imageWidth * scale) + 2 * inset)),
-            height: min(maxHeight, max(180, ceil(imageHeight * scale) + 2 * inset))
-        )
-        panel.setContentSize(contentSize)
-        let root = NSView(frame: NSRect(origin: .zero, size: contentSize))
+        sizePanel(panel, image: image, screen: screen)
+        guard let root = panel.contentView else { cancelEditing(); return }
+        let inset = Self.canvasInset
         canvas.frame = root.bounds.insetBy(dx: inset, dy: inset)
         canvas.autoresizingMask = [.width, .height]
         root.addSubview(canvas)
-        panel.contentView = root
         if anchor == nil {
             let corner = NSRect(x: bounds.maxX - EditorAnchor.margin, y: bounds.minY + EditorAnchor.margin,
                                 width: 0, height: 0)
@@ -530,7 +548,7 @@ final class QuickEditorController: NSObject, NSWindowDelegate, NSToolbarDelegate
             closing.canvas.discard()
             guard self?.session == nil else { return }
             controls.panel.orderOut(nil)
-            controls.panel.contentView = nil
+            closing.canvas.removeFromSuperview()
             controls.tools.selectedIndex = 0
             controls.colors.selectedSegment = 0
             controls.colorWell.custom = false

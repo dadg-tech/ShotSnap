@@ -85,6 +85,9 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
                     return
                 }
                 movieURL = url
+                // Encode in parallel, but keep AVKit layout out of the transition.
+                while self.isExpanding { try await Task.sleep(for: .milliseconds(16)) }
+                try Task.checkCancellation()
                 let item = AVPlayerItem(url: url)
                 let player = AVPlayer(playerItem: item)
                 playerView.player = player

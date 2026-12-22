@@ -372,17 +372,18 @@ final class PreviewToast {
             if let contentView, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 previewControls = contentView.transitionControls(excluding: contentView.thumbnailRect)
             }
-            _ = prepareAppearance(panel, request)
-            try? await Task.sleep(for: .milliseconds(50))
-            guard !Task.isCancelled, editor == nil, trimEditor == nil, !hiddenForCapture, !isExporting else { return }
             switch request.source {
-            case .shot:
-                markup.prepare()
+            case .shot(let shot, _):
+                markup.prepareLayout(image: shot.image, from: panel)
             case .clip:
                 if preparedTrim == nil { preparedTrim = ClipTrimEditor(anchor: panel) }
+                preparedTrim?.prepareLayout(from: panel)
             case .sample:
                 break
             }
+            try? await Task.sleep(for: .milliseconds(20))
+            guard !Task.isCancelled, editor == nil, trimEditor == nil, !hiddenForCapture, !isExporting else { return }
+            _ = prepareAppearance(panel, request)
         }
     }
 

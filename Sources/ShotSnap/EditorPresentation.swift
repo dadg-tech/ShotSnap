@@ -269,6 +269,16 @@ class EditorPanel: NSPanel {
         controls = nil
     }
 
+    var isExpanding: Bool { overlay.isVisible && !isCollapsing }
+
+    func prepareLayout(from preview: NSWindow) {
+        guard !isVisible, let screen = preview.screen else { return }
+        let target = EditorAnchor.frame(size: frame.size, from: preview.frame, within: screen.visibleFrame)
+        if frame != target { setFrame(target, display: false) }
+        layoutIfNeeded()
+        displayIfNeeded()
+    }
+
     func expandEditor(from anchor: EditorAnchor?, image: CGImage?, imageRect: NSRect) {
         stopTransition()
         discardControls()
