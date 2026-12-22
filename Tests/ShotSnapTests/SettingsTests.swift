@@ -354,6 +354,40 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testPreparedMarkupReusesOnlyMatchingToolbarAndNeverWarmsTheCanvas() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let app = NSApplication.shared
+        let preview = NSPanel(contentRect: CGRect(x: 50, y: 40, width: 344, height: 308),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        let anchor = try XCTUnwrap(EditorAnchor(preview))
+        let shot = try XCTUnwrap(AppearanceSource.sample.prepare(ConfigStore().snapshot())).image
+        let editor = QuickEditorController()
+        editor.prepareLayout(image: shot, from: preview)
+        let panel = try XCTUnwrap(app.windows.first { $0.delegate === editor } as? EditorPanel)
+        defer { panel.stopTransition(); panel.orderOut(nil) }
+        let root = try XCTUnwrap(panel.contentView)
+        XCTAssertFalse(panel.isVisible)
+        XCTAssertTrue(root.subviews.isEmpty)
+        for change in 0...2 {
+            panel.prepareLayout(from: preview)
+            if change == 1 {
+                panel.appearance = NSAppearance(named: panel.effectiveAppearance.name == .aqua ? .darkAqua : .aqua)
+            } else if change == 2 {
+                panel.setContentSize(CGSize(width: root.bounds.width, height: root.bounds.height + 20))
+            }
+            panel.expandEditor(from: anchor, image: shot, imageRect: panel.contentLayoutRect)
+            let card = try XCTUnwrap(app.windows.filter(\.isVisible).compactMap {
+                $0.contentView?.subviews.last?.layer?.sublayers?.first
+            }.first { $0.animation(forKey: "material") != nil })
+            let clip = try XCTUnwrap(card.sublayers?.first)
+            let toolbar = try XCTUnwrap(clip.sublayers?.dropFirst().first)
+            XCTAssertEqual(toolbar.contents != nil, change == 0)
+            panel.stopTransition()
+        }
+    }
+
+    @MainActor
     func testRapidMarkupReopenKeepsNewCanvasAndCallbacks() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
         let app = NSApplication.shared
@@ -389,9 +423,12 @@ final class SettingsTests: XCTestCase {
         XCTAssertFalse(preview.ignoresMouseEvents)
         XCTAssertFalse(thumbnail.isHidden)
         XCTAssertEqual(preview.alphaValue, 1, accuracy: 0.01)
-        let canvas = try XCTUnwrap(window.contentView)
-        try await Task.sleep(for: .milliseconds(350))
-        XCTAssertTrue(window.contentView === canvas)
+        let canvas = try XCTUnwrap(window.contentView?.subviews.first)
+        for _ in 0..<100 where window.ignoresMouseEvents {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(window.contentView?.subviews.count, 1)
+        XCTAssertTrue(window.contentView?.subviews.first === canvas)
         XCTAssertTrue(window.isVisible)
         XCTAssertFalse(window.ignoresMouseEvents)
         XCTAssertEqual(window.alphaValue, 1, accuracy: 0.01)
@@ -491,6 +528,7 @@ final class SettingsTests: XCTestCase {
             try await verifyCenter(panel)
         }
         let root = try XCTUnwrap(panel.contentView)
+        let previousCanvas = try XCTUnwrap(root.subviews.first)
         root.layoutSubtreeIfNeeded()
         let undo = try XCTUnwrap(panel.toolbar?.items.first { $0.itemIdentifier == .markupUndo })
         let redo = try XCTUnwrap(panel.toolbar?.items.first { $0.itemIdentifier == .markupRedo })
@@ -518,7 +556,10 @@ final class SettingsTests: XCTestCase {
 
         editor.open(image: image, onDone: { _ in }, onCancel: {})
         XCTAssertTrue(panel.isVisible)
-        XCTAssertTrue(panel.contentView !== root)
+        XCTAssertTrue(panel.contentView === root)
+        XCTAssertNil(previousCanvas.superview)
+        XCTAssertEqual(root.subviews.count, 1)
+        XCTAssertFalse(root.subviews.first === previousCanvas)
         XCTAssertFalse(undo.isEnabled)
         XCTAssertFalse(redo.isEnabled)
     }

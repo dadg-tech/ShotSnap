@@ -225,6 +225,7 @@ class EditorPanel: NSPanel {
     private var controls: CGImage?
     private var refresh: Task<Void, Never>?
     private var windowSize: CGSize = .zero
+    private var preparedAppearance: NSAppearance.Name?
     private weak var returningPreview: NSPanel?
     private weak var returningThumbnail: NSView?
     private var onCollapse: (() -> Void)?
@@ -267,6 +268,7 @@ class EditorPanel: NSPanel {
         refresh?.cancel()
         refresh = nil
         controls = nil
+        preparedAppearance = nil
     }
 
     var isExpanding: Bool { overlay.isVisible && !isCollapsing }
@@ -277,20 +279,28 @@ class EditorPanel: NSPanel {
         if frame != target { setFrame(target, display: false) }
         layoutIfNeeded()
         displayIfNeeded()
+        // Only Markup and Trim have a fixed toolbar and an empty image well here.
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        captureControls()
+        preparedAppearance = effectiveAppearance.name
     }
 
     func expandEditor(from anchor: EditorAnchor?, image: CGImage?, imageRect: NSRect) {
         stopTransition()
-        discardControls()
         animationBehavior = .none
         if let anchor {
             let expanded = EditorAnchor.frame(size: frame.size, from: anchor.compact, within: anchor.screen.visibleFrame)
             if expanded != frame { setFrame(expanded, display: false) }
             if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                if preparedAppearance != effectiveAppearance.name || windowSize != frame.size {
+                    discardControls()
+                }
+                preparedAppearance = nil
                 animate(anchor, image: image, imageRect: imageRect, closing: false)
                 return
             }
         }
+        discardControls()
         makeKeyAndOrderFront(nil)
     }
 
@@ -327,7 +337,7 @@ class EditorPanel: NSPanel {
         let duration = closing ? 0.25 : 0.23
         let id = transitionID
         ignoresMouseEvents = true
-        if closing, frame.size == windowSize { overlay.setControls(controls) }
+        if frame.size == windowSize { overlay.setControls(controls) }
         // Async completions and menu actions can have a different drawing
         // appearance than the window whose colors we are about to freeze.
         overlay.appearance = effectiveAppearance
@@ -357,6 +367,7 @@ class EditorPanel: NSPanel {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self, self.transitionID == id else { return }
                 self.makeKeyAndOrderFront(nil)
+                guard self.controls == nil else { return }
                 self.captureControls()
                 self.overlay.setControls(self.controls)
             }

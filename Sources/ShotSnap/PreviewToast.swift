@@ -342,7 +342,7 @@ final class PreviewToast {
                 if failed {
                     self.contentView?.setExporting(nil, failure: localized("Не удалось открыть обрезку", "Could not trim clip"))
                 }
-                if !self.hiddenForCapture { self.panel?.orderFrontRegardless() }
+                if !self.hiddenForCapture, self.panel?.isVisible == false { self.panel?.orderFrontRegardless() }
                 self.scheduleDismiss()
                 self.schedulePreparation()
                 if let range, range != trim.range { apply(range) }
@@ -366,15 +366,16 @@ final class PreviewToast {
         preparation?.cancel()
         guard editor == nil, !isExporting, !hiddenForCapture, trimEditor == nil else { return }
         preparation = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(250))
+            try? await Task.sleep(for: .milliseconds(225))
             guard !Task.isCancelled, let self, let panel, let request = contentView?.appearanceRequest,
                   editor == nil, trimEditor == nil, !hiddenForCapture, !isExporting else { return }
             if let contentView, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
                 previewControls = contentView.transitionControls(excluding: contentView.thumbnailRect)
             }
             switch request.source {
-            case .shot(let shot, _):
-                markup.prepareLayout(image: shot.image, from: panel)
+            case .shot(let shot, let prepared):
+                let image = prepared?.matching(shot, trim: request.style.autoTrimMargins, clean: request.style.stripPostUI)
+                markup.prepareLayout(image: image ?? shot.image, from: panel)
             case .clip:
                 if preparedTrim == nil { preparedTrim = ClipTrimEditor(anchor: panel) }
                 preparedTrim?.prepareLayout(from: panel)
@@ -415,7 +416,7 @@ final class PreviewToast {
             draft.collapse(to: anchor) { [weak self, weak draft] in
                 guard let self, let draft, self.editor === draft else { return }
                 self.closeEditor()
-                if !self.hiddenForCapture { self.panel?.orderFrontRegardless() }
+                if !self.hiddenForCapture, self.panel?.isVisible == false { self.panel?.orderFrontRegardless() }
                 self.isHovering = false
                 self.scheduleDismiss()
                 self.schedulePreparation()
