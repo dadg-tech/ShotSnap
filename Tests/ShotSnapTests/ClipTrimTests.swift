@@ -91,7 +91,7 @@ final class ClipTrimTests: XCTestCase {
             }
             trimButton.onClick?()
             let editor = try activeTrim()
-            let view = try XCTUnwrap(editor.contentView?.subviews.compactMap { $0 as? AVPlayerView }.first)
+            XCTAssertNil(editor.contentView?.subviews.first { $0 is AVPlayerView })
             let poster = try XCTUnwrap(editor.contentView?.subviews.compactMap { $0 as? NSImageView }.first)
             let openingFrame = try XCTUnwrap(poster.image?.cgImage(forProposedRect: nil, context: nil, hints: nil))
             let opening = try centerColor(openingFrame)
@@ -104,6 +104,7 @@ final class ClipTrimTests: XCTestCase {
             for _ in 0..<300 where !poster.isHidden {
                 try await Task.sleep(for: .milliseconds(40))
             }
+            let view = try XCTUnwrap(editor.contentView?.subviews.compactMap { $0 as? AVPlayerView }.first)
             XCTAssertTrue(view.isReadyForDisplay)
             XCTAssertTrue(poster.isHidden)
             try await Task.sleep(for: .milliseconds(550))
@@ -173,9 +174,10 @@ final class ClipTrimTests: XCTestCase {
             // The editor always works from the full source, even after a committed cut.
             trimButton.onClick?()
             let reopened = try activeTrim()
-            let player = try XCTUnwrap(reopened.contentView?.subviews.compactMap { $0 as? AVPlayerView }.first)
+            XCTAssertNil(reopened.contentView?.subviews.first { $0 is AVPlayerView })
             let still = try XCTUnwrap(reopened.contentView?.subviews.compactMap { $0 as? NSImageView }.first)
             for _ in 0..<300 where !still.isHidden { try await Task.sleep(for: .milliseconds(40)) }
+            let player = try XCTUnwrap(reopened.contentView?.subviews.compactMap { $0 as? AVPlayerView }.first)
             let original = try XCTUnwrap(player.player?.currentItem)
             XCTAssertEqual(original.currentTime().seconds, original.reversePlaybackEndTime.seconds, accuracy: 0.001)
             let source = try XCTUnwrap((original.asset as? AVURLAsset)?.url)

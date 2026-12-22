@@ -20,8 +20,9 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
 
     override var transitionBacking: NSColor? { .black }
     override var transitionImageRect: CGRect {
+        guard poster.isHidden else { return poster.convert(poster.bounds, to: nil) }
         let video = playerView.videoBounds
-        let rect = poster.isHidden && !video.isEmpty ? video : playerView.bounds
+        let rect = video.isEmpty ? playerView.bounds : video
         return playerView.convert(rect, to: nil)
     }
 
@@ -46,11 +47,9 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
         setContentSize(size)
 
         let root = NSView(frame: CGRect(origin: .zero, size: size))
-        playerView.frame = root.bounds
         playerView.autoresizingMask = [.width, .height]
         playerView.controlsStyle = .inline
         playerView.showsFullScreenToggleButton = false
-        root.addSubview(playerView)
 
         // Keep a real frame over AVKit while the temporary movie is encoded and decoded.
         poster.frame = root.bounds
@@ -88,6 +87,9 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
                 // Encode in parallel, but keep AVKit layout out of the transition.
                 while self.isExpanding { try await Task.sleep(for: .milliseconds(16)) }
                 try Task.checkCancellation()
+                // Even an empty AVPlayerView triggers layout when the window first appears.
+                playerView.frame = poster.frame
+                contentView?.addSubview(playerView, positioned: .below, relativeTo: poster)
                 let item = AVPlayerItem(url: url)
                 let player = AVPlayer(playerItem: item)
                 playerView.player = player
