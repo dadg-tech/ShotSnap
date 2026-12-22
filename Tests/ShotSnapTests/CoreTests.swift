@@ -1540,8 +1540,10 @@ final class CoreTests: XCTestCase {
         }
         XCTAssertGreaterThan(updates, 1, "Dragging a slider should not defer every frame until release")
         model.style.padding = .none
+        XCTAssertFalse(model.frameIsCurrent)
         for _ in 0..<100 where model.output.image?.width != 720 { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertEqual(model.output.image?.width, 720)
+        XCTAssertTrue(model.frameIsCurrent)
         XCTAssertEqual(ImageStyler.render(image: raw, scaleFactor: 2, config: model.style)?.width, 2400)
     }
 

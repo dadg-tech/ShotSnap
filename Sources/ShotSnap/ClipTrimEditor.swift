@@ -130,14 +130,16 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
                 let range = trim.selection(start: item.reversePlaybackEndTime.seconds,
                                            end: item.forwardPlaybackEndTime.seconds)
                 if let range, range.lowerBound != trim.range.lowerBound {
-                    // Use the held frame at the boundary, even between two samples.
-                    let generator = AVAssetImageGenerator(asset: item.asset)
-                    generator.requestedTimeToleranceBefore = .zero
-                    generator.requestedTimeToleranceAfter = .zero
-                    let time = CMTime(seconds: range.lowerBound, preferredTimescale: 60_000)
-                    let frame = try? await generator.image(at: time)
+                    let frame = await Task.detached(priority: .userInitiated) {
+                        try? ClipEncoder.openingFrame(session: trim.session, config: trim.style, range: range).image
+                    }.value
                     guard self.onFinish != nil else { return }
-                    if let frame { self.posterImage = frame.image }
+                    guard let frame else {
+                        // Reject the edit instead of presenting a discarded frame as the result.
+                        self.finishTrim(nil, failed: true)
+                        return
+                    }
+                    self.posterImage = frame
                 }
                 self.finishTrim(range, failed: range == nil)
             }

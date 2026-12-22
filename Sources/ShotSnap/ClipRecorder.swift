@@ -49,22 +49,30 @@ enum ClipEncoder {
         }
     }
 
+    // Use the same source sample and framing for the returning preview and export.
+    static func openingFrame(session: ClipSession, config: StyleConfig, range: ClosedRange<TimeInterval>) throws
+        -> (index: Int, compositor: ClipFrameCompositor, image: CGImage) {
+        guard range.lowerBound >= 0, range.upperBound <= session.duration, range.upperBound > range.lowerBound,
+              let startIndex = session.frameTimes.lastIndex(where: { $0 <= range.lowerBound }) else {
+            throw ClipError.noFrames
+        }
+        let first = try session.frame(at: 0)
+        let start = startIndex == 0 ? first : try session.frame(at: startIndex)
+        guard let compositor = ClipFrameCompositor(firstFrame: first, scaleFactor: session.scaleFactor, config: config),
+              let poster = compositor.renderFrame(start) else {
+            throw ClipError.encodingFailed
+        }
+        return (startIndex, compositor, poster)
+    }
+
     static func encode(session: ClipSession, config: StyleConfig, to url: URL,
                        trim: ClosedRange<TimeInterval>? = nil) async throws -> RecordedClip {
         try Task.checkCancellation()
         let range = trim ?? 0...session.duration
         let duration = range.upperBound - range.lowerBound
         let sourceTimes = session.frameTimes
-        guard range.lowerBound >= 0, range.upperBound <= session.duration, duration > 0,
-              let startIndex = sourceTimes.lastIndex(where: { $0 <= range.lowerBound }) else {
-            throw ClipError.noFrames
-        }
-        let first = try session.frame(at: 0)
-        let start = startIndex == 0 ? first : try session.frame(at: startIndex)
-        guard let compositor = ClipFrameCompositor(firstFrame: first, scaleFactor: session.scaleFactor, config: config),
-              let poster = compositor.renderFrame(start), let png = pngData(for: poster) else {
-            throw ClipError.encodingFailed
-        }
+        let (startIndex, compositor, poster) = try openingFrame(session: session, config: config, range: range)
+        guard let png = pngData(for: poster) else { throw ClipError.encodingFailed }
         func styledFrame(_ index: Int) throws -> CGImage {
             if index == startIndex { return poster }
             return try autoreleasepool {

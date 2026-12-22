@@ -158,6 +158,7 @@ final class AppearanceModel: ObservableObject {
     @Published private(set) var wallpapers: WallpaperPreviews?
     private var rendering = false
     private var pending = false
+    private(set) var frameIsCurrent = false
     private let onChange: ((StyleConfig, StyleConfig) -> Void)?
     var onFrame: ((CGImage?) -> Void)?
     @Published var style: StyleConfig {
@@ -194,6 +195,7 @@ final class AppearanceModel: ObservableObject {
     /// Render continuously during a drag. While one frame is in flight, later
     /// inputs replace the pending value instead of cancelling or queueing frames.
     private func refresh() {
+        frameIsCurrent = false
         pending = true
         guard !rendering else { return }
         rendering = true
@@ -204,6 +206,9 @@ final class AppearanceModel: ObservableObject {
                 if config.theme.usesWallpaper && self.wallpapers == nil { break }
                 let result = await renderer.render(config, wallpaper: self.wallpapers?[config.theme])
                 if self.style.theme != config.theme || self.style.stripPostUI != config.stripPostUI { continue }
+                // Keep intermediate frames visible while dragging, but only allow
+                // the newest result to accompany a committed style.
+                self.frameIsCurrent = !self.pending
                 self.output.image = result
                 if self.output.failed != (result == nil) { self.output.failed = result == nil }
                 self.onFrame?(result)
@@ -522,6 +527,7 @@ final class AppearancePanel: EditorPanel, NSToolbarDelegate {
         return view.convert(view.bounds.insetBy(dx: 14, dy: 14), to: nil)
     }
     private var finish: ((StyleConfig?) -> Void)?
+    private var applyWhenReady = false
     private lazy var done = NSToolbarItem.editorAction(.markupDone, done: true, target: self, action: #selector(apply))
 
     convenience init(anchor: NSWindow, request: AppearanceRequest, finish: @escaping (StyleConfig?) -> Void) {
@@ -568,6 +574,10 @@ final class AppearancePanel: EditorPanel, NSToolbarDelegate {
         model.onFrame = { [weak self] image in
             guard let self else { return }
             self.done.isEnabled = image != nil
+            if self.applyWhenReady, self.model?.frameIsCurrent == true {
+                self.applyWhenReady = false
+                if image != nil { self.apply(); return }
+            }
             if self.isVisible {
                 self.controlsChanged()
             } else {
@@ -591,6 +601,7 @@ final class AppearancePanel: EditorPanel, NSToolbarDelegate {
     func resetDraft() {
         discardControls()
         finish = nil
+        applyWhenReady = false
         model?.onFrame = nil
         model = nil
         contentView = nil
@@ -646,11 +657,17 @@ final class AppearancePanel: EditorPanel, NSToolbarDelegate {
     @objc private func discard() { complete(nil) }
 
     @objc private func apply() {
-        guard let model, !model.output.failed else { return }
+        guard let model, finish != nil else { return }
+        guard model.frameIsCurrent else {
+            applyWhenReady = true
+            return
+        }
+        guard model.output.image != nil else { return }
         complete(model.resolved)
     }
 
     private func complete(_ result: StyleConfig?) {
+        applyWhenReady = false
         let callback = finish
         finish = nil
         callback?(result)

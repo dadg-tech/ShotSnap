@@ -354,6 +354,30 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testImmediateAppearanceDoneWaitsForFrameAndCanBeCancelled() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let owner = NSPanel(contentRect: CGRect(x: 0, y: 0, width: 344, height: 308),
+                            styleMask: .borderless, backing: .buffered, defer: false)
+        let request = AppearanceRequest(style: ConfigStore().snapshot(), source: .sample) { _ in XCTFail() }
+        for cancel in [true, false] {
+            var results: [Bool] = []
+            let panel = AppearancePanel(anchor: owner, request: request) { results.append($0 != nil) }
+            defer { panel.resetDraft() }
+            func press(_ id: NSToolbarItem.Identifier) throws {
+                let item = try XCTUnwrap(panel.toolbar?.items.first { $0.itemIdentifier == id })
+                XCTAssertTrue(app.sendAction(try XCTUnwrap(item.action), to: item.target, from: item))
+            }
+            try press(.markupDone)
+            XCTAssertTrue(results.isEmpty)
+            if cancel { try press(.markupCancel) }
+            for _ in 0..<200 where panel.renderedPreview == nil { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNotNil(panel.renderedPreview)
+            XCTAssertEqual(results, [!cancel])
+        }
+    }
+
+    @MainActor
     func testPreparedMarkupReusesOnlyMatchingToolbarAndNeverWarmsTheCanvas() throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
         try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
