@@ -18,6 +18,7 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
     private weak var trimButton: NSButton?
     private var trimObservation: NSKeyValueObservation?
 
+    override var transitionBacking: NSColor? { .black }
     override var transitionImageRect: CGRect {
         let video = playerView.videoBounds
         let rect = poster.isHidden && !video.isEmpty ? video : playerView.bounds
@@ -56,7 +57,7 @@ final class ClipTrimEditor: EditorPanel, NSToolbarDelegate {
         poster.autoresizingMask = [.width, .height]
         poster.imageScaling = .scaleProportionallyUpOrDown
         poster.wantsLayer = true
-        poster.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        poster.layer?.backgroundColor = NSColor.black.cgColor
         root.addSubview(poster)
         progress.style = .spinning
         progress.frame = CGRect(x: root.bounds.midX - 12, y: root.bounds.midY - 12, width: 24, height: 24)

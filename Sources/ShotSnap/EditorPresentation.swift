@@ -79,13 +79,19 @@ struct EditorAnchor {
 /// only. The moving image is never baked into either set of controls.
 @MainActor
 extension NSView {
-    func transitionControls(excluding imageRect: CGRect) -> CGImage? {
+    func transitionControls(excluding imageRect: CGRect, backing: NSColor? = nil) -> CGImage? {
         guard let layer, !bounds.isEmpty, !imageRect.isEmpty,
               let context = CGContext(data: nil, width: Int(bounds.width), height: Int(bounds.height),
                                       bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         let hole = imageRect.integral.intersection(bounds)
         guard !hole.isNull else { return nil }
+        // The moving image may be narrower than its well. Preserve the well
+        // without including any part of the old screenshot in the snapshot.
+        if let backing {
+            context.setFillColor(backing.cgColor)
+            context.fill(hole)
+        }
         context.addRect(bounds)
         context.addRect(hole)
         context.clip(using: .evenOdd)
@@ -145,10 +151,13 @@ class EditorPanel: NSPanel {
     }
 
     var transitionImageRect: CGRect { contentLayoutRect }
+    var transitionBacking: NSColor? { nil }
 
     private func captureControls() {
         windowSize = frame.size
-        controls = contentView?.superview?.transitionControls(excluding: transitionImageRect)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            controls = contentView?.superview?.transitionControls(excluding: transitionImageRect, backing: transitionBacking)
+        }
     }
 
     func discardControls() {
@@ -206,8 +215,13 @@ class EditorPanel: NSPanel {
         let id = transitionID
         ignoresMouseEvents = true
         if closing, frame.size == windowSize { overlay.setControls(controls) }
-        overlay.play(anchor: anchor, expanded: frame, image: image, imageRect: convertToScreen(imageRect),
-                     closing: closing, duration: duration)
+        // Async completions and menu actions can have a different drawing
+        // appearance than the window whose colors we are about to freeze.
+        overlay.appearance = effectiveAppearance
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            overlay.play(anchor: anchor, expanded: frame, image: image, imageRect: convertToScreen(imageRect),
+                         closing: closing, duration: duration)
+        }
         alphaValue = 0
         if !closing {
             // The first frame uses the prewarmed preview. Prepare the destination
@@ -332,7 +346,7 @@ private final class EditorOverlay: NSPanel {
         let solid = NSColor.windowBackgroundColor.cgColor
         let neutral = NSColor.unemphasizedSelectedContentBackgroundColor
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let compactColor = (neutral.blended(withFraction: dark ? 0.15 : 0, of: .white) ?? neutral).cgColor
+        let compactColor = (neutral.blended(withFraction: dark ? 0.12 : 0, of: .white) ?? neutral).cgColor
         let clear = compactColor.copy(alpha: 0) ?? NSColor.clear.cgColor
         card.backgroundColor = closing ? clear : solid
         let fill = CAKeyframeAnimation(keyPath: "backgroundColor")

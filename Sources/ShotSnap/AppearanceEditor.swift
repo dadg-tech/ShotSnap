@@ -374,6 +374,10 @@ private struct PreviewImage: View {
     }
 }
 
+private var previewWellTint: NSColor {
+    NSColor.labelColor.withAlphaComponent(0.045)
+}
+
 struct AppearanceEditor: View {
     @ObservedObject var model: AppearanceModel
 
@@ -476,7 +480,7 @@ struct AppearanceEditor: View {
                 PreviewImage(output: model.output, transparent: model.style.theme.isTransparent)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(PreviewBounds(model: model).allowsHitTesting(false))
-                .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                .background(Color(nsColor: previewWellTint), in: RoundedRectangle(cornerRadius: 12))
                 Toggle(localized("Обрезать пустые поля", "Trim Empty Margins"), isOn: $model.style.autoTrimMargins).toggleStyle(.checkbox)
                 Toggle(localized("Скрывать интерфейс постов", "Hide Post Controls"), isOn: $model.style.stripPostUI).toggleStyle(.checkbox)
                 if case .sample = model.source {
@@ -512,6 +516,7 @@ final class AppearancePanel: EditorPanel, NSToolbarDelegate {
     override var canBecomeKey: Bool { true }
     let language = AppLanguage.preference.resolved()
     private var model: AppearanceModel?
+    override var transitionBacking: NSColor? { previewWellTint }
     override var transitionImageRect: NSRect {
         guard let view = model?.previewView else { return contentLayoutRect }
         return view.convert(view.bounds.insetBy(dx: 14, dy: 14), to: nil)

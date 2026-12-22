@@ -54,10 +54,43 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(pixels.colorAt(x: 23, y: 60 - 18)?.alphaComponent, 0)
         XCTAssertEqual(pixels.colorAt(x: 23, y: 18)?.alphaComponent, 1)
         XCTAssertEqual(pixels.colorAt(x: 80, y: 60 - 18)?.alphaComponent, 1)
+        let backed = try XCTUnwrap(view.transitionControls(excluding: hole, backing: .black))
+        let well = NSBitmapImageRep(cgImage: backed)
+        XCTAssertEqual(well.colorAt(x: 23, y: 60 - 18)?.redComponent, 0)
+        XCTAssertEqual(well.colorAt(x: 23, y: 60 - 18)?.alphaComponent, 1)
+        XCTAssertEqual(well.colorAt(x: 80, y: 60 - 18)?.redComponent, 1)
         let wide = CGRect(x: 10, y: 10, width: 300, height: 100)
         let tall = CGRect(x: 20, y: 20, width: 200, height: 400)
         XCTAssertEqual(EditorAnchor.fittedImage(controls, in: wide), CGRect(x: 60, y: 10, width: 200, height: 100))
         XCTAssertEqual(EditorAnchor.fittedImage(controls, in: tall), CGRect(x: 20, y: 170, width: 200, height: 100))
+    }
+
+    @MainActor
+    func testEditorTransitionUsesWindowAppearanceEvenFromOppositeDrawingContext() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        try XCTSkipIf(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        let app = NSApplication.shared
+        let panel = EditorPanel(contentRect: CGRect(x: 40, y: 50, width: 480, height: 380),
+                                styleMask: [.titled], backing: .buffered, defer: false)
+        defer { panel.stopTransition(); panel.orderOut(nil) }
+        let anchor = try XCTUnwrap(EditorAnchor(panel))
+        for dark in [true, false] {
+            panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let other = try XCTUnwrap(NSAppearance(named: dark ? .aqua : .darkAqua))
+            other.performAsCurrentDrawingAppearance {
+                panel.expandEditor(from: anchor, image: nil, imageRect: panel.contentLayoutRect)
+            }
+            let animation = try XCTUnwrap(app.windows.filter(\.isVisible).compactMap {
+                $0.contentView?.subviews.last?.layer?.sublayers?.first?.animation(forKey: "material") as? CAKeyframeAnimation
+            }.first)
+            let colors = try XCTUnwrap(animation.values as? [CGColor])
+            XCTAssertFalse(colors.isEmpty)
+            for color in colors {
+                let rgb = try XCTUnwrap(NSColor(cgColor: color)?.usingColorSpace(.sRGB))
+                XCTAssertEqual(rgb.redComponent < 0.5, dark)
+            }
+            panel.stopTransition()
+        }
     }
 
     @MainActor
