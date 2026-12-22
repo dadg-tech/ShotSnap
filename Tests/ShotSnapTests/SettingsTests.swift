@@ -85,9 +85,13 @@ final class SettingsTests: XCTestCase {
             }.first)
             let colors = try XCTUnwrap(animation.values as? [CGColor])
             XCTAssertFalse(colors.isEmpty)
+            // The old intermediate tint was still classified as dark, but
+            // flashed noticeably brighter than the actual editor surface.
+            let surface = try XCTUnwrap(colors.first)
             for color in colors {
                 let rgb = try XCTUnwrap(NSColor(cgColor: color)?.usingColorSpace(.sRGB))
                 XCTAssertEqual(rgb.redComponent < 0.5, dark)
+                XCTAssertEqual(color, surface)
             }
             panel.stopTransition()
         }

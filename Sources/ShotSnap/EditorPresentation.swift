@@ -211,7 +211,7 @@ class EditorPanel: NSPanel {
     }
 
     private func animate(_ anchor: EditorAnchor, image: CGImage?, imageRect: NSRect, closing: Bool) {
-        let duration = closing ? 0.25 : 0.29
+        let duration = closing ? 0.25 : 0.23
         let id = transitionID
         ignoresMouseEvents = true
         if closing, frame.size == windowSize { overlay.setControls(controls) }
@@ -220,7 +220,21 @@ class EditorPanel: NSPanel {
         overlay.appearance = effectiveAppearance
         effectiveAppearance.performAsCurrentDrawingAppearance {
             overlay.play(anchor: anchor, expanded: frame, image: image, imageRect: convertToScreen(imageRect),
-                         closing: closing, duration: duration)
+                         closing: closing, duration: duration) { [weak self] in
+                guard let self, self.transitionID == id else { return }
+                if closing {
+                    self.stopTransition()
+                } else {
+                    // Reveal the live controls only once both images have the
+                    // same geometry, including when the first commit was slow.
+                    self.order(.below, relativeTo: self.overlay.windowNumber)
+                    self.alphaValue = 1
+                    self.overlay.dissolve(duration: duration * 0.26) { [weak self] in
+                        guard let self, self.transitionID == id else { return }
+                        self.stopTransition()
+                    }
+                }
+            }
         }
         alphaValue = 0
         if !closing {
@@ -233,10 +247,6 @@ class EditorPanel: NSPanel {
                 self.captureControls()
                 self.overlay.setControls(self.controls)
             }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + duration) { [weak self] in
-            guard let self, self.transitionID == id else { return }
-            self.stopTransition()
         }
     }
 }
@@ -326,8 +336,22 @@ private final class EditorOverlay: NSPanel {
         CATransaction.commit()
     }
 
+    func dissolve(duration: TimeInterval, completion: @escaping @MainActor @Sendable () -> Void) {
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { Task { @MainActor in completion() } }
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = duration
+        fade.fillMode = .forwards
+        fade.isRemovedOnCompletion = false
+        card.add(fade, forKey: "handoff")
+        CATransaction.commit()
+    }
+
     func play(anchor: EditorAnchor, expanded: NSRect, image: CGImage?, imageRect: NSRect,
-              closing: Bool, duration: TimeInterval) {
+              closing: Bool, duration: TimeInterval,
+              completion: @escaping @MainActor @Sendable () -> Void) {
         let compact = anchor.compact
         let area = expanded.union(compact).insetBy(dx: -24, dy: -24)
         setFrame(area, display: false)
@@ -341,20 +365,18 @@ private final class EditorOverlay: NSPanel {
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        // Carry a single surface while the window moves. Soften the editor
-        // background towards the preview before revealing the real material.
+        // Fade directly from the editor into the live popover. A fixed
+        // intermediate tint flashes against dark wallpaper and active glass.
         let solid = NSColor.windowBackgroundColor.cgColor
-        let neutral = NSColor.unemphasizedSelectedContentBackgroundColor
-        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let compactColor = (neutral.blended(withFraction: dark ? 0.12 : 0, of: .white) ?? neutral).cgColor
-        let clear = compactColor.copy(alpha: 0) ?? NSColor.clear.cgColor
+        let clear = solid.copy(alpha: 0) ?? NSColor.clear.cgColor
         card.backgroundColor = closing ? clear : solid
         let fill = CAKeyframeAnimation(keyPath: "backgroundColor")
-        let reveal: NSNumber = returningFromMove ? 0.50 : 0.39
-        let fadeEnd: NSNumber = 0.88
-        fill.values = closing ? [solid, solid, compactColor, clear, clear] : [compactColor, solid, solid]
-        fill.keyTimes = closing ? [0, 0.21, reveal, fadeEnd, 1] : [0, 0.43, 1]
+        let reveal: NSNumber = returningFromMove ? 0.50 : 0.34
+        let fadeEnd: NSNumber = 0.86
+        fill.values = closing ? [solid, solid, clear, clear] : [solid, solid]
+        fill.keyTimes = closing ? [0, reveal, fadeEnd, 1] : [0, 1]
         fill.duration = duration
+        CATransaction.setCompletionBlock { Task { @MainActor in completion() } }
         card.add(fill, forKey: "material")
         // Once the live window provides its own shadow, the overlay must
         // not cast another one around the image and transparent controls.
@@ -419,12 +441,12 @@ private final class EditorOverlay: NSPanel {
             let extent = large.union(small)
             rim.path = EditorAnchor.returnMargin(in: extent, preview: small.size)
             rim.fillRule = .evenOdd
-            rim.fillColor = compactColor
+            rim.fillColor = solid
             move(rim, extent.offsetBy(dx: small.width - extent.width, dy: 0),
                  extent.offsetBy(dx: large.width - extent.width, dy: 0))
             let edge = CAKeyframeAnimation(keyPath: "opacity")
-            edge.values = [0, 0, 1, 1, 0]
-            edge.keyTimes = [0, NSNumber(value: reveal.doubleValue - 0.04), reveal, 0.93, 1]
+            edge.values = [0, 0, 1, 0]
+            edge.keyTimes = [0, 0.22, reveal, 1]
             edge.duration = duration
             rim.opacity = 0
             rim.add(edge, forKey: "margin")
