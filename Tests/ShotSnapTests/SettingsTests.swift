@@ -354,6 +354,46 @@ final class SettingsTests: XCTestCase {
     }
 
     @MainActor
+    func testCaptureInterruptsPendingDoneWithoutConsumingDraftCompletion() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
+        let app = NSApplication.shared
+        let toast = PreviewToast()
+        defer { toast.dismiss() }
+        var style = ConfigStore().snapshot()
+        style.theme = .iris
+        let rendered = await PreviewRenderer(source: .sample).render(style)
+        let image = try XCTUnwrap(rendered)
+        let data = try XCTUnwrap(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        var commits = 0
+        let request = AppearanceRequest(style: style, source: .sample) { _ in commits += 1 }
+        let actions = PreviewToast.Actions(appearance: request, onSend: {}, onCopy: {}, onRevealInFinder: {},
+                                           onOpenPreview: {}, onLive: {}, onDismiss: {})
+        let existing = Set(app.windows)
+        toast.show(displayID: nil, pngData: data, width: image.width, height: image.height,
+                   statusText: "Test", currentTheme: style.theme, cleanEnabled: false,
+                   sendLabel: "Paste", persistent: true, actions: actions)
+        let button = try XCTUnwrap(app.windows.filter { !existing.contains($0) }
+            .flatMap { $0.contentView?.previewButtons ?? [] }
+            .first { $0.title == localized("Оформление", "Appearance") })
+        button.onClick?()
+        let draft = try XCTUnwrap(app.windows.compactMap { $0 as? AppearancePanel }.first { !existing.contains($0) })
+        let done = try XCTUnwrap(draft.toolbar?.items.first { $0.itemIdentifier == .markupDone })
+        XCTAssertNil(draft.renderedPreview)
+        XCTAssertTrue(app.sendAction(try XCTUnwrap(done.action), to: done.target, from: done))
+        toast.hideForCapture()
+        for _ in 0..<200 where draft.renderedPreview == nil { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertNotNil(draft.renderedPreview)
+        XCTAssertFalse(draft.isVisible)
+        toast.restoreAfterCancellation()
+        XCTAssertTrue(draft.isVisible)
+        XCTAssertEqual(commits, 0)
+        XCTAssertTrue(app.sendAction(try XCTUnwrap(done.action), to: done.target, from: done))
+        for _ in 0..<150 where commits == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(commits, 1)
+        XCTAssertFalse(draft.isVisible)
+    }
+
+    @MainActor
     func testImmediateAppearanceDoneWaitsForFrameAndCanBeCancelled() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SHOTSNAP_TEST_PANELS"] == "1")
         let app = NSApplication.shared

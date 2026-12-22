@@ -483,6 +483,7 @@ final class PreviewToast {
         trimEditor?.stopTransition()
         trimEditor?.orderOut(nil)
         contentView?.cancelPendingTool()
+        editor?.cancelPendingApply()
         editor?.stopTransition()
         editor?.orderOut(nil)
         dismissWork?.cancel()

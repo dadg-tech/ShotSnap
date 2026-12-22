@@ -598,6 +598,12 @@ final class AppearancePanel: EditorPanel, NSToolbarDelegate {
         collapseEditor(to: anchor, image: model?.output.image, imageRect: transitionImageRect, completion: completion)
     }
 
+    // A cancelled capture restores this draft. A render finishing while the
+    // window is hidden must not consume its one-shot completion handler.
+    func cancelPendingApply() {
+        applyWhenReady = false
+    }
+
     func resetDraft() {
         discardControls()
         finish = nil
