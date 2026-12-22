@@ -18,13 +18,13 @@ final class CaptureDelivery {
 
     private let board: NSPasteboard
     private let permitted: () -> Bool
-    private let prepare: (String) async -> Bool
-    private let send: () -> Bool
+    private let prepare: (String) async -> pid_t?
+    private let send: (pid_t) -> Bool
     private let temporaryPaste: TemporaryPaste
     var clips: ClipClipboard
 
     init(board: NSPasteboard, permitted: @escaping () -> Bool,
-         prepare: @escaping (String) async -> Bool, send: @escaping () -> Bool) {
+         prepare: @escaping (String) async -> pid_t?, send: @escaping (pid_t) -> Bool) {
         self.board = board
         self.permitted = permitted
         self.prepare = prepare
@@ -66,19 +66,21 @@ final class CaptureDelivery {
             return Result(count: result.count, notice: localized("Вставка отменена при очистке", "Paste cancelled during cleanup"), failed: true)
         }
 
-        var ready = false
+        var target: pid_t?
         let sent: Bool
         if let count = result.count {
-            ready = await prepare(config.pasteTargetBundleID)
-            sent = ready && board.changeCount == count && send()
+            target = await prepare(config.pasteTargetBundleID)
+            sent = board.changeCount == count && target.map(send) == true
         } else {
+            // Snapshotting promised data can switch focus. Preserve the prepared
+            // PID so a rejected send rolls back the temporary clipboard.
             sent = await temporaryPaste.paste(item, prepare: {
-                ready = await prepare(config.pasteTargetBundleID)
-                return ready
-            }, send: send)
+                target = await prepare(config.pasteTargetBundleID)
+                return target != nil
+            }, send: { target.map(send) == true })
         }
         result.notice = sent ? localized("Вставка запрошена", "Paste requested") :
-            (ready ? localized("Буфер недоступен или изменён", "Clipboard unavailable or changed") : localized("Цель вставки недоступна", "Paste target unavailable"))
+            (target != nil ? localized("Буфер недоступен или изменён", "Clipboard unavailable or changed") : localized("Цель вставки недоступна", "Paste target unavailable"))
         result.failed = !sent
         return result
     }

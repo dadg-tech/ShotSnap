@@ -46,7 +46,8 @@ final class DeliveryTests: XCTestCase {
                 config.pasteTargetBundleID = mask % 3 == 0 ? "" : "test.target"
                 let target = config.pasteTargetBundleID
                 var sent = 0
-                let service = CaptureDelivery(board: board, permitted: { true }, prepare: { $0 == target }, send: {
+                let service = CaptureDelivery(board: board, permitted: { true }, prepare: { $0 == target ? 42 : nil }, send: { pid in
+                    XCTAssertEqual(pid, 42)
                     sent += 1
                     if mode == "clip" { XCTAssertEqual(board.string(forType: .fileURL), url.absoluteString) }
                     else { XCTAssertEqual(board.data(forType: .png), data) }
@@ -82,13 +83,32 @@ final class DeliveryTests: XCTestCase {
         config.autoPaste = true
         config.autoCopy = false
         for allowed in [false, true] {
-            let service = CaptureDelivery(board: board, permitted: { allowed }, prepare: { _ in false },
-                                          send: { XCTFail(); return false })
+            let service = CaptureDelivery(board: board, permitted: { allowed }, prepare: { _ in nil },
+                                          send: { _ in XCTFail(); return false })
             let result = await service.deliver(.clip(URL(fileURLWithPath: "/tmp/shot.gif")), using: config)
             XCTAssertTrue(result.failed)
             XCTAssertNotNil(result.notice)
             XCTAssertEqual(board.changeCount, initial)
         }
+    }
+
+    @MainActor
+    func testTemporaryDeliveryRollsBackWhenPreparedTargetLosesFocus() async throws {
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        board.clearContents()
+        board.setString("original", forType: .string)
+        var style = ConfigStore().snapshot()
+        style.autoCopy = false
+        style.autoPaste = true
+        let service = CaptureDelivery(board: board, permitted: { true }, prepare: { _ in 42 }, send: { pid in
+            XCTAssertEqual(pid, 42)
+            XCTAssertNotNil(board.string(forType: .fileURL))
+            return false
+        })
+        let result = await service.deliver(.clip(URL(fileURLWithPath: "/tmp/clip.gif")), using: style)
+        XCTAssertTrue(result.failed)
+        XCTAssertEqual(board.string(forType: .string), "original")
     }
 
     func testTemporaryClipSurvivesLaterCapturesWithCopyDisabled() throws {

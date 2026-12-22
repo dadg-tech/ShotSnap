@@ -211,7 +211,7 @@ final class HotkeyMonitor: @unchecked Sendable {
 
     /// Synthesizes ⌘V into the currently focused app (zero focus bounce needed).
     @discardableResult
-    static func postPasteCommand() -> Bool {
+    @MainActor static func postPasteCommand(to pid: pid_t? = nil) -> Bool {
         guard let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false) else {
@@ -219,8 +219,14 @@ final class HotkeyMonitor: @unchecked Sendable {
         }
         down.flags = .maskCommand
         up.flags = .maskCommand
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        if let pid {
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+            down.postToPid(pid)
+            up.postToPid(pid)
+        } else {
+            down.post(tap: .cghidEventTap)
+            up.post(tap: .cghidEventTap)
+        }
         return true
     }
 }

@@ -42,7 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let deliveryService = CaptureDelivery(
         board: .general, permitted: { AXIsProcessTrusted() },
         prepare: { await AppDelegate.activateTarget($0) },
-        send: { HotkeyMonitor.postPasteCommand() }
+        send: { HotkeyMonitor.postPasteCommand(to: $0) }
     )
 
     private var statusItem: NSStatusItem?
@@ -494,7 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             actions: PreviewToast.Actions(
                 appearance: session.map { session in
                     AppearanceRequest(style: snapshot, source: .clip(session, trim?.lowerBound ?? 0)) { [weak self] next in
-                        self?.reexportClip(session, replacing: url, config: next, trim: trim)
+                        self?.reexportClip(session, replacing: url, config: next, trim: trim, persistent: persistent)
                     }
                 },
                 ownsClipboard: { [weak self] in self?.deliveryService.clips.beginReplacement(of: url) != nil },
@@ -518,12 +518,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     { [weak self] in
                         var next = snapshot
                         next.clipFormat = snapshot.clipFormat.toggled
-                        self?.reexportClip(session, replacing: url, config: next, trim: trim)
+                        self?.reexportClip(session, replacing: url, config: next, trim: trim, persistent: persistent)
                     }
                 },
                 onTrim: { [weak self] range in
                     guard let session else { return }
-                    self?.reexportClip(session, replacing: url, config: snapshot, trim: range)
+                    self?.reexportClip(session, replacing: url, config: snapshot, trim: range, persistent: persistent)
                 },
                 onDismiss: { [weak self] in
                     // Closing the toast detaches it from an already accepted export.
@@ -535,7 +535,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func reexportClip(_ session: ClipSession, replacing previousURL: URL, config snapshot: StyleConfig,
-                              trim: ClosedRange<TimeInterval>?) {
+                              trim: ClosedRange<TimeInterval>?, persistent: Bool) {
         // New swatches supersede in-flight exports of the same preview.
         // Dismissing the preview detaches its accepted export instead.
         let priorExport = clipExportTask
@@ -580,7 +580,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 published = true
                 guard self.clipExportID == exportID else { return }
-                self.showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: trim, copied: copied)
+                self.showClipPreview(clip, at: url, saved: savedURL != nil, config: snapshot, trim: trim, copied: copied,
+                                     persistent: persistent && !copied && savedURL == nil)
             } catch {
                 if self?.clipExportID == exportID { self?.toast.setClipEncoding(nil, error: true) }
             }
@@ -663,10 +664,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let statusText = String(format: localized("%@ • %.0f мс", "%@ • %.0f ms"), label, elapsedMs)
                 session.persistent = snapshot.needsPersistentPreview || delivery.failed
 
-                // With no other destination, confirm the save before dropping the
-                // only in-memory result. A failed write leaves a usable preview.
-                let saveOnly = snapshot.saveToDisk && !snapshot.showPreview && !snapshot.autoCopy && !snapshot.autoPaste
-                if saveOnly {
+                // A successful copy or paste does not imply the file was saved.
+                // Confirm disk delivery before discarding a hidden capture.
+                let confirmSave = snapshot.saveToDisk && !snapshot.showPreview && !session.persistent
+                if confirmSave {
                     if let url = await Self.saveStyledImage(styled, format: snapshot.exportFormat) {
                         self.config.addRecentFilePath(url.path)
                         session.savedURL = url
@@ -685,7 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.lastStyledSize = (styled.pixelWidth, styled.pixelHeight)
                     self.lastCleanEnabled = snapshot.stripPostUI
                     self.lastCaptureTrimEnabled = snapshot.autoTrimMargins
-                    self.lastCaptureStatusText = saveOnly ? localized("Не удалось сохранить", "Could not save") : statusText
+                    self.lastCaptureStatusText = confirmSave ? localized("Не удалось сохранить", "Could not save") : statusText
                     self.publishedRenderGeneration = gen
                     self.presentPreviewToast(
                         styled: styled,
@@ -697,7 +698,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
 
                 var initialSaveGen: Int? = session.savedURL == nil ? nil : 1
-                if snapshot.saveToDisk && !saveOnly {
+                if snapshot.saveToDisk && !confirmSave {
                     let mySaveGen = 1
                     initialSaveGen = mySaveGen
                     session.latestSaveGen = mySaveGen
@@ -1236,10 +1237,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Brings a target chat app (e.g. Telegram) to front, waits for real activation,
     /// and posts ⌘V so the styled screenshot lands straight in the open chat box.
     @MainActor
-    private static func activateTarget(_ bundleID: String) async -> Bool {
+    private static func activateTarget(_ bundleID: String) async -> pid_t? {
         if bundleID.isEmpty {
-            guard let active = NSWorkspace.shared.frontmostApplication else { return false }
-            return active.processIdentifier != ProcessInfo.processInfo.processIdentifier
+            guard let active = NSWorkspace.shared.frontmostApplication else { return nil }
+            return active.processIdentifier != ProcessInfo.processInfo.processIdentifier ? active.processIdentifier : nil
         }
         let app: NSRunningApplication
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first {
@@ -1250,27 +1251,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             do {
                 app = try await NSWorkspace.shared.openApplication(at: url, configuration: openConfig)
             } catch {
-                return false
+                return nil
             }
         } else {
-            return false
+            return nil
         }
 
         if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != bundleID {
             let activated = await waitForActivation(app: app, timeoutSeconds: 1.5)
-            guard activated else { return false }
+            guard activated else { return nil }
             // Give the chat app's composer a moment to accept keyboard paste.
             try? await Task.sleep(for: .milliseconds(120))
         }
 
-        return NSWorkspace.shared.frontmostApplication?.bundleIdentifier == bundleID
+        guard let active = NSWorkspace.shared.frontmostApplication, active.bundleIdentifier == bundleID else { return nil }
+        return active.processIdentifier
     }
 
     private static func activateAndPaste(bundleID: String, expectedChangeCount: Int) async -> Bool {
-        guard await activateTarget(bundleID), NSPasteboard.general.changeCount == expectedChangeCount else {
+        guard let pid = await activateTarget(bundleID), NSPasteboard.general.changeCount == expectedChangeCount else {
             return false
         }
-        return HotkeyMonitor.postPasteCommand()
+        return HotkeyMonitor.postPasteCommand(to: pid)
     }
 
     @MainActor
