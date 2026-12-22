@@ -80,7 +80,7 @@ final class PreviewButton: NSButton {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            let color: NSColor = selected ? .controlAccentColor : .labelColor
+            let color: NSColor = selected ? LooseInk.action : .labelColor
             layer.backgroundColor = visible ? color.withAlphaComponent(isEnabled ? fill : 0.04).cgColor : nil
             layer.borderColor = (highlight ? NSColor.labelColor : color).withAlphaComponent(outline).cgColor
             layer.borderWidth = visible ? (highlight || selected ? 1 : 0.5) : 0
@@ -630,7 +630,7 @@ final class ThemeSwatchButton: NSView {
         defer { CATransaction.commit() }
         dotLayer.borderColor = NSColor.labelColor.withAlphaComponent(0.22).cgColor
         if isSelected {
-            ringLayer.borderColor = NSColor.controlAccentColor.cgColor
+            ringLayer.borderColor = LooseInk.action.cgColor
         } else if isHovered {
             ringLayer.borderColor = NSColor.secondaryLabelColor.cgColor
         } else {
@@ -899,7 +899,7 @@ private final class ToastContentView: NSVisualEffectView, NSDraggingSource {
         toolRow.spacing = clipURL == nil ? 4 : 5
         actionRow.distribution = .fill
         revealButton.widthAnchor.constraint(equalToConstant: 36).isActive = true
-        sendButton.bezelColor = .controlAccentColor
+        sendButton.bezelColor = LooseInk.action
         if #available(macOS 26, *) { sendButton.tintProminence = .primary }
         // Tools row
         updateCleanupButton(enabled: cleanEnabled)
