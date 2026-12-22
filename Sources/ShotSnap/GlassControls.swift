@@ -2,6 +2,18 @@ import AppKit
 import QuartzCore
 
 @MainActor
+enum LooseInk {
+    static let action = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 56/255, green: 189/255, blue: 248/255, alpha: 1)
+            : NSColor(srgbRed: 0, green: 91/255, blue: 197/255, alpha: 1)
+    }
+    static let hudSurface = NSColor(srgbRed: 17/255, green: 21/255, blue: 30/255, alpha: 1)
+    static let hudAction = NSColor(srgbRed: 56/255, green: 189/255, blue: 248/255, alpha: 1)
+    static let onHUDAction = NSColor(srgbRed: 9/255, green: 33/255, blue: 55/255, alpha: 1)
+}
+
+@MainActor
 enum FloatingPanelStyle {
     static func closeButton(at origin: NSPoint) -> GlassButton {
         GlassButton(frame: NSRect(origin: origin, size: NSSize(width: 24, height: 24)),
@@ -17,7 +29,7 @@ enum FloatingPanelStyle {
         // Translucent macOS HUD material (solidifies when Reduce Transparency is on).
         let reduceTransparency = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         if reduceTransparency {
-            view.layer?.backgroundColor = NSColor(calibratedWhite: 0.13, alpha: 0.98).cgColor
+            view.layer?.backgroundColor = LooseInk.hudSurface.cgColor
         } else {
             let glassView = NSVisualEffectView(frame: view.bounds)
             glassView.autoresizingMask = [.width, .height]
@@ -35,7 +47,7 @@ enum FloatingPanelStyle {
             let tintOverlay = NSView(frame: view.bounds)
             tintOverlay.autoresizingMask = [.width, .height]
             tintOverlay.wantsLayer = true
-            tintOverlay.layer?.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.42).cgColor
+            tintOverlay.layer?.backgroundColor = LooseInk.hudSurface.withAlphaComponent(0.55).cgColor
             view.addSubview(tintOverlay)
         }
 
@@ -178,8 +190,8 @@ final class GlassButton: NSView {
 
         switch style {
         case .primary:
-            fg = .white
-            let accent = NSColor.controlAccentColor
+            fg = LooseInk.onHUDAction
+            let accent = LooseInk.hudAction
             if isPressed {
                 bg = accent.blended(withFraction: 0.15, of: .black) ?? accent
             } else if isHovered {
@@ -298,7 +310,7 @@ final class GlassButton: NSView {
         let anim = CABasicAnimation(keyPath: "transform")
         anim.fromValue = layer.presentation()?.transform ?? layer.transform
         anim.toValue = t
-        anim.duration = scale < 1.0 ? 0.08 : 0.14
+        anim.duration = scale < 1.0 ? 0.10 : 0.16
         anim.timingFunction = CAMediaTimingFunction(name: .easeOut)
         layer.transform = t
         layer.add(anim, forKey: "press")
