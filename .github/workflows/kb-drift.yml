@@ -1,0 +1,16 @@
+name: KB drift
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  kb-drift:
+    permissions:
+      contents: read
+    uses: dadg-tech/github-ci/.github/workflows/kb-drift-check.yml@v1
+    with:
+      vault: .kb
+      project: shotsnap
+      strict: false
