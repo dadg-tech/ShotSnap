@@ -826,6 +826,10 @@ final class UpdaterTests: XCTestCase {
             temporaryBase: tempBase
         )
         updater.isWorkflowBusy = { true }
+        var reportedErrors: [(ReleaseInfo, String)] = []
+        updater.onInstallError = { release, message in
+            reportedErrors.append((release, message))
+        }
         updater.install(release)
         XCTAssertEqual(terminated.withLock { $0 }, 0)
         if case let .error(message) = updater.state {
@@ -833,6 +837,9 @@ final class UpdaterTests: XCTestCase {
         } else {
             XCTFail("Expected busy error state, got \(updater.state)")
         }
+        XCTAssertEqual(reportedErrors.count, 1)
+        XCTAssertEqual(reportedErrors.first?.0, release)
+        XCTAssertEqual(reportedErrors.first?.1, AppUpdater.captureWorkflowBusyMessage)
     }
 
     private func writeInfoPlist(to url: URL, bundleID: String, version: String = "1.3.0") throws {
