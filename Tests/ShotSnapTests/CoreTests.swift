@@ -899,9 +899,13 @@ final class CoreTests: XCTestCase {
                 let data = try pixels(in: bounds, of: result)
                 XCTAssertNotEqual(data, try pixels(in: bounds, of: image), symbol)
                 if tool.usesColor {
-                    XCTAssertTrue(stride(from: 0, to: data.count, by: 4).contains { i in
-                        abs(Int(data[i]) - 128) <= 1 && abs(Int(data[i + 1]) - 64) <= 1 && abs(Int(data[i + 2]) - 242) <= 1
-                    }, symbol)
+                    let hasExpectedColor = stride(from: 0, to: data.count, by: 4).contains { i in
+                        let r = Int(data[i])
+                        let g = Int(data[i + 1])
+                        let b = Int(data[i + 2])
+                        return abs(r - 128) <= 1 && abs(g - 64) <= 1 && abs(b - 242) <= 1
+                    }
+                    XCTAssertTrue(hasExpectedColor, symbol)
                 }
             }
         }
