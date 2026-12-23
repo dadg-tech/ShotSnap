@@ -37,6 +37,14 @@ enum CaptureAction: CaseIterable {
         }
     }
 
+    var symbol: String {
+        switch self {
+        case .copy: "doc.on.doc"
+        case .save: "square.and.arrow.down"
+        case .preview: "eye"
+        }
+    }
+
     @MainActor var setting: ReferenceWritableKeyPath<ConfigStore, Bool> {
         switch self {
         case .copy: \.autoCopy
@@ -393,7 +401,7 @@ private struct SettingsDetail: View {
 
     @ViewBuilder private var shortcuts: some View {
         Section {
-            Picker(localized("Снять область", "Capture Region"), selection: Binding(get: { config.hotkeyPreset }, set: model.chooseShortcut)) {
+            Picker(localized("Снять область", "Capture Area"), selection: Binding(get: { config.hotkeyPreset }, set: model.chooseShortcut)) {
                 ForEach(HotkeyPreset.allCases.filter { $0 != .custom }, id: \.self) { preset in
                     Text(preset == .disabled ? localized("Выключить сочетания", "Disable Shortcuts") : preset.shortLabel).tag(preset)
                 }
@@ -412,7 +420,7 @@ private struct SettingsDetail: View {
         }
         Section {
             Button(localized("Восстановить по умолчанию", "Restore Defaults")) { model.resetShortcuts() }
-            Text(localized("Снять область ⌘⇧2  ·  Снять элемент ⌘⌥⇧2", "Capture Region ⌘⇧2  ·  Capture Element ⌘⌥⇧2")).foregroundStyle(.secondary)
+            Text(localized("Снять область ⌘⇧2  ·  Снять элемент ⌘⌥⇧2", "Capture Area ⌘⇧2  ·  Capture Element ⌘⌥⇧2")).foregroundStyle(.secondary)
         }
     }
 }

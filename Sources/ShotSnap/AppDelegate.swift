@@ -1322,6 +1322,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // MARK: - Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
+        // The After Capture submenu shares our highlight delegate.
+        guard menu.supermenu == nil else { return }
         if config.interceptShortcut && !hotkey.isRunning { startHotkeyIfPermitted() }
         populateMenu(menu)
     }
@@ -1331,18 +1333,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.autoenablesItems = false
         @discardableResult
         func command(_ title: String, _ symbol: String, _ selector: Selector?,
-                     _ key: String = "", _ flags: NSEvent.ModifierFlags = .command) -> NSMenuItem {
+                     _ key: String = "", _ flags: NSEvent.ModifierFlags = .command,
+                     in destination: NSMenu = menu) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: selector, keyEquivalent: key)
             item.target = self
             item.keyEquivalentModifierMask = flags
             item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
             item.image?.isTemplate = true
-            menu.addItem(item)
+            destination.addItem(item)
             return item
         }
 
         let shortcut = config.captureKey
-        command(localized("Снять область", "Capture Region"), "viewfinder", #selector(beginCapture), shortcut.character,
+        command(localized("Снять область", "Capture Area"), "viewfinder", #selector(beginCapture), shortcut.character,
                 NSEvent.ModifierFlags(rawValue: UInt(shortcut.flags.rawValue)))
         command(localized("Снять элемент", "Capture Element"), "cursorarrow.rays", #selector(beginElementCapture),
                 config.interceptShortcut ? "2" : "", [.command, .option, .shift])
@@ -1350,15 +1353,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if config.lastRegionRect != nil {
             command(localized("Повторить захват", "Repeat Capture"), "arrow.clockwise", #selector(captureLastRegion))
         }
-        menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: localized("После съёмки", "After Capture")))
-        for action in CaptureAction.allCases {
-            let item = NSMenuItem(title: action.title, action: #selector(toggleFromMenu(_:)), keyEquivalent: "")
-            item.target = self
-            item.view = MenuSwitchRow(action, model: settings)
-            menu.addItem(item)
-        }
-
         menu.addItem(.separator())
         let paths = config.recentFilePaths.filter { FileManager.default.fileExists(atPath: $0) }
         if !paths.isEmpty {
@@ -1370,12 +1364,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 item.target = self
                 recent.addItem(item)
             }
-            command(localized("Недавние", "Recent"), "clock", nil).submenu = recent
+            command(localized("Недавние снимки и клипы", "Recent Captures"), "clock", nil).submenu = recent
         }
-        command(localized("Открыть папку", "Open Folder"), "folder", #selector(openScreenshotsFolder))
+        command(localized("Открыть папку снимков", "Open Captures Folder"), "folder", #selector(openScreenshotsFolder))
         menu.addItem(.separator())
+
+        let afterCapture = NSMenu(title: SettingsSection.delivery.title)
+        afterCapture.autoenablesItems = false
+        command(afterCapture.title, "checklist", nil).submenu = afterCapture
+        afterCapture.delegate = self
+        for action in CaptureAction.allCases {
+            let item = afterCapture.addItem(withTitle: action.title, action: #selector(toggleFromMenu(_:)), keyEquivalent: "")
+            item.target = self
+            item.view = MenuSwitchRow(action, model: settings)
+        }
+        afterCapture.addItem(.separator())
+        command(localized("Настройки после съёмки…", "After Capture Settings…"), "gearshape",
+                #selector(openAfterCaptureSettings), in: afterCapture)
         command(localized("Настройки…", "Settings…"), "gearshape", #selector(openSettings), ",")
-        command(localized("Выйти", "Quit"), "power", #selector(quit), "q")
+        command(localized("Завершить ShotSnap", "Quit ShotSnap"), "power", #selector(quit), "q")
     }
 
     func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {
@@ -1392,6 +1399,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let settingsWindow, settingsWindow.isMiniaturized else { return true }
         settingsWindow.present()
         return false
+    }
+
+    @objc private func openAfterCaptureSettings() {
+        settings.section = .delivery
+        openSettings()
     }
 
     @objc private func openSettings() {

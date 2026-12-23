@@ -204,6 +204,8 @@ final class SettingsTests: XCTestCase {
             model.language = language
             app.populateMenu(menu)
             XCTAssertEqual(menu.items[2].title, title)
+            let afterCapture = menu.item(withTitle: language == .ru ? "После съёмки" : "After Capture")?.submenu
+            XCTAssertEqual(afterCapture?.items.last?.title, language == .ru ? "Настройки после съёмки…" : "After Capture Settings…")
             XCTAssertEqual(SettingsModel(config: ConfigStore()).language, language)
         }
     }
@@ -244,29 +246,43 @@ final class SettingsTests: XCTestCase {
         let app = AppDelegate(config: config)
         let menu = NSMenu()
         app.populateMenu(menu)
-        XCTAssertEqual(menu.items.filter { !$0.isSeparatorItem }.map(\.title), [
-            localized("Снять область", "Capture Region"), localized("Снять элемент", "Capture Element"), localized("Записать клип…", "Record Clip…"), localized("После съёмки", "After Capture"),
-            localized("Копировать в буфер", "Copy to Clipboard"), localized("Сохранять файл", "Save File"), localized("Показывать превью", "Show Preview"),
-            localized("Открыть папку", "Open Folder"), localized("Настройки…", "Settings…"), localized("Выйти", "Quit")
+        XCTAssertEqual(menu.items.map { $0.isSeparatorItem ? "-" : $0.title }, [
+            localized("Снять область", "Capture Area"), localized("Снять элемент", "Capture Element"),
+            localized("Записать клип…", "Record Clip…"), "-",
+            localized("Открыть папку снимков", "Open Captures Folder"), "-",
+            localized("После съёмки", "After Capture"), localized("Настройки…", "Settings…"),
+            localized("Завершить ShotSnap", "Quit ShotSnap")
         ])
-        XCTAssertEqual(menu.items.filter(\.isSeparatorItem).count, 3)
         XCTAssertEqual(menu.items[0].keyEquivalent, "2")
         XCTAssertEqual(menu.items[0].keyEquivalentModifierMask, [.command, .shift])
         XCTAssertEqual(menu.items[1].keyEquivalentModifierMask, [.command, .option, .shift])
-        XCTAssertEqual(menu.items.compactMap { $0.view as? MenuSwitchRow }.count, 3)
-        for item in menu.items where item.action != nil && item.view == nil {
+        XCTAssertTrue(menu.items.allSatisfy { $0.view == nil })
+        for item in menu.items where !item.isSeparatorItem {
             XCTAssertNotNil(item.image, item.title)
         }
-        let copy = try XCTUnwrap(menu.item(withTitle: localized("Копировать в буфер", "Copy to Clipboard"))?.view as? MenuSwitchRow)
-        let save = try XCTUnwrap(menu.item(withTitle: localized("Сохранять файл", "Save File"))?.view as? MenuSwitchRow)
+        let afterCapture = try XCTUnwrap(menu.item(withTitle: SettingsSection.delivery.title)?.submenu)
+        XCTAssertTrue(afterCapture.delegate === app)
+        afterCapture.update()
+        XCTAssertEqual(afterCapture.items.map { $0.isSeparatorItem ? "-" : $0.title }, [
+            localized("Копировать в буфер", "Copy to Clipboard"), localized("Сохранять файл", "Save File"),
+            localized("Показывать превью", "Show Preview"), "-", localized("Настройки после съёмки…", "After Capture Settings…")
+        ])
+        let rows = afterCapture.items.compactMap { $0.view as? MenuSwitchRow }
+        XCTAssertEqual(rows.count, 3)
+        for row in rows {
+            let icon = try XCTUnwrap(row.subviews.compactMap { $0 as? NSImageView }.first)
+            XCTAssertNotNil(icon.image)
+            XCTAssertTrue(row.hitTest(NSPoint(x: icon.frame.midX, y: icon.frame.midY)) === row)
+        }
+        let copy = try XCTUnwrap(rows.first)
         let selection = try XCTUnwrap(copy.subviews.compactMap { $0 as? NSVisualEffectView }.first)
         XCTAssertEqual(selection.material, .selection)
-        copy.highlight(true)
+        app.menu(afterCapture, willHighlight: afterCapture.items.first)
         XCTAssertFalse(selection.isHidden)
-        copy.highlight(false)
+        app.menu(afterCapture, willHighlight: nil)
         XCTAssertTrue(selection.isHidden)
         copy.toggle()
-        save.toggle()
+        afterCapture.performActionForItem(at: 1)
         let reloaded = ConfigStore(defaults: defaults)
         XCTAssertFalse(reloaded.autoCopy)
         XCTAssertFalse(reloaded.saveToDisk)
@@ -277,12 +293,14 @@ final class SettingsTests: XCTestCase {
         config.hotkeyPreset = .disabled
         app.populateMenu(menu)
         XCTAssertEqual(menu.items[3].title, localized("Повторить захват", "Repeat Capture"))
-        XCTAssertEqual(menu.items.compactMap(\.submenu).count, 1)
-        XCTAssertEqual(menu.item(withTitle: localized("Недавние", "Recent"))?.submenu?.items.map(\.title), ["SettingsTests.swift"])
+        let recentTitle = localized("Недавние снимки и клипы", "Recent Captures")
+        XCTAssertEqual(menu.items.compactMap(\.submenu).count, 2)
+        XCTAssertEqual(menu.items[5].title, recentTitle)
+        XCTAssertEqual(menu.item(withTitle: recentTitle)?.submenu?.items.map(\.title), ["SettingsTests.swift"])
         XCTAssertTrue(menu.items.prefix(2).allSatisfy { $0.keyEquivalent.isEmpty })
         config.recentFilePaths = []
         app.populateMenu(menu)
-        XCTAssertNil(menu.item(withTitle: localized("Недавние", "Recent")))
+        XCTAssertNil(menu.item(withTitle: recentTitle))
     }
 
     @MainActor
@@ -340,7 +358,8 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(window.isVisible)
         XCTAssertEqual(app.activationPolicy(), .regular)
         if hosted { XCTAssertTrue(app.isActive && app.keyWindow === window) }
-        menu.performActionForItem(at: index)
+        let afterCapture = try XCTUnwrap(menu.item(withTitle: SettingsSection.delivery.title)?.submenu)
+        afterCapture.performActionForItem(at: afterCapture.numberOfItems - 1)
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(app.windows.filter { $0 is SettingsWindow && $0.isVisible }, [window])
         if hosted { XCTAssertTrue(app.isActive && app.keyWindow === window) }
