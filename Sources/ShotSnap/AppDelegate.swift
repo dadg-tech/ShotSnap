@@ -38,7 +38,7 @@ private final class CaptureSaveSession {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenuItemValidation {
     private let deliveryService = CaptureDelivery(
         board: .general, permitted: { AXIsProcessTrusted() },
         prepare: { await AppDelegate.activateTarget($0) },
@@ -47,11 +47,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var statusItem: NSStatusItem?
     private let config: ConfigStore
-    private lazy var settings = SettingsModel(config: config, app: self)
+    private let updater: AppUpdater
+    private lazy var settings = SettingsModel(config: config, app: self, updater: updater)
     private var settingsWindow: SettingsWindow?
+    private weak var mainUpdateMenuItem: NSMenuItem?
 
     init(config: ConfigStore = .shared) {
         self.config = config
+        self.updater = AppUpdater(config: config)
         super.init()
     }
 
@@ -73,6 +76,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let pins = PinnedWindowManager()
     private let previewFiles = TemporaryPreviewFileStore()
     private var isCapturing = false
+    private var isEncodingClip = false
     private var permissionPollTimer: Timer?
     // Preview state is released on dismissal. Pending cleanup owns its own snapshot.
     private var lastShot: CapturedShot?
@@ -126,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installMainMenu()
         setupStatusItem()
         setupCallbacks()
+        setupUpdater()
 
         if config.interceptShortcut {
             startHotkeyIfPermitted()
@@ -137,6 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        updater.stop()
         deliveryService.finish()
         stopPermissionPolling()
         hotkey.stop()
@@ -232,6 +238,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         bar.addItem(withTitle: app.title, action: nil, keyEquivalent: "").submenu = app
         app.addItem(withTitle: localized("Настройки…", "Settings…"),
                     action: #selector(openSettings), keyEquivalent: ",").target = self
+        let updateItem = app.addItem(withTitle: updateMenuTitle,
+                                     action: #selector(checkForUpdatesFromMenu), keyEquivalent: "")
+        updateItem.target = self
+        updateItem.image = NSImage(systemSymbolName: "arrow.triangle.2.circlepath", accessibilityDescription: nil)
+        mainUpdateMenuItem = updateItem
         app.addItem(.separator())
         app.addItem(withTitle: localized("Завершить ShotSnap", "Quit ShotSnap"),
                     action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -413,9 +424,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkey.setRecording(false)
         self.recorder = nil
         recordingTimeout?.cancel()
+        if !cancelled { isEncodingClip = true }
         Task { [weak self] in
             guard let self else { return }
-            defer { resetRecording() }
+            defer {
+                if !cancelled { self.isEncodingClip = false }
+                self.resetRecording()
+            }
             do {
                 if let clip = try await recorder.stop(cancelled: cancelled) {
                     await presentRecordedClip(clip, config: snapshot, storageLimited: storageLimited)
@@ -1368,7 +1383,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         command(localized("Открыть папку снимков", "Open Captures Folder"), "folder", #selector(openScreenshotsFolder))
         menu.addItem(.separator())
-
         let afterCapture = NSMenu(title: SettingsSection.delivery.title)
         afterCapture.autoenablesItems = false
         command(afterCapture.title, "checklist", nil).submenu = afterCapture
@@ -1381,8 +1395,125 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         afterCapture.addItem(.separator())
         command(localized("Настройки после съёмки…", "After Capture Settings…"), "gearshape",
                 #selector(openAfterCaptureSettings), in: afterCapture)
+        let updateItem = command(updateMenuTitle, "arrow.triangle.2.circlepath", #selector(checkForUpdatesFromMenu))
+        updateItem.isEnabled = !updater.isBusy
         command(localized("Настройки…", "Settings…"), "gearshape", #selector(openSettings), ",")
         command(localized("Завершить ShotSnap", "Quit ShotSnap"), "power", #selector(quit), "q")
+    }
+
+    // MARK: - Updates
+
+    private var isCaptureWorkflowActive: Bool {
+        isCapturing || isOCRActive || overlay.isActive || recorder != nil || recordingStartup != nil || isEncodingClip
+    }
+
+    private var updateMenuTitle: String {
+        switch updater.state {
+        case let .available(release):
+            return localized("Доступно обновление: v\(release.version)…", "Update Available: v\(release.version)…")
+        case let .downloading(release):
+            return localized("Загрузка обновления v\(release.version)…", "Downloading Update v\(release.version)…")
+        case let .installing(release):
+            return localized("Установка обновления v\(release.version)…", "Installing Update v\(release.version)…")
+        case .checking:
+            return localized("Проверка обновлений…", "Checking for Updates…")
+        default:
+            return localized("Проверить обновления…", "Check for Updates…")
+        }
+    }
+
+    private func setupUpdater() {
+        updater.onUpdateAvailable = { [weak self] release in
+            self?.presentUpdateAvailableAlert(for: release)
+        }
+        updater.canPresentUpdate = { [weak self] in
+            guard let self else { return false }
+            return !self.isCaptureWorkflowActive
+        }
+        updater.isWorkflowBusy = { [weak self] in
+            self?.isCaptureWorkflowActive ?? false
+        }
+        updater.onStateChange = { [weak self] in
+            guard let self else { return }
+            self.mainUpdateMenuItem?.title = self.updateMenuTitle
+            self.mainUpdateMenuItem?.isEnabled = !self.updater.isBusy
+        }
+        updater.startAutomaticChecks()
+    }
+
+    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        if menuItem.action == #selector(checkForUpdatesFromMenu) {
+            return !updater.isBusy
+        }
+        return true
+    }
+
+    @objc private func checkForUpdatesFromMenu() {
+        switch updater.state {
+        case let .available(release):
+            presentUpdateAvailableAlert(for: release)
+        case .checking, .downloading, .installing:
+            break
+        default:
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                await self.updater.checkForUpdates()
+                self.presentManualUpdateResult()
+            }
+        }
+    }
+
+    func presentManualUpdateResult() {
+        guard !isCaptureWorkflowActive else { return }
+        switch updater.state {
+        case let .available(release):
+            presentUpdateAvailableAlert(for: release)
+        case let .upToDate(version, _):
+            let alert = NSAlert()
+            alert.messageText = localized("У вас последняя версия ShotSnap", "ShotSnap Is Up to Date")
+            alert.informativeText = String(format: localized("Установлена версия %@.", "You’re running version %@."), "v\(version)")
+            alert.addButton(withTitle: localized("ОК", "OK"))
+            present(alert)
+        case let .error(message):
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = localized("Не удалось проверить обновления", "Could Not Check for Updates")
+            alert.informativeText = message
+            alert.addButton(withTitle: localized("ОК", "OK"))
+            present(alert)
+        default:
+            break
+        }
+    }
+
+    private func presentUpdateAvailableAlert(for release: ReleaseInfo) {
+        guard !isCaptureWorkflowActive else { return }
+        let alert = NSAlert()
+        alert.messageText = String(format: localized("Доступно обновление ShotSnap %@", "ShotSnap %@ Is Available"), "v\(release.version)")
+        let canInstall = UpdateInstaller.canInstallInPlace(bundleURL: updater.bundleURL)
+        let eligibility = canInstall
+            ? localized("ShotSnap загрузит обновление, проверит SHA-256 и установит его на месте, после чего перезапустится.", "ShotSnap will download the update, verify its SHA-256 checksum, install it in place, and relaunch.")
+            : localized("Автоматическая установка недоступна для этой копии приложения. Откроется страница релиза на GitHub.", "Automatic installation is unavailable for this copy of the app. The GitHub release page will open instead.")
+        let notes = release.notes.trimmingCharacters(in: .whitespacesAndNewlines)
+        alert.informativeText = notes.isEmpty ? eligibility : "\(eligibility)\n\n\(notes)"
+        alert.addButton(withTitle: canInstall ? localized("Установить обновление", "Install Update") : localized("Открыть релиз", "Open Release"))
+        alert.addButton(withTitle: localized("Пропустить версию", "Skip This Version"))
+        alert.addButton(withTitle: localized("Позже", "Later"))
+        NSApp.activate()
+        let response = alert.runModal()
+        switch response {
+        case .alertFirstButtonReturn:
+            updater.install(release)
+        case .alertSecondButtonReturn:
+            updater.skip(release)
+        default:
+            break
+        }
+    }
+
+    private func present(_ alert: NSAlert) {
+        NSApp.activate()
+        alert.runModal()
     }
 
     func menu(_ menu: NSMenu, willHighlight item: NSMenuItem?) {

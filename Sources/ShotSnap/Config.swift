@@ -303,6 +303,9 @@ final class ConfigStore {
         static let stripPostUI = "shotsnap.stripPostUI"
         static let pasteTargetBundleID = "shotsnap.pasteTargetBundleID"
         static let pasteTargetName = "shotsnap.pasteTargetName"
+        static let automaticallyChecksForUpdates = "shotsnap.automaticallyChecksForUpdates"
+        static let lastUpdateCheckDate = "shotsnap.lastUpdateCheckDate"
+        static let skippedUpdateVersion = "shotsnap.skippedUpdateVersion"
     }
 
     var theme: BackgroundTheme {
@@ -533,6 +536,30 @@ final class ConfigStore {
     var pasteTargetName: String {
         get { defaults.string(forKey: Key.pasteTargetName) ?? "" }
         set { defaults.set(newValue, forKey: Key.pasteTargetName) }
+    }
+
+    var automaticallyChecksForUpdates: Bool {
+        get {
+            if defaults.object(forKey: Key.automaticallyChecksForUpdates) == nil { return true }
+            return defaults.bool(forKey: Key.automaticallyChecksForUpdates)
+        }
+        set { defaults.set(newValue, forKey: Key.automaticallyChecksForUpdates) }
+    }
+
+    var lastUpdateCheckDate: Date? {
+        get { defaults.object(forKey: Key.lastUpdateCheckDate) as? Date }
+        set {
+            if let newValue {
+                defaults.set(newValue, forKey: Key.lastUpdateCheckDate)
+            } else {
+                defaults.removeObject(forKey: Key.lastUpdateCheckDate)
+            }
+        }
+    }
+
+    var skippedUpdateVersion: String {
+        get { defaults.string(forKey: Key.skippedUpdateVersion) ?? "" }
+        set { defaults.set(newValue, forKey: Key.skippedUpdateVersion) }
     }
 
     func snapshot(forElement: Bool = false) -> StyleConfig {
