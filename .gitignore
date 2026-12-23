@@ -3,3 +3,4 @@
 ShotSnap.app/
 .DS_Store
 *.xcuserstate
+.kb/
