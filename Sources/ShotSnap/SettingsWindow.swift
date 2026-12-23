@@ -65,10 +65,39 @@ final class SettingsModel: ObservableObject {
     }
     let config: ConfigStore
     weak var app: AppDelegate?
+    let updater: AppUpdater?
 
-    init(config: ConfigStore, app: AppDelegate? = nil) {
+    init(config: ConfigStore, app: AppDelegate? = nil, updater: AppUpdater? = nil) {
         self.config = config
         self.app = app
+        self.updater = updater
+    }
+
+    func setAutomaticallyChecksForUpdates(_ enabled: Bool) {
+        objectWillChange.send()
+        config.automaticallyChecksForUpdates = enabled
+        updater?.automaticChecksPreferenceDidChange()
+    }
+
+    func checkForUpdates() {
+        guard let updater else { return }
+        objectWillChange.send()
+        Task { @MainActor [weak self] in
+            await updater.checkForUpdates()
+            self?.app?.presentManualUpdateResult()
+        }
+    }
+
+    func installUpdate(_ release: ReleaseInfo) {
+        updater?.install(release)
+    }
+
+    func skipUpdate(_ release: ReleaseInfo) {
+        updater?.skip(release)
+    }
+
+    func openReleasePage() {
+        updater?.openReleasePage()
     }
 
     func binding<T>(_ key: ReferenceWritableKeyPath<ConfigStore, T>) -> Binding<T> {
@@ -258,6 +287,78 @@ private struct SettingsSwitchStyle: ToggleStyle {
     }
 }
 
+private struct UpdatesSettingsContent: View {
+    @ObservedObject var model: SettingsModel
+    @ObservedObject var updater: AppUpdater
+
+    private var status: (text: String, isError: Bool) {
+        switch updater.state {
+        case .idle:
+            if let last = model.config.lastUpdateCheckDate {
+                return (String(format: localized("Последняя проверка: %@", "Last checked: %@"), last.formatted(date: .abbreviated, time: .shortened)), false)
+            }
+            return (localized("Проверка ещё не выполнялась", "Not checked yet"), false)
+        case .checking:
+            return (localized("Проверка обновлений…", "Checking for updates…"), false)
+        case let .upToDate(_, date):
+            return (String(format: localized("Установлена последняя версия (проверено %@)", "Up to date (checked %@)"), date.formatted(date: .abbreviated, time: .shortened)), false)
+        case let .available(release):
+            return (String(format: localized("Доступно обновление v%@", "Update v%@ is available"), release.version.description), false)
+        case let .downloading(release):
+            return (String(format: localized("Загрузка v%@…", "Downloading v%@…"), release.version.description), false)
+        case let .installing(release):
+            return (String(format: localized("Установка v%@…", "Installing v%@…"), release.version.description), false)
+        case let .error(message):
+            return (message, true)
+        }
+    }
+
+    var body: some View {
+        Toggle(
+            localized("Проверять обновления автоматически", "Check for Updates Automatically"),
+            isOn: Binding(
+                get: { model.config.automaticallyChecksForUpdates },
+                set: { model.setAutomaticallyChecksForUpdates($0) }
+            )
+        )
+        LabeledContent(localized("Текущая версия", "Current Version"), value: "v\(updater.currentVersion)")
+        LabeledContent(localized("Статус", "Status")) {
+            Text(status.text)
+                .foregroundStyle(status.isError ? Color.red : Color.secondary)
+                .multilineTextAlignment(.trailing)
+        }
+        HStack(spacing: 8) {
+            Button(localized("Проверить обновления…", "Check for Updates…")) {
+                model.checkForUpdates()
+            }
+            .disabled(updater.isBusy)
+            if let release = updater.availableRelease {
+                let canInstall = UpdateInstaller.canInstallInPlace(bundleURL: updater.bundleURL)
+                Button(canInstall
+                    ? localized("Установить обновление", "Install Update")
+                    : localized("Открыть релиз v\(release.version)", "Open Release v\(release.version)")) {
+                    model.installUpdate(release)
+                }
+                Button(localized("Пропустить версию", "Skip This Version")) {
+                    model.skipUpdate(release)
+                }
+            }
+            Button(localized("Открыть релиз", "Open Release")) {
+                model.openReleasePage()
+            }
+        }
+        if let release = updater.availableRelease {
+            let canInstall = UpdateInstaller.canInstallInPlace(bundleURL: updater.bundleURL)
+            Text(canInstall
+                ? String(format: localized("Доступна версия v%@. Обновление скачается, проверится по SHA-256 и установится на месте.", "Version v%@ is available. It will be downloaded, verified with SHA-256, and installed in place."), release.version.description)
+                : String(format: localized("Доступна версия v%@. Автоматическая установка недоступна — откроется страница релиза на GitHub.", "Version v%@ is available. Automatic installation is unavailable; the GitHub release page will open."), release.version.description))
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct SettingsDetail: View {
     @ObservedObject var model: SettingsModel
     private var config: ConfigStore { model.config }
@@ -319,6 +420,14 @@ private struct SettingsDetail: View {
                            (active ? localized("Работают", "Active") : localized("Проверьте разрешения", "Check permissions")))
             let memory = ImageStyler.currentPhysicalFootprintMB()
             LabeledContent(localized("Занято памяти", "Memory Usage"), value: String(format: localized("%.1f МБ", "%.1f MB"), memory > 0 ? memory : ImageStyler.currentResidentMB()))
+        }
+        Section(localized("Обновления", "Updates")) {
+            if let updater = model.updater {
+                UpdatesSettingsContent(model: model, updater: updater)
+            } else {
+                Text(localized("Проверка обновлений недоступна.", "Update checks are unavailable."))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
