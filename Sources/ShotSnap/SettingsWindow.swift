@@ -510,7 +510,7 @@ private struct SettingsDetail: View {
 
     @ViewBuilder private var shortcuts: some View {
         Section {
-            Picker(localized("Снять область", "Capture Area"), selection: Binding(get: { config.hotkeyPreset }, set: model.chooseShortcut)) {
+            Picker(localized("Снять область", "Capture Area"), selection: Binding(get: { config.hotkeyPreset }, set: { model.chooseShortcut($0) })) {
                 ForEach(HotkeyPreset.allCases.filter { $0 != .custom }, id: \.self) { preset in
                     Text(preset == .disabled ? localized("Выключить сочетания", "Disable Shortcuts") : preset.shortLabel).tag(preset)
                 }
