@@ -119,15 +119,35 @@ final class SettingsModel: ObservableObject {
     private var cachedAppearance: AppearanceModel?
 
     var appearanceModel: AppearanceModel {
-        if let cachedAppearance { return cachedAppearance }
+        let latest = config.snapshot()
+        if let cachedAppearance, Self.matchesAppearance(cachedAppearance.style, latest) {
+            return cachedAppearance
+        }
         let config = self.config
-        let model = AppearanceModel(style: config.snapshot(), source: .sample) { style, old in
+        let model = AppearanceModel(
+            style: latest,
+            source: .sample,
+            wallpapers: cachedAppearance?.wallpapers
+        ) { style, old in
             config.applyAppearance(style, replacing: old)
             if old.autoTrimMargins != style.autoTrimMargins { config.autoTrimMargins = style.autoTrimMargins }
             if old.stripPostUI != style.stripPostUI { config.stripPostUI = style.stripPostUI }
         }
         cachedAppearance = model
         return model
+    }
+
+    private static func matchesAppearance(_ lhs: StyleConfig, _ rhs: StyleConfig) -> Bool {
+        lhs.theme == rhs.theme
+            && lhs.padding == rhs.padding
+            && lhs.aspectRatio == rhs.aspectRatio
+            && lhs.cornerRadius == rhs.cornerRadius
+            && lhs.alignment == rhs.alignment
+            && lhs.customColor == rhs.customColor
+            && lhs.shadowPercent == rhs.shadowPercent
+            && lhs.autoTrimMargins == rhs.autoTrimMargins
+            && lhs.stripPostUI == rhs.stripPostUI
+            && lhs.exportFormat == rhs.exportFormat
     }
 
     init(config: ConfigStore, app: AppDelegate? = nil, updater: AppUpdater? = nil) {
