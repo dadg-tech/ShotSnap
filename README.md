@@ -57,9 +57,9 @@ launchctl bootstrap "gui/$(id -u)" ~/Library/LaunchAgents/local.shotsnap.app.pli
 
 ShotSnap follows the system language by default. Choose **Settings → General → Language** (**Настройки → Основные → Язык**) to switch between English and Russian.
 
-Open the ShotSnap menu to capture a region (**Снять область**), select an element (**Снять элемент**), or record a clip (**Записать клип…**). **Повторить захват** takes a fresh shot of the last region or element. **Недавние** lists up to ten saved files that still exist. **Открыть папку** opens the macOS screenshot folder.
+Open the ShotSnap menu and choose **Capture Area**, **Capture Element**, or **Record Clip…**. **Repeat Capture** takes a fresh shot of the last area or element. **Recent Captures** lists up to ten saved files that still exist. **Open Captures Folder** opens the macOS screenshot folder.
 
-The three switches under **После съёмки** also appear in **Настройки… → После съёмки**. Changes affect future screenshots and clips.
+Open **After Capture** (**После съёмки**) to change the three switches for future screenshots and clips. Choose **After Capture Settings…** at the bottom of that submenu for automatic paste and file options.
 
 | Switch | Effect |
 | --- | --- |
