@@ -29,6 +29,7 @@ private struct MenuSwitch: View {
 
 @MainActor
 final class MenuSwitchRow: NSView {
+    private let icon = NSImageView()
     private let label: NSTextField
     private let binding: CaptureAction
     private let model: SettingsModel
@@ -52,6 +53,11 @@ final class MenuSwitchRow: NSView {
         selection.isHidden = true
         selection.setAccessibilityElement(false)
         addSubview(selection)
+        icon.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: nil)
+        icon.frame = NSRect(x: 16, y: 4, width: 17, height: 17)
+        icon.contentTintColor = .labelColor
+        icon.setAccessibilityElement(false)
+        addSubview(icon)
         label.font = .menuFont(ofSize: 0)
         label.sizeToFit()
         label.frame.origin = NSPoint(x: 37, y: floor((bounds.height - label.frame.height) / 2))
@@ -69,7 +75,7 @@ final class MenuSwitchRow: NSView {
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
-        return hit === label || hit === selection ? self : hit
+        return hit === icon || hit === label || hit === selection ? self : hit
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -83,5 +89,6 @@ final class MenuSwitchRow: NSView {
     func highlight(_ active: Bool) {
         selection.isHidden = !active
         label.textColor = active ? .selectedMenuItemTextColor : .labelColor
+        icon.contentTintColor = label.textColor
     }
 }
