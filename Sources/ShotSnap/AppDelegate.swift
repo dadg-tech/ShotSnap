@@ -72,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var temporaryClipExports = TemporaryClipFiles()
     private var clipExportID: UUID?
     private var clipExportTask: Task<Void, Never>?
+    private var activeClipExportCount = 0
     private var photoRenderTask: Task<ImageStyler.StyledResult?, Never>?
     private let pins = PinnedWindowManager()
     private let previewFiles = TemporaryPreviewFileStore()
@@ -561,6 +562,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let outputURL = session.exportURL(format: snapshot.clipFormat)
         let clipboardGeneration = snapshot.autoCopy ? deliveryService.clips.beginReplacement(of: previousURL) : nil
         toast.setClipEncoding(snapshot.clipFormat)
+        activeClipExportCount += 1
         clipExportTask = Task(priority: .userInitiated) { [weak self] in
             await priorExport?.value
             var savedURL: URL?
@@ -572,6 +574,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
                     self?.clipExportID = nil
                     self?.clipExportTask = nil
                 }
+                if let self { self.activeClipExportCount = max(0, self.activeClipExportCount - 1) }
             }
             do {
                 let clip = try await ClipEncoder.encode(session: session, config: snapshot, to: outputURL, trim: trim)
@@ -1404,7 +1407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // MARK: - Updates
 
     private var isCaptureWorkflowActive: Bool {
-        isCapturing || isOCRActive || overlay.isActive || recorder != nil || recordingStartup != nil || isEncodingClip
+        isCapturing || isOCRActive || overlay.isActive || recorder != nil || recordingStartup != nil || isEncodingClip || activeClipExportCount > 0
     }
 
     private var updateMenuTitle: String {
@@ -1425,6 +1428,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private func setupUpdater() {
         updater.onUpdateAvailable = { [weak self] release in
             self?.presentUpdateAvailableAlert(for: release)
+        }
+        updater.onInstallError = { [weak self] release, message in
+            self?.presentUpdateInstallError(for: release, message: message)
         }
         updater.canPresentUpdate = { [weak self] in
             guard let self else { return false }
@@ -1483,6 +1489,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
             present(alert)
         default:
             break
+        }
+    }
+
+    private func presentUpdateInstallError(for release: ReleaseInfo, message: String) {
+        guard settingsWindow?.isVisible != true else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = localized("Не удалось установить обновление", "Could Not Install Update")
+        alert.informativeText = message
+        alert.addButton(withTitle: localized("ОК", "OK"))
+        alert.addButton(withTitle: localized("Открыть релиз", "Open Release"))
+        NSApp.activate()
+        if alert.runModal() == .alertSecondButtonReturn {
+            NSWorkspace.shared.open(release.htmlURL)
         }
     }
 
