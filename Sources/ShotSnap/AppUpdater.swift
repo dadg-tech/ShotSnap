@@ -917,7 +917,7 @@ final class AppUpdater: ObservableObject {
         checkToken = token
         let task = Task<Void, Never> { @MainActor [weak self] in
             guard let self else { return }
-            await self.runCheck(manual: manual)
+            await self.runCheck(manual: manual, token: token)
         }
         checkTask = task
         await task.value
@@ -927,17 +927,19 @@ final class AppUpdater: ObservableObject {
         }
     }
 
-    private func runCheck(manual: Bool) async {
+    private func runCheck(manual: Bool, token: UUID) async {
         let checkedAt = now()
         do {
             let request = GitHubReleaseParser.latestReleaseRequest(currentVersion: currentVersion)
             let (data, response) = try await fetch(request)
+            guard checkToken == token else { return }
             guard !Task.isCancelled, manual || config.automaticallyChecksForUpdates else {
                 setState(.idle)
                 return
             }
             try UpdateHTTP.validate(response: response)
             let release = try GitHubReleaseParser.parseRelease(data: data, currentVersion: currentVersion)
+            guard checkToken == token else { return }
             guard !Task.isCancelled, manual || config.automaticallyChecksForUpdates else {
                 setState(.idle)
                 return
@@ -956,8 +958,11 @@ final class AppUpdater: ObservableObject {
                 setState(.upToDate(currentVersion, checkedAt))
             }
         } catch is CancellationError {
-            setState(.idle)
+            if checkToken == token {
+                setState(.idle)
+            }
         } catch {
+            guard checkToken == token else { return }
             if Task.isCancelled || (!manual && !config.automaticallyChecksForUpdates) {
                 setState(.idle)
                 return

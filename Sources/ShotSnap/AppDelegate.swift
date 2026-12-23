@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     private var clipExportID: UUID?
     private var clipExportTask: Task<Void, Never>?
     private var activeClipExportCount = 0
+    private var pendingPhotoSaveCount = 0
     private var photoRenderTask: Task<ImageStyler.StyledResult?, Never>?
     private let pins = PinnedWindowManager()
     private let previewFiles = TemporaryPreviewFileStore()
@@ -826,7 +827,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
         let priorTask = session.lastTask
         session.latestSaveGen += 1
         let mySaveGen = session.latestSaveGen
+        pendingPhotoSaveCount += 1
         session.lastTask = Task { @MainActor [weak self] in
+            defer {
+                if let self { self.pendingPhotoSaveCount = max(0, self.pendingPhotoSaveCount - 1) }
+            }
             let styled = await styleTask.value
             let priorURL = await priorTask?.value
             let existingURL = priorURL ?? session.savedURL
@@ -1407,7 +1412,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSMenu
     // MARK: - Updates
 
     private var isCaptureWorkflowActive: Bool {
-        isCapturing || isOCRActive || overlay.isActive || recorder != nil || recordingStartup != nil || isEncodingClip || activeClipExportCount > 0
+        isCapturing || isOCRActive || overlay.isActive || recorder != nil || recordingStartup != nil ||
+            isEncodingClip || activeClipExportCount > 0 || photoRenderTask != nil || pendingPhotoSaveCount > 0
     }
 
     private var updateMenuTitle: String {
