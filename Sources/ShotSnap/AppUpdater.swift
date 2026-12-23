@@ -759,6 +759,8 @@ final class AppUpdater: ObservableObject {
     /// Invoked after a background check discovers a newer release that is not skipped and
     /// presentation is allowed by `canPresentUpdate`.
     var onUpdateAvailable: (@MainActor (ReleaseInfo) -> Void)?
+    /// Invoked when an installation fails so callers outside Settings can surface the error.
+    var onInstallError: (@MainActor (ReleaseInfo, String) -> Void)?
     /// Returns `false` while capturing/recording or otherwise unable to show an alert.
     var canPresentUpdate: (@MainActor () -> Bool)?
     /// Returns `true` while a capture, recording, or clip encoding is active so installs must wait.
@@ -989,7 +991,9 @@ final class AppUpdater: ObservableObject {
     func install(_ release: ReleaseInfo) {
         guard !isBusy else { return }
         guard !workflowBusy else {
-            setState(.error(Self.captureWorkflowBusyMessage))
+            let message = Self.captureWorkflowBusyMessage
+            setState(.error(message))
+            onInstallError?(release, message)
             return
         }
         guard canInstallInPlace(bundleURL) else {
@@ -1008,7 +1012,9 @@ final class AppUpdater: ObservableObject {
                 }
                 if self.workflowBusy {
                     downloaded.cleanUp()
-                    self.setState(.error(Self.captureWorkflowBusyMessage))
+                    let message = Self.captureWorkflowBusyMessage
+                    self.setState(.error(message))
+                    self.onInstallError?(release, message)
                     return
                 }
                 let installer = self.installer
@@ -1023,7 +1029,9 @@ final class AppUpdater: ObservableObject {
                 }
                 if self.workflowBusy {
                     staged.cleanUp()
-                    self.setState(.error(Self.captureWorkflowBusyMessage))
+                    let message = Self.captureWorkflowBusyMessage
+                    self.setState(.error(message))
+                    self.onInstallError?(release, message)
                     return
                 }
                 self.setState(.installing(release))
@@ -1033,7 +1041,9 @@ final class AppUpdater: ObservableObject {
             } catch is CancellationError {
                 self.setState(.idle)
             } catch {
-                self.setState(.error(Self.userMessage(for: error)))
+                let message = Self.userMessage(for: error)
+                self.setState(.error(message))
+                self.onInstallError?(release, message)
             }
         }
     }
