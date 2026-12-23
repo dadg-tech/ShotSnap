@@ -250,7 +250,8 @@ final class SettingsTests: XCTestCase {
             localized("Снять область", "Capture Area"), localized("Снять элемент", "Capture Element"),
             localized("Записать клип…", "Record Clip…"), "-",
             localized("Открыть папку снимков", "Open Captures Folder"), "-",
-            localized("После съёмки", "After Capture"), localized("Настройки…", "Settings…"),
+            localized("После съёмки", "After Capture"), localized("Проверить обновления…", "Check for Updates…"),
+            localized("Настройки…", "Settings…"),
             localized("Завершить ShotSnap", "Quit ShotSnap")
         ])
         XCTAssertEqual(menu.items[0].keyEquivalent, "2")
