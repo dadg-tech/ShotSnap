@@ -34,9 +34,13 @@ def encode(source):
     return action('base64encode', WFInput=token(source), WFEncodeMode='Encode', WFBase64LineBreakMode='None')
 
 
-def branch(variable):
+def branch(variable, *, separator=None):
     group = str(uuid4()).upper()
-    action('conditional', GroupingIdentifier=group, WFControlFlowMode=0, WFCondition=100,
+    comparison = dict(WFCondition=100)  # Has any value
+    if separator is not None:
+        comparison = dict(WFCondition=99, WFConditionalActionString=dict(  # Contains
+            WFSerializationType='WFTextTokenString', Value=dict(string=separator, attachmentsByRange={})))
+    action('conditional', GroupingIdentifier=group, WFControlFlowMode=0, **comparison,
            WFInput=dict(Type='Variable', Variable=token(variable)))
     return group
 
@@ -77,7 +81,8 @@ uri = action('url', WFURLActionURL=template('data:text/html;base64,', encode(htm
 uri['Aggrandizements'] = [dict(Type='WFCoercionVariableAggrandizement',
                                CoercionItemClass='WFRichTextContentItem')]
 value = action('detect.text', WFInput=token(uri))
-found = branch(value)
+# An HTML render without a match can leave an invisible attachment character.
+found = branch(value, separator='|')
 parts = action('text.split', text=token(value), WFTextSeparator='Custom', WFTextCustomSeparator='|')
 top = action('getitemfromlist', WFInput=token(parts), WFItemSpecifier='First Item')
 size = action('getitemfromlist', WFInput=token(parts), WFItemSpecifier='Last Item')
@@ -92,7 +97,7 @@ if not options.batch:
 
 workflow = dict(WFWorkflowActions=actions, WFWorkflowTypes=['ActionExtension'],
                 WFWorkflowInputContentItemClasses=['WFImageContentItem'],
-                WFWorkflowOutputContentItemClasses=['WFImageContentItem'],
+                WFWorkflowOutputContentItemClasses=['WFImageContentItem'] if options.batch else [],
                 WFWorkflowIcon=dict(WFWorkflowIconGlyphNumber=59724, WFWorkflowIconStartColor=463140863),
                 WFWorkflowMinimumClientVersion=900, WFWorkflowMinimumClientVersionString='900')
 source_file = dest / 'template.shortcut'
