@@ -23,7 +23,11 @@ function card(rgba, w, h, columns) {
             if (Math.abs(gray(x, y + 1) - tone) <= 2) below++;
         }
         if (match * step < w / 2 || Math.min(above, below) * step > w / 5) continue;
-        const rows = Math.abs(gray(1, y) - tone) < 3 && Math.abs(gray(w - 2, y) - tone) < 3 ? full : inset;
+        // Narrow previews can blend the scrollbar into the rightmost column.
+        // Confirm the same thin line just inside that edge, still requiring the left edge.
+        const right = Math.abs(gray(w - 2, y) - tone) < 3 ||
+            (columns <= 96 && Math.abs(gray(w * 0.96, y) - tone) < 3);
+        const rows = Math.abs(gray(1, y) - tone) < 3 && right ? full : inset;
         if (!rows.length || y - rows[rows.length - 1] > 2) rows.push(y);
     }
     const choices = [];

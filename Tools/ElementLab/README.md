@@ -10,7 +10,13 @@ The shortcut uses built-in actions. It compresses the width of a copy to 240 pix
 
 This relies on JavaScript running during Shortcuts' rich text conversion. Test on each target OS. Screen overlays, a missing separator, image compression, other apps and changes in X's layout can affect detection. Images hidden by a button or off screen cannot be recovered. Use one screenshot at a time.
 
-### Build the shortcut on macOS
+### ShotSnap X Auto Fast
+
+Fast is a separate shortcut with the same two entry points and Quick Look. It scans a 96-pixel-wide copy at the original height. If a scroll indicator affects the rightmost column, it also checks the line just inside that edge. The final crop always uses the original image. Test additional layouts if changing the width since resampling can alter separator and footer detection.
+
+The builder percent-encodes the static HTML once. At runtime the shortcut inserts just the width and the Base64 preview into a local data URI, saving a second encoding pass and two intermediate actions. Keep other dynamic text out of this template. The image from either branch goes straight to Quick Look.
+
+### Build the shortcuts on macOS
 
 Run the following from this directory. The Python script builds a local, unsigned workflow with no photos. The separate signing step sends the workflow template to Apple for validation. Anyone with the signed file can import it.
 
@@ -20,7 +26,15 @@ shortcuts sign --mode anyone --input .build/Shortcuts/template.shortcut --output
 open ".build/Shortcuts/ShotSnap X Auto.shortcut"
 ```
 
-Run the synthetic light and dark timeline checks with `node Shortcut/test.js`. For unattended tests, generate with `python3 Shortcut/build.py --batch` and sign and import the result under a test name. This omits Quick Look. Run it on a single PNG with `shortcuts run "TEST NAME" --input-path input.png --output-path result.png --output-type public.png`.
+To build the separate Fast copy, use a different output name and leave Auto installed.
+
+```sh
+python3 Shortcut/build.py --fast
+shortcuts sign --mode anyone --input .build/Shortcuts/fast.shortcut --output ".build/Shortcuts/ShotSnap X Auto Fast.shortcut"
+open ".build/Shortcuts/ShotSnap X Auto Fast.shortcut"
+```
+
+Run the synthetic light and dark timeline checks with `node Shortcut/test.js` and the workflow wiring checks with `python3 Shortcut/test_workflow.py`. For unattended tests, build each variant with the additional `--batch` flag and sign and import the result under a test name. This omits Quick Look. Run it on a single PNG with `shortcuts run "TEST NAME" --input-path input.png --output-path result.png --output-type public.png`.
 
 ## Swift package and Mac test app
 
