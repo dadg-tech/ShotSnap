@@ -18,8 +18,9 @@ function checkFeed(columns, background) {
             image.fill(color, (i * columns + left) * 4, (i * columns + right) * 4);
         }
     }
-    const match = () => detector.card(image, width, height, columns);
+    const match = (keepReactions = false) => detector.card(image, width, height, columns, keepReactions);
     assert.equal(match(), null);
+    assert.equal(match(true), null);
     paint(0, 200, width, 1, line);
     paint(0, 910, width, 1, line);
     assert.equal(match(), null);
@@ -28,6 +29,9 @@ function checkFeed(columns, background) {
     assert.equal(match().end, 910);
     for (const x of [100, 205, 310, 420, 550]) paint(x, 865, 15, 15, foreground);
     assert.equal(match().end, 859);
+    assert.equal(match(true).start, 201);
+    assert.equal(match(true).end, 910);
+    assert.equal(match(true).distance, match().distance);
     assert.equal(detector.card(image, 1400, height, columns), null);
 
     // A bright scroll indicator can cover the rightmost column in Fast.
@@ -41,6 +45,26 @@ function checkFeed(columns, background) {
     // A line that stops well before the edge is not a divider.
     paint(535, 200, 65, 1, background);
     assert.equal(match(), null);
+
+    // The first post's reactions straddle the centre, but the next post is closer.
+    paint(0, 0, width, height, background);
+    for (const y of [190, 620, 820]) paint(0, y, width, 1, line);
+    for (const y of [210, 640]) paint(15, y, 60, 60, foreground);
+    for (const x of [100, 205, 310, 420, 550]) paint(x, 585, 15, 15, foreground);
+    assert.equal(match().start, 621);
+    assert.equal(match(true).start, 621);
+
+    // The floating bar covers the middle of the last divider below a photo.
+    paint(0, 0, width, height, background);
+    paint(0, 200, width, 1, line);
+    paint(15, 220, 60, 60, foreground);
+    paint(100, 530, 475, 1, line);
+    paint(100, 1000, 475, 1, line);
+    paint(0, 1060, 40, 1, line);
+    assert.equal(match(true).end, 1012); // A single exposed edge is ambiguous.
+    paint(560, 1060, 40, 1, line);
+    assert.equal(match().end, 1012);
+    assert.equal(match(true).end, 1060);
 }
 
 for (const columns of [240, 96]) {
