@@ -42,6 +42,10 @@ To generate the unsigned Fast + copy separately, run `python3 Shortcut/build.py 
 
 Run the synthetic light and dark timeline checks with `node Shortcut/test.js` and the workflow wiring checks with `python3 Shortcut/test_workflow.py`. For unattended tests, build each variant with the additional `--batch` flag and sign and import the result under a test name. This omits Quick Look. Run it on a single PNG with `shortcuts run "TEST NAME" --input-path input.png --output-path result.png --output-type public.png`.
 
+## Synthetic benchmarks
+
+Run `python3 Benchmarks/run.py --check` to generate 20 example feeds and compare the JS detector, Fast + and the Swift library against labelled bounds. The [benchmark guide](Benchmarks/README.md) covers the width sweep, optional batch shortcuts and Markdown and JSON reports. Generated files stay in `.build/`.
+
 ## Swift package and Mac test app
 
 `ElementDetection` uses Core Graphics to locate thin dividers, an avatar column, attachment borders and spaced action icons. Vision adds text geometry and counter hints. Coordinates use original pixels, with the origin at the top left. The Swift library has no AppKit dependency. The separate macOS executable uses AppKit and SwiftUI.
