@@ -1,6 +1,7 @@
 """Build only the local Shortcuts template. No image, path or personal data is included."""
 from pathlib import Path
 from uuid import uuid4
+from urllib.parse import quote
 import argparse
 import plistlib
 
@@ -9,6 +10,7 @@ dest = root.parent / ".build" / "Shortcuts"
 dest.mkdir(parents=True, exist_ok=True)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--batch', action='store_true', help='Return the image without opening Quick Look')
+parser.add_argument('--fast', action='store_true', help='Build the separate Fast variant')
 options = parser.parse_args()
 actions = []
 
@@ -24,10 +26,18 @@ def token(value):
     return dict(WFSerializationType='WFTextTokenAttachment', Value=value)
 
 
-def template(prefix, attachment, suffix=''):
-    offset = len(prefix.encode('utf-16-le')) // 2
-    return dict(WFSerializationType='WFTextTokenString', Value=dict(
-        string=prefix + '\ufffc' + suffix, attachmentsByRange={'{%d, 1}' % offset: attachment}))
+def template(*parts):
+    text = ''
+    attachments = {}
+    for part in parts:
+        if isinstance(part, str):
+            text += part
+        else:
+            offset = len(text.encode('utf-16-le')) // 2
+            attachments['{%d, 1}' % offset] = part
+            text += '\ufffc'
+    return dict(WFSerializationType='WFTextTokenString',
+                Value=dict(string=text, attachmentsByRange=attachments))
 
 
 def encode(source):
@@ -63,20 +73,25 @@ original = action('getitemfromlist', WFInput=token(image), WFItemSpecifier='Firs
 width = action('properties.images', WFInput=token(original), WFContentItemPropertyName='Width')
 height = action('properties.images', WFInput=token(original), WFContentItemPropertyName='Height')
 # Compress columns only. A one-pixel horizontal rule must remain one row high.
-small = action('image.resize', WFImage=token(original), WFImageResizeWidth=240,
+small = action('image.resize', WFImage=token(original), WFImageResizeWidth=96 if options.fast else 240,
                WFImageResizeHeight=token(height))
 encoded = encode(small)
 script = (root / 'crop.js').read_text()
 markup = f"""<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
 content="default-src 'none'; img-src data:; script-src 'unsafe-inline'">
 <body><script>{script}</script><img hidden onload="crop(this)" data-width=""" + '"'
-content = template(markup, width, '" src="data:image/png;base64,')
-text = content['Value']
-offset = len(text['string'].encode('utf-16-le')) // 2
-text['attachmentsByRange']['{%d, 1}' % offset] = encoded
-text['string'] += '\ufffc">'
-html = action('gettext', WFTextActionText=content)
-uri = action('url', WFURLActionURL=template('data:text/html;base64,', encode(html)))
+middle = '" src="data:image/png;base64,'
+suffix = '">'
+if options.fast:
+    # Only two runtime values: decimal width and unwrapped Base64. Both are
+    # safe in a data URI. Percent-encode the constant pieces once at build time.
+    content = template('data:text/html;charset=utf-8,' + quote(markup, safe=''), width,
+                       quote(middle, safe=''), encoded, quote(suffix, safe=''))
+    uri = action('url', WFURLActionURL=content)
+else:
+    content = template(markup, width, middle, encoded, suffix)
+    html = action('gettext', WFTextActionText=content)
+    uri = action('url', WFURLActionURL=template('data:text/html;base64,', encode(html)))
 # Interpret the local data URI as rich text, not as a network request.
 uri['Aggrandizements'] = [dict(Type='WFCoercionVariableAggrandizement',
                                CoercionItemClass='WFRichTextContentItem')]
@@ -91,15 +106,15 @@ action('image.crop', WFInput=token(original), WFImageCropPosition='Custom', WFIm
 otherwise(found)
 action('detect.images', WFInput=token(original))
 output = end(found)
-result = action('detect.images', WFInput=token(output))
+result = output if options.fast else action('detect.images', WFInput=token(output))
 if not options.batch:
     action('previewdocument', WFInput=token(result))
 
 workflow = dict(WFWorkflowActions=actions, WFWorkflowTypes=['ActionExtension'],
                 WFWorkflowInputContentItemClasses=['WFImageContentItem'],
                 WFWorkflowOutputContentItemClasses=['WFImageContentItem'] if options.batch else [],
-                WFWorkflowIcon=dict(WFWorkflowIconGlyphNumber=59724, WFWorkflowIconStartColor=463140863),
+                WFWorkflowIcon=dict(WFWorkflowIconGlyphNumber=59724, WFWorkflowIconStartColor=946986751 if options.fast else 463140863),
                 WFWorkflowMinimumClientVersion=900, WFWorkflowMinimumClientVersionString='900')
-source_file = dest / 'template.shortcut'
+source_file = dest / ('fast.shortcut' if options.fast else 'template.shortcut')
 source_file.write_bytes(plistlib.dumps(workflow, fmt=plistlib.FMT_BINARY))
 print(source_file)
