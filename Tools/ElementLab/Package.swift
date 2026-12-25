@@ -11,6 +11,7 @@ let package = Package(
     targets: [
         .target(name: "ElementDetection"),
         .executableTarget(name: "ElementLab", dependencies: ["ElementDetection"]),
+        .executableTarget(name: "FeedBench", dependencies: ["ElementDetection"], path: "Benchmarks/Swift"),
         .testTarget(name: "ElementDetectionTests", dependencies: ["ElementDetection"])
     ]
 )
