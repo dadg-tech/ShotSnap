@@ -1,5 +1,5 @@
 // Local calculation for an X feed. All coordinates are original screenshot pixels.
-function card(rgba, w, h, columns) {
+function card(rgba, w, h, columns, keepReactions = false) {
     if (w < 240 || h <= w || h > w * 4) return null;
     function gray(x, y) {
         const i = 4 * (columns * y + Math.floor(x * columns / w));
@@ -30,10 +30,26 @@ function card(rgba, w, h, columns) {
         const rows = Math.abs(gray(1, y) - tone) < 3 && right ? full : inset;
         if (!rows.length || y - rows[rows.length - 1] > 2) rows.push(y);
     }
+    // The floating navigation bar can obscure the middle of a divider just
+    // below an attachment. Require a thin matching rule on both exposed ends.
+    function footerDivider(last) {
+        const limit = Math.min(h - 1, last + w * 0.15);
+        for (let y = last + Math.floor(w * 0.06); y < limit; y++) {
+            const tone = gray(1, y);
+            const contrast = Math.abs(tone - bg);
+            if (contrast < 14 || contrast > 95) continue;
+            if ([1, w - 2].every(x => Math.abs(gray(x, y) - tone) < 4 &&
+                Math.abs(gray(x, y - 1) - bg) < 14 && Math.abs(gray(x, y + 1) - bg) < 14)) {
+                return y;
+            }
+        }
+        return null;
+    }
     const choices = [];
     full.forEach((line, i) => {
         const start = line + 1;
-        let end = full[i + 1] || h;
+        let divider = full[i + 1];
+        let end = divider || h;
         if (end - start < w / 4) return;
         let author = 0;
         for (let y = start + Math.floor(w / 28); y < start + w / 7; y++) {
@@ -48,6 +64,7 @@ function card(rgba, w, h, columns) {
             if (edges.length < 2 || last - edges[0] < w / 7 ||
                 edges[0] >= h - w / 3 || last <= h - w / 2) return;
             end = Math.min(h, last + Math.floor(w / 50));
+            if (keepReactions) divider = footerDivider(last);
         } else {
             // A row of sparse, widely separated clusters indicates reactions.
             let left = w, right = -1, gaps = 0, top = end;
@@ -63,13 +80,14 @@ function card(rgba, w, h, columns) {
             }
             if (gaps >= 3 && right - left > w / 2 && top < end) end = top - Math.floor(w / 100);
         }
+        // Rank by content in both versions so including the footer never changes the selected post.
         const distance = start <= h / 2 && end > h / 2 ? 0 : Math.abs(start + end - h);
-        choices.push({start, end, distance});
+        choices.push({start, end: keepReactions && divider ? divider : end, distance});
     });
     return choices.sort((a, b) => a.distance - b.distance)[0] || null;
 }
 
-function crop(image) {
+function crop(image, keepReactions = false) {
     const w = Number(image.dataset.width.replace(/[^0-9]/g, ''));
     const columns = image.naturalWidth, h = image.naturalHeight;
     if (!w || w > 10000 || columns * h > 8000000) return;
@@ -78,7 +96,7 @@ function crop(image) {
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(image, 0, 0);
-    const bounds = card(ctx.getImageData(0, 0, columns, h).data, w, h, columns);
+    const bounds = card(ctx.getImageData(0, 0, columns, h).data, w, h, columns, keepReactions);
     // Return two small integers. Shortcuts crops the original, full-size PNG.
     if (bounds) document.body.textContent = bounds.start + '|' + (bounds.end - bounds.start);
 }

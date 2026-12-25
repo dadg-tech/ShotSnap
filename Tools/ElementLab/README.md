@@ -16,6 +16,10 @@ Fast is a separate shortcut with the same two entry points and Quick Look. It sc
 
 The builder percent-encodes the static HTML once. At runtime the shortcut inserts just the width and the Base64 preview into a local data URI, saving a second encoding pass and two intermediate actions. Keep other dynamic text out of this template. The image from either branch goes straight to Quick Look.
 
+### ShotSnap X Auto Fast +
+
+Fast + selects the same post as Fast and extends the crop to the next divider to include replies, reposts, likes and other visible reactions. If the floating navigation bar covers the middle of the divider just below an attachment, the shortcut checks both edges for the same thin line. Without a reliable divider it keeps the Fast crop. Controls covering the counts in the screenshot will also cover them in the result.
+
 ### Build the shortcuts on macOS
 
 Run the following from this directory. The Python script builds a local, unsigned workflow with no photos. The separate signing step sends the workflow template to Apple for validation. Anyone with the signed file can import it.
@@ -33,6 +37,8 @@ python3 Shortcut/build.py --fast
 shortcuts sign --mode anyone --input .build/Shortcuts/fast.shortcut --output ".build/Shortcuts/ShotSnap X Auto Fast.shortcut"
 open ".build/Shortcuts/ShotSnap X Auto Fast.shortcut"
 ```
+
+To generate the unsigned Fast + copy separately, run `python3 Shortcut/build.py --fast-plus`. It writes `.build/Shortcuts/fast-plus.shortcut`. For distribution, use a separate signed output named `ShotSnap X Auto Fast +.shortcut`.
 
 Run the synthetic light and dark timeline checks with `node Shortcut/test.js` and the workflow wiring checks with `python3 Shortcut/test_workflow.py`. For unattended tests, build each variant with the additional `--batch` flag and sign and import the result under a test name. This omits Quick Look. Run it on a single PNG with `shortcuts run "TEST NAME" --input-path input.png --output-path result.png --output-type public.png`.
 

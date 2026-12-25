@@ -10,8 +10,11 @@ dest = root.parent / ".build" / "Shortcuts"
 dest.mkdir(parents=True, exist_ok=True)
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--batch', action='store_true', help='Return the image without opening Quick Look')
-parser.add_argument('--fast', action='store_true', help='Build the separate Fast variant')
+variant = parser.add_mutually_exclusive_group()
+variant.add_argument('--fast', action='store_true', help='Build the separate Fast variant')
+variant.add_argument('--fast-plus', action='store_true', help='Build Fast + with the reaction row')
 options = parser.parse_args()
+fast = options.fast or options.fast_plus
 actions = []
 
 
@@ -73,16 +76,17 @@ original = action('getitemfromlist', WFInput=token(image), WFItemSpecifier='Firs
 width = action('properties.images', WFInput=token(original), WFContentItemPropertyName='Width')
 height = action('properties.images', WFInput=token(original), WFContentItemPropertyName='Height')
 # Compress columns only. A one-pixel horizontal rule must remain one row high.
-small = action('image.resize', WFImage=token(original), WFImageResizeWidth=96 if options.fast else 240,
+small = action('image.resize', WFImage=token(original), WFImageResizeWidth=96 if fast else 240,
                WFImageResizeHeight=token(height))
 encoded = encode(small)
 script = (root / 'crop.js').read_text()
+onload = 'crop(this, true)' if options.fast_plus else 'crop(this)'
 markup = f"""<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
 content="default-src 'none'; img-src data:; script-src 'unsafe-inline'">
-<body><script>{script}</script><img hidden onload="crop(this)" data-width=""" + '"'
+<body><script>{script}</script><img hidden onload="{onload}" data-width=""" + '"'
 middle = '" src="data:image/png;base64,'
 suffix = '">'
-if options.fast:
+if fast:
     # Only two runtime values: decimal width and unwrapped Base64. Both are
     # safe in a data URI. Percent-encode the constant pieces once at build time.
     content = template('data:text/html;charset=utf-8,' + quote(markup, safe=''), width,
@@ -106,15 +110,22 @@ action('image.crop', WFInput=token(original), WFImageCropPosition='Custom', WFIm
 otherwise(found)
 action('detect.images', WFInput=token(original))
 output = end(found)
-result = output if options.fast else action('detect.images', WFInput=token(output))
+result = output if fast else action('detect.images', WFInput=token(output))
 if not options.batch:
     action('previewdocument', WFInput=token(result))
+
+if options.fast_plus:
+    filename, color = 'fast-plus.shortcut', 431817727
+elif options.fast:
+    filename, color = 'fast.shortcut', 946986751
+else:
+    filename, color = 'template.shortcut', 463140863
 
 workflow = dict(WFWorkflowActions=actions, WFWorkflowTypes=['ActionExtension'],
                 WFWorkflowInputContentItemClasses=['WFImageContentItem'],
                 WFWorkflowOutputContentItemClasses=['WFImageContentItem'] if options.batch else [],
-                WFWorkflowIcon=dict(WFWorkflowIconGlyphNumber=59724, WFWorkflowIconStartColor=946986751 if options.fast else 463140863),
+                WFWorkflowIcon=dict(WFWorkflowIconGlyphNumber=59724, WFWorkflowIconStartColor=color),
                 WFWorkflowMinimumClientVersion=900, WFWorkflowMinimumClientVersionString='900')
-source_file = dest / ('fast.shortcut' if options.fast else 'template.shortcut')
+source_file = dest / filename
 source_file.write_bytes(plistlib.dumps(workflow, fmt=plistlib.FMT_BINARY))
 print(source_file)

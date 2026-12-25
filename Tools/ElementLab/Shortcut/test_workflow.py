@@ -1,4 +1,4 @@
-"""Check both local templates without invoking Apple Shortcuts or signing."""
+"""Check local templates without invoking Apple Shortcuts or signing."""
 from pathlib import Path
 import plistlib
 import subprocess
@@ -16,6 +16,8 @@ def build(*flags):
         for name in ('build.py', 'crop.js'):
             (scripts / name).write_bytes((source / name).read_bytes())
         path = subprocess.check_output([sys.executable, scripts / 'build.py', *flags], text=True).strip()
+        if '--fast-plus' in flags and Path(path).name != 'fast-plus.shortcut':
+            raise AssertionError('Fast + must have its own output file')
         return plistlib.loads(Path(path).read_bytes())['WFWorkflowActions']
 
 
@@ -37,8 +39,22 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('<script>' + Path(__file__).with_name('crop.js').read_text() + '</script>', html)
         self.assertIn('data-width="\ufffc" src="data:image/png;base64,\ufffc"', html)
 
+    def test_fast_plus_only_changes_the_crop_mode(self):
+        fast = build('--fast')
+        plus = build('--fast-plus')
+        self.assertEqual([a['WFWorkflowActionIdentifier'] for a in fast],
+                         [a['WFWorkflowActionIdentifier'] for a in plus])
+
+        def markup(actions):
+            url = next(a['WFWorkflowActionParameters']['WFURLActionURL'] for a in actions
+                       if a['WFWorkflowActionIdentifier'].endswith('.url'))
+            return unquote(url['Value']['string'])
+
+        self.assertIn('onload="crop(this)"', markup(fast))
+        self.assertEqual(markup(plus), markup(fast).replace('onload="crop(this)"', 'onload="crop(this, true)"'))
+
     def test_crop_original_and_preview_result(self):
-        for flags, columns in [((), 240), (('--fast',), 96)]:
+        for flags, columns in [((), 240), (('--fast',), 96), (('--fast-plus',), 96)]:
             actions = build(*flags)
             def params(suffix):
                 return next(a['WFWorkflowActionParameters'] for a in actions
