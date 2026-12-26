@@ -17,9 +17,9 @@ def build(*flags):
             (scripts / name).write_bytes((source / name).read_bytes())
         path = subprocess.check_output([sys.executable, scripts / 'build.py', *flags], text=True).strip()
         if '--fast-plus' in flags and Path(path).name != 'fast-plus.shortcut':
-            raise AssertionError('Fast + must have its own output file')
+            raise AssertionError('Fast Plus must have its own output file')
         if '--fast-plus-v2' in flags and Path(path).name != 'fast-plus-v2.shortcut':
-            raise AssertionError('Fast + v2 must have its own output file')
+            raise AssertionError('Fast Plus v2 must have its own output file')
         return plistlib.loads(Path(path).read_bytes())['WFWorkflowActions']
 
 
