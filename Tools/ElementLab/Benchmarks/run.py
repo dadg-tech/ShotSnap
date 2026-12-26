@@ -14,7 +14,7 @@ from report import measure, write_report
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 WIDTHS = [240, 192, 144, 120, 96, 80, 64, 48]
-PLUS = {'plus': 'Fast +', 'plus-v2': 'Fast + v2'}
+PLUS = {'plus': 'Fast Plus', 'plus-v2': 'Fast Plus v2'}
 
 
 def build():
@@ -69,7 +69,7 @@ def main():
                         help='installed --batch workflow, MODE is auto, fast, plus or plus-v2')
     parser.add_argument('--runs', type=int, default=1, help='timed calls per batch shortcut and image')
     parser.add_argument('--only', nargs='+', help='limit the measured cases, e.g. photo-light empty-dark')
-    parser.add_argument('--check', action='store_true', help='check core cases and every complete post in Fast + v2')
+    parser.add_argument('--check', action='store_true', help='check core cases and every complete post in Fast Plus v2')
     parser.add_argument('--strict', action='store_true', help='also enforce difficult cases')
     parser.add_argument('--skip-build', action='store_true', help='use the existing release FeedBench')
     args = parser.parse_args()

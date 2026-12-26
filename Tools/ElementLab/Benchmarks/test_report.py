@@ -47,10 +47,10 @@ class ReportTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
             for key in ('indicator-light', 'indicator-dark'):
                 previous = score(key, [201, 1102], plus=True)
-                results = {'JS Fast +': previous}
+                results = {'JS Fast Plus': previous}
                 self.assertFalse(write_report(Path(folder), {}, results, False))
                 for bottom, fails in [(1102, True), (910, False)]:
-                    results['JS Fast + v2'] = score(key, [201, bottom], plus=True, check_posts=True)
+                    results['JS Fast Plus v2'] = score(key, [201, bottom], plus=True, check_posts=True)
                     self.assertEqual(write_report(Path(folder), {}, results, False), fails)
 
     def test_exit_policy_and_files(self):

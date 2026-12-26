@@ -12,8 +12,8 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--batch', action='store_true', help='Return the image without opening Quick Look')
 variant = parser.add_mutually_exclusive_group()
 variant.add_argument('--fast', action='store_true', help='Build the separate Fast variant')
-variant.add_argument('--fast-plus', action='store_true', help='Build Fast + with the reaction row')
-variant.add_argument('--fast-plus-v2', action='store_true', help='Build the separate Fast + v2 with overlay recovery')
+variant.add_argument('--fast-plus', action='store_true', help='Build Fast Plus with the reaction row')
+variant.add_argument('--fast-plus-v2', action='store_true', help='Build the separate Fast Plus v2 with overlay recovery')
 options = parser.parse_args()
 fast = options.fast or options.fast_plus or options.fast_plus_v2
 actions = []
