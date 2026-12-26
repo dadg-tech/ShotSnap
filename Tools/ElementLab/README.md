@@ -20,6 +20,10 @@ The builder percent-encodes the static HTML once. At runtime the shortcut insert
 
 Fast + selects the same post as Fast and extends the crop to the next divider to include replies, reposts, likes and other visible reactions. If the floating navigation bar covers the middle of the divider just below an attachment, the shortcut checks both edges for the same thin line. Without a reliable divider it keeps the Fast crop. Controls covering the counts in the screenshot will also cover them in the result.
 
+### ShotSnap X Auto Fast + v2
+
+This separate copy keeps the reaction row. A high-contrast floating bar can place a shadow below the post that Fast + mistakes for the bottom of an attachment. If the usual search fails, v2 checks earlier attachment edges for a thin divider visible on both sides of the bar. It can only shorten the fallback crop. The selected post and the 96-pixel preview stay the same.
+
 ### Build the shortcuts on macOS
 
 Run the following from this directory. The Python script builds a local, unsigned workflow with no photos. The separate signing step sends the workflow template to Apple for validation. Anyone with the signed file can import it.
@@ -38,13 +42,18 @@ shortcuts sign --mode anyone --input .build/Shortcuts/fast.shortcut --output ".b
 open ".build/Shortcuts/ShotSnap X Auto Fast.shortcut"
 ```
 
-To generate the unsigned Fast + copy separately, run `python3 Shortcut/build.py --fast-plus`. It writes `.build/Shortcuts/fast-plus.shortcut`. For distribution, use a separate signed output named `ShotSnap X Auto Fast +.shortcut`.
+Use separate names for each version with reactions so they can be compared on the same device. The builder writes unsigned workflows in `.build/Shortcuts/`.
+
+| Build command | Output | Suggested name after signing |
+| --- | --- | --- |
+| `python3 Shortcut/build.py --fast-plus` | `fast-plus.shortcut` | `ShotSnap X Auto Fast +.shortcut` |
+| `python3 Shortcut/build.py --fast-plus-v2` | `fast-plus-v2.shortcut` | `ShotSnap X Auto Fast + v2.shortcut` |
 
 Run the synthetic light and dark timeline checks with `node Shortcut/test.js` and the workflow wiring checks with `python3 Shortcut/test_workflow.py`. For unattended tests, build each variant with the additional `--batch` flag and sign and import the result under a test name. This omits Quick Look. Run it on a single PNG with `shortcuts run "TEST NAME" --input-path input.png --output-path result.png --output-type public.png`.
 
 ## Synthetic benchmarks
 
-Run `python3 Benchmarks/run.py --check` to generate 20 example feeds and compare the JS detector, Fast + and the Swift library against labelled bounds. The [benchmark guide](Benchmarks/README.md) covers the width sweep, optional batch shortcuts and Markdown and JSON reports. Generated files stay in `.build/`.
+Run `python3 Benchmarks/run.py --check` to generate 20 example feeds and compare the JS variants (including both Fast + versions) and the Swift library against labelled bounds. The [benchmark guide](Benchmarks/README.md) covers the width sweep, optional batch shortcuts and Markdown and JSON reports. Generated files stay in `.build/`.
 
 ## Swift package and Mac test app
 

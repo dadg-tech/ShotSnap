@@ -1,5 +1,5 @@
 // Local calculation for an X feed. All coordinates are original screenshot pixels.
-function card(rgba, w, h, columns, keepReactions = false) {
+function card(rgba, w, h, columns, keepReactions = false, recoverFooter = false) {
     if (w < 240 || h <= w || h > w * 4) return null;
     function gray(x, y) {
         const i = 4 * (columns * y + Math.floor(x * columns / w));
@@ -32,9 +32,10 @@ function card(rgba, w, h, columns, keepReactions = false) {
     }
     // The floating navigation bar can obscure the middle of a divider just
     // below an attachment. Require a thin matching rule on both exposed ends.
-    function footerDivider(last) {
-        const limit = Math.min(h - 1, last + w * 0.15);
-        for (let y = last + Math.floor(w * 0.06); y < limit; y++) {
+    const minFooter = Math.floor(w * 0.06);
+    function footerDivider(edge, stop = h - 1) {
+        const limit = Math.min(stop, edge + w * 0.15);
+        for (let y = edge + minFooter; y < limit; y++) {
             const tone = gray(1, y);
             const contrast = Math.abs(tone - bg);
             if (contrast < 14 || contrast > 95) continue;
@@ -65,6 +66,18 @@ function card(rgba, w, h, columns, keepReactions = false) {
                 edges[0] >= h - w / 3 || last <= h - w / 2) return;
             end = Math.min(h, last + Math.floor(w / 50));
             if (keepReactions) divider = footerDivider(last);
+            // A floating bar can contribute inset edges below the real attachment.
+            // Retry earlier plausible edges only to shorten the original fallback.
+            if (keepReactions && recoverFooter && !divider) {
+                let stop = last;
+                for (let j = edges.length - 2; j > 0; j--) {
+                    const edge = edges[j];
+                    if (edge <= h - w / 2 || edge - edges[0] < w / 7) break;
+                    divider = footerDivider(edge, stop);
+                    if (divider) break;
+                    stop = Math.min(stop, edge + minFooter);
+                }
+            }
         } else {
             // A row of sparse, widely separated clusters indicates reactions.
             let left = w, right = -1, gaps = 0, top = end;
@@ -87,7 +100,7 @@ function card(rgba, w, h, columns, keepReactions = false) {
     return choices.sort((a, b) => a.distance - b.distance)[0] || null;
 }
 
-function crop(image, keepReactions = false) {
+function crop(image, keepReactions = false, recoverFooter = false) {
     const w = Number(image.dataset.width.replace(/[^0-9]/g, ''));
     const columns = image.naturalWidth, h = image.naturalHeight;
     if (!w || w > 10000 || columns * h > 8000000) return;
@@ -96,7 +109,7 @@ function crop(image, keepReactions = false) {
     canvas.height = h;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(image, 0, 0);
-    const bounds = card(ctx.getImageData(0, 0, columns, h).data, w, h, columns, keepReactions);
+    const bounds = card(ctx.getImageData(0, 0, columns, h).data, w, h, columns, keepReactions, recoverFooter);
     // Return two small integers. Shortcuts crops the original, full-size PNG.
     if (bounds) document.body.textContent = bounds.start + '|' + (bounds.end - bounds.start);
 }

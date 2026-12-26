@@ -14,6 +14,7 @@ from report import measure, write_report
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 WIDTHS = [240, 192, 144, 120, 96, 80, 64, 48]
+PLUS = {'plus': 'Fast +', 'plus-v2': 'Fast + v2'}
 
 
 def build():
@@ -65,18 +66,18 @@ def main():
     parser.add_argument('--iterations', type=int, default=5, help='timed calls per detector and image')
     parser.add_argument('--ocr', action='store_true', help='include Vision in the Swift measurement')
     parser.add_argument('--shortcut', nargs=2, metavar=('MODE', 'NAME'), action='append', default=[],
-                        help='installed --batch workflow, MODE is auto, fast or plus')
+                        help='installed --batch workflow, MODE is auto, fast, plus or plus-v2')
     parser.add_argument('--runs', type=int, default=1, help='timed calls per batch shortcut and image')
     parser.add_argument('--only', nargs='+', help='limit the measured cases, e.g. photo-light empty-dark')
-    parser.add_argument('--check', action='store_true', help='fail on regressions in the core cases')
+    parser.add_argument('--check', action='store_true', help='check core cases and every complete post in Fast + v2')
     parser.add_argument('--strict', action='store_true', help='also enforce difficult cases')
     parser.add_argument('--skip-build', action='store_true', help='use the existing release FeedBench')
     args = parser.parse_args()
     if min(args.iterations, args.runs) <= 0:
         parser.error('Iteration counts must be positive')
     modes = [mode for mode, _ in args.shortcut]
-    if set(modes) - {'auto', 'fast', 'plus'} or len(modes) != len(set(modes)):
-        parser.error('Choose each of auto, fast and plus at most once')
+    if set(modes) - {'auto', 'fast', *PLUS} or len(modes) != len(set(modes)):
+        parser.error('Choose each of auto, fast, plus and plus-v2 at most once')
     node = subprocess.check_output(['node', '-v'], text=True).strip()
     binary = ROOT / '.build/release/FeedBench' if args.skip_build else build()
     directory = ROOT / '.build/benchmarks'
@@ -98,17 +99,18 @@ def main():
                                                 scratch, str(args.iterations)]))
 
     results = {}
-    for key in [*map(str, WIDTHS), 'plus']:
-        label = {'240': 'Auto', '96': 'Fast', 'plus': 'Fast +'}.get(key, key)
+    for key in [*map(str, WIDTHS), *PLUS]:
+        label = {'240': 'Auto', '96': 'Fast', **PLUS}.get(key, key)
         samples = {f['id']: js[f['id']][key] for f in fixtures}
-        results['JS ' + label] = measure(fixtures, samples, key == 'plus', 96 if key == 'plus' else int(key))
+        results['JS ' + label] = measure(fixtures, samples, key in PLUS, 96 if key in PLUS else int(key),
+                                         check_posts=key == 'plus-v2')
     swift = {f['id']: dict(times=f['swiftMS'], bounds=f.get('detected'),
                            columns=f['swiftColumns'], kind=f['swiftKind']) for f in fixtures}
     results['Swift + Vision' if args.ocr else 'Swift'] = measure(fixtures, swift)
     if args.shortcut:
         native = shortcuts(binary, args.shortcut, fixtures, output, args.runs)
         for mode, samples in native.items():
-            results['CLI ' + mode] = measure(fixtures, samples, mode == 'plus')
+            results['CLI ' + mode] = measure(fixtures, samples, mode in PLUS, check_posts=mode == 'plus-v2')
     environment = dict(macOS=platform.mac_ver()[0], architecture=platform.machine(), node=node,
                        iterations=args.iterations, runs=args.runs if args.shortcut else 0)
     failed = write_report(output, environment, results, args.strict)
