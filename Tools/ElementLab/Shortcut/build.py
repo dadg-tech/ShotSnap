@@ -13,8 +13,9 @@ parser.add_argument('--batch', action='store_true', help='Return the image witho
 variant = parser.add_mutually_exclusive_group()
 variant.add_argument('--fast', action='store_true', help='Build the separate Fast variant')
 variant.add_argument('--fast-plus', action='store_true', help='Build Fast + with the reaction row')
+variant.add_argument('--fast-plus-v2', action='store_true', help='Build the separate Fast + v2 with overlay recovery')
 options = parser.parse_args()
-fast = options.fast or options.fast_plus
+fast = options.fast or options.fast_plus or options.fast_plus_v2
 actions = []
 
 
@@ -81,6 +82,8 @@ small = action('image.resize', WFImage=token(original), WFImageResizeWidth=96 if
 encoded = encode(small)
 script = (root / 'crop.js').read_text()
 onload = 'crop(this, true)' if options.fast_plus else 'crop(this)'
+if options.fast_plus_v2:
+    onload = 'crop(this, true, true)'
 markup = f"""<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
 content="default-src 'none'; img-src data:; script-src 'unsafe-inline'">
 <body><script>{script}</script><img hidden onload="{onload}" data-width=""" + '"'
@@ -114,7 +117,9 @@ result = output if fast else action('detect.images', WFInput=token(output))
 if not options.batch:
     action('previewdocument', WFInput=token(result))
 
-if options.fast_plus:
+if options.fast_plus_v2:
+    filename, color = 'fast-plus-v2.shortcut', 4251333119
+elif options.fast_plus:
     filename, color = 'fast-plus.shortcut', 431817727
 elif options.fast:
     filename, color = 'fast.shortcut', 946986751

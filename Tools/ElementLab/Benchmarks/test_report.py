@@ -9,12 +9,12 @@ import unittest
 from report import measure, write_report
 
 
-def score(key, actual, *, plus=False, pixels=None):
+def score(key, actual, *, plus=False, pixels=None, check_posts=False):
     fixture = dict(id=key, height=1200, previewBytes={'96': 7})
     if not key.startswith('empty'):
         fixture.update(content=[201, 859], post=[201, 910])
     sample = dict(bounds=actual, pixels=pixels, times=list(range(1, 21)))
-    return measure([fixture], {key: sample}, plus, 96)
+    return measure([fixture], {key: sample}, plus, 96, check_posts=check_posts)
 
 
 class ReportTests(unittest.TestCase):
@@ -42,6 +42,16 @@ class ReportTests(unittest.TestCase):
         result = measure([fixture], {'long-dark': sample})
         self.assertEqual(result['within'], 0)
         self.assertEqual(result['cases'][0]['status'], 'wrong width')
+
+    def test_check_complete_posts_in_stress_scenes(self):
+        with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):
+            for key in ('indicator-light', 'indicator-dark'):
+                previous = score(key, [201, 1102], plus=True)
+                results = {'JS Fast +': previous}
+                self.assertFalse(write_report(Path(folder), {}, results, False))
+                for bottom, fails in [(1102, True), (910, False)]:
+                    results['JS Fast + v2'] = score(key, [201, bottom], plus=True, check_posts=True)
+                    self.assertEqual(write_report(Path(folder), {}, results, False), fails)
 
     def test_exit_policy_and_files(self):
         with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()):

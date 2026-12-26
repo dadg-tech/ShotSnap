@@ -11,7 +11,7 @@ def fraction(n, d):
     return f'{n}/{d}' if d else '—'
 
 
-def measure(fixtures, samples, plus=False, width=None):
+def measure(fixtures, samples, plus=False, width=None, *, check_posts=False):
     rows = []
     times = []
     for fixture in fixtures:
@@ -57,7 +57,7 @@ def measure(fixtures, samples, plus=False, width=None):
                 mae_px=[mean(r['errors'][i] for r in detected) for i in (0, 1)] if detected else None,
                 pixel_matches=sum(r['pixels'] for r in checked), pixel_checks=len(checked),
                 preview_width=width, median_base64_bytes=median(r['base64_bytes'] for r in rows) if width else None,
-                cases=rows)
+                check_posts=check_posts, cases=rows)
 
 
 def write_report(output, environment, results, strict):
@@ -98,7 +98,8 @@ def write_report(output, environment, results, strict):
                                                     indent=2, allow_nan=False) + '\n')
     (output / 'report.md').write_text('\n'.join(lines) + '\n')
     blocking = [f"{name}/{case['id']}" for name, case in failures
-                if strict or case['core'] or case['pixels'] is False]
+                if strict or case['core'] or case['pixels'] is False
+                or (results[name]['check_posts'] and case['expected'] is not None)]
     print(f'{len(failures)} outside tolerance, {len(blocking)} fail the selected checks.')
     if blocking:
         print(', '.join(blocking))
