@@ -18,7 +18,8 @@ function checkFeed(columns, background) {
             image.fill(color, (i * columns + left) * 4, (i * columns + right) * 4);
         }
     }
-    const match = (keepReactions = false) => detector.card(image, width, height, columns, keepReactions);
+    const match = (keepReactions = false, recoverFooter = false) =>
+        detector.card(image, width, height, columns, keepReactions, recoverFooter);
     assert.equal(match(), null);
     assert.equal(match(true), null);
     paint(0, 200, width, 1, line);
@@ -65,6 +66,20 @@ function checkFeed(columns, background) {
     paint(560, 1060, 40, 1, line);
     assert.equal(match().end, 1012);
     assert.equal(match(true).end, 1060);
+    assert.equal(match(true, true).end, 1060);
+
+    // The top and bottom of an overlaid bar look like later attachment edges.
+    paint(42, 1056, 516, 1, line);
+    paint(42, 1140, 516, 1, line);
+    assert.equal(match(true).end, 1152);
+    assert.equal(match(true, true).end, 1060);
+    assert.equal(match(true, true).start, match(true).start);
+    assert.equal(match(true, true).distance, match(true).distance);
+    // A single exposed end or a thick stripe cannot justify shortening the crop.
+    paint(560, 1060, 40, 1, background);
+    assert.equal(match(true, true).end, 1152);
+    paint(560, 1060, 40, 2, line);
+    assert.equal(match(true, true).end, 1152);
 }
 
 for (const columns of [240, 96]) {

@@ -14,8 +14,8 @@ for (const {id, width, height, previewBytes} of JSON.parse(fs.readFileSync(manif
         const columns = Number(key)
         const rgba = fs.readFileSync(path.join(temp, id + '-' + columns + '.rgba'))
         assert.equal(rgba.length, columns * height * 4)
-        for (const plus of (columns === 96 ? [false, true] : [false])) {
-            const run = () => card(rgba, width, height, columns, plus)
+        for (const mode of (columns === 96 ? [key, 'plus', 'plus-v2'] : [key])) {
+            const run = () => card(rgba, width, height, columns, mode !== key, mode === 'plus-v2')
             const first = run()
             const times = []
             for (let i = 0; i < Number(iterations); i++) {
@@ -24,7 +24,7 @@ for (const {id, width, height, previewBytes} of JSON.parse(fs.readFileSync(manif
                 times.push(Number(process.hrtime.bigint() - t) / 1e6)
                 assert.deepEqual(result, first, 'unstable result for ' + id)
             }
-            results[id][plus ? 'plus' : key] = {
+            results[id][mode] = {
                 bounds: first ? [first.start, first.end] : null, times
             }
         }

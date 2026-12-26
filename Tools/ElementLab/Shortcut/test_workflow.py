@@ -18,6 +18,8 @@ def build(*flags):
         path = subprocess.check_output([sys.executable, scripts / 'build.py', *flags], text=True).strip()
         if '--fast-plus' in flags and Path(path).name != 'fast-plus.shortcut':
             raise AssertionError('Fast + must have its own output file')
+        if '--fast-plus-v2' in flags and Path(path).name != 'fast-plus-v2.shortcut':
+            raise AssertionError('Fast + v2 must have its own output file')
         return plistlib.loads(Path(path).read_bytes())['WFWorkflowActions']
 
 
@@ -52,9 +54,13 @@ class WorkflowTests(unittest.TestCase):
 
         self.assertIn('onload="crop(this)"', markup(fast))
         self.assertEqual(markup(plus), markup(fast).replace('onload="crop(this)"', 'onload="crop(this, true)"'))
+        v2 = build('--fast-plus-v2')
+        self.assertEqual([a['WFWorkflowActionIdentifier'] for a in v2],
+                         [a['WFWorkflowActionIdentifier'] for a in plus])
+        self.assertEqual(markup(v2), markup(plus).replace('crop(this, true)', 'crop(this, true, true)'))
 
     def test_crop_original_and_preview_result(self):
-        for flags, columns in [((), 240), (('--fast',), 96), (('--fast-plus',), 96)]:
+        for flags, columns in [((), 240), (('--fast',), 96), (('--fast-plus',), 96), (('--fast-plus-v2',), 96)]:
             actions = build(*flags)
             def params(suffix):
                 return next(a['WFWorkflowActionParameters'] for a in actions
