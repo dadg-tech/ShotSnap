@@ -17,7 +17,7 @@ Only the generator, benchmarks and tests belong in Git. Use the same OS, hardwar
 
 ## Inputs and scoring
 
-Each scene runs in light and dark appearance. The three pixel sizes are 1179 × 2556, 1206 × 2622 and 1290 × 2796. Expected vertical ranges are specified by the renderer in original image pixels, top inclusive and bottom exclusive. The crop spans the entire width. The clean target ends 34 design points above the next divider. Both Fast + versions use the divider itself. A missing target means the shortcut should return the unchanged input.
+Each scene runs in light and dark appearance. The three pixel sizes are 1179 × 2556, 1206 × 2622 and 1290 × 2796. Expected vertical ranges are specified by the renderer in original image pixels, top inclusive and bottom exclusive. The crop spans the entire width. The clean target ends 34 design points above the next divider. Both Fast Plus versions use the divider itself. A missing target means the shortcut should return the unchanged input.
 
 | Group | Scene | What it tests |
 | --- | --- | --- |
@@ -32,11 +32,11 @@ Each scene runs in light and dark appearance. The three pixel sizes are 1179 × 
 | Stress | indicator | Higher contrast navigation, shadow and home indicator |
 | Stress | horizon | An unfinished illustration contains a sharp horizontal boundary |
 
-`--check` fails when a core edge differs by more than two pixels, a positive core case is missed, a negative core case is cropped, or any CLI output has altered pixels. For Fast + v2 it also checks every complete post in the stress group, including both indicator scenes. `--strict` enforces all cases for every variant. Both groups always contribute to the summary. Running without either flag reports differences without failing. Execution errors and inconsistent outputs across repeats always fail.
+`--check` fails when a core edge differs by more than two pixels, a positive core case is missed, a negative core case is cropped, or any CLI output has altered pixels. For Fast Plus v2 it also checks every complete post in the stress group, including both indicator scenes. `--strict` enforces all cases for every variant. Both groups always contribute to the summary. Running without either flag reports differences without failing. Execution errors and inconsistent outputs across repeats always fail.
 
 - Found counts any returned crop on a positive case, including wrong bounds. Exact and ±2 px each require both edges to match. FP counts cropped negatives. Mean absolute edge errors use detected positives only.
 - Median and nearest-rank P95 pool timed calls across the measured images. Each detector gets one untimed warm-up per image and configuration. The speedup is the ratio of median times to Auto within the same execution environment.
-- JS measures the production `card` function in Node at widths 240 (Auto), 192, 144, 120, 96 (Fast, Fast + and Fast + v2), 80, 64 and 48. Core Graphics resizes the columns only. The report estimates the Base64 payload from the PNG size, excluding the HTML and any second encoding. JS timings exclude resizing, encoding, WebKit and cropping.
+- JS measures the production `card` function in Node at widths 240 (Auto), 192, 144, 120, 96 (Fast, Fast Plus and Fast Plus v2), 80, 64 and 48. Core Graphics resizes the columns only. The report estimates the Base64 payload from the PNG size, excluding the HTML and any second encoding. JS timings exclude resizing, encoding, WebKit and cropping.
 - Swift measures detection and default selection on the full image. Use `--ocr` to include Vision. Missing Vision results due to a service error stop the run.
 - CLI measures from launching `shortcuts run` to return of the output PNG. It includes Shortcuts, resizing, encoding, rendering and I/O. PNG validation runs afterwards. Each result must match a contiguous, row-aligned slice of the original after decoding to sRGB RGBA. Full-size identical output counts as no crop. CLI results exclude screenshot capture and Quick Look.
 
@@ -69,9 +69,9 @@ On macOS 27.3 the default core checks passed. The stress cases exposed several l
 
 With `--ocr --check`, the Swift library selected the central paragraph on both empty screens. The lab supports paragraph selection, but this benchmark requires the original image when no complete post is available. The check therefore failed on those two inputs. Swift results include the selected kind and horizontal range to help diagnose this case.
 
-## Fast + comparison
+## Fast Plus comparison
 
-On the 20 synthetic screens, the JS implementation of Fast + v2 matched all 14 complete posts exactly. Fast + matched 12. Only the two indicator crops changed. Both start at row 796 and end just before row 2397 in v2. Fast + included 192 extra rows in light mode and 191 in dark mode. Both versions still cropped the two incomplete horizon scenes out of six negative cases.
+On the 20 synthetic screens, the JS implementation of Fast Plus v2 matched all 14 complete posts exactly. Fast Plus matched 12. Only the two indicator crops changed. Both start at row 796 and end just before row 2397 in v2. Fast Plus included 192 extra rows in light mode and 191 in dark mode. Both versions still cropped the two incomplete horizon scenes out of six negative cases.
 
 ## Earlier macOS reference
 
