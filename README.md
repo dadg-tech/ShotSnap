@@ -103,6 +103,19 @@ Measured on Apple M4 Pro (Swift 6 `-O`, reproducible via `./ShotSnap.app/Content
 
 ---
 
+## ShotSnap X for iOS
+
+**ShotSnap X** is an experimental iPhone shortcut that crops a screenshot of your X timeline to a single post, including its visible reaction counts. It runs entirely on your device in the Shortcuts app.
+
+- **Capture a new screenshot** — Assign ShotSnap X to the Action button on a supported iPhone. Center a full post on screen, then press and hold the button.
+- **Use an existing screenshot** — Open it in Photos, tap **Share**, and select the shortcut.
+
+Review the full-resolution crop in Quick Look, then save or share it. If the shortcut can’t find a post, Quick Look shows the original screenshot.
+
+See the [source and build instructions](Tools/ElementLab/README.md#shotsnap-x-auto-fast-plus-v2).
+
+---
+
 ## Automation & Build from Source
 
 Trigger captures from scripts, Raycast, or Shortcuts:
